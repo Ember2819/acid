@@ -15,6 +15,17 @@ A GPU window can fail during creation. Only treat an unwind as a connection
 error if that display connection failed. Other panics propagate. A stopped
 X11 clipboard cannot be reused on the next server.
 
+## Physical key events
+
+GPUI maps several different physical keys to the same shortcut name and
+removes Shift from punctuation. During keyboard dispatch, `current_key`
+exposes the XKB code, keypad origin, Shift state and unshifted symbol.
+Release events can then use the same identity even after a modifier or
+layout change. This also preserves the distinction between Return and
+keypad Enter for clients using the
+[Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/).
+Text entered via an input method can arrive without a physical key.
+
 ## Keyboard focus between windows
 
 During an activation callback, `keyboard_focus_from` reports a likely direct

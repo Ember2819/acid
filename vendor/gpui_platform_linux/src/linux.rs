@@ -4,6 +4,8 @@ mod display_connection;
 mod files;
 mod headless;
 mod keyboard;
+#[cfg(any(feature = "wayland", feature = "x11"))]
+mod physical_key;
 mod platform;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 mod power;
@@ -22,6 +24,8 @@ pub use dispatcher::*;
 pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
 pub(crate) use headless::*;
 pub(crate) use keyboard::*;
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub use physical_key::{PhysicalKey, current_key};
 pub(crate) use platform::*;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) use text_system::*;

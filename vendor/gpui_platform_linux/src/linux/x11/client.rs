@@ -56,7 +56,9 @@ use crate::linux::{
     reveal_path_internal,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
 };
-use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
+use crate::linux::{
+    LinuxCommon, LinuxKeyboardLayout, PhysicalKey, X11Window, modifiers_from_xinput_info,
+};
 
 use gpui::{
     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
@@ -1216,6 +1218,7 @@ impl X11Client {
                 state.modifiers = modifiers;
                 state.pre_key_char_down.take();
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
+                let physical = PhysicalKey::new(&key_event_state, event.detail.into());
 
                 let keystroke = {
                     let code = event.detail.into();
@@ -1267,11 +1270,12 @@ impl X11Client {
                 };
                 let is_held = state.held_keycode.replace(event.detail) == Some(event.detail);
                 drop(state);
-                window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+                let input = PlatformInput::KeyDown(gpui::KeyDownEvent {
                     keystroke,
                     is_held,
                     prefer_character_input: false,
-                }));
+                });
+                physical.deliver(|| window.handle_input(input));
             }
             Event::KeyRelease(event) => {
                 let window = self.get_window(event.event)?;
@@ -1283,6 +1287,7 @@ impl X11Client {
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
+                let physical = PhysicalKey::new(&key_event_state, event.detail.into());
 
                 let keystroke = {
                     let code = event.detail.into();
@@ -1296,7 +1301,8 @@ impl X11Client {
                     keystroke
                 };
                 drop(state);
-                window.handle_input(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
+                let input = PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke });
+                physical.deliver(|| window.handle_input(input));
             }
             Event::XinputButtonPress(event) => {
                 let window = self.get_window(event.event)?;

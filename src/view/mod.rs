@@ -28,9 +28,11 @@ use alacritty_terminal::index::Side;
 use anyhow::{Context as _, Result};
 use gpui::{
     App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, IntoElement,
-    MouseButton, MouseMoveEvent, Render, Task, Window, WindowBounds, WindowDecorations, WindowKind,
-    WindowOptions, canvas, div, prelude::*, px, size,
+    Keystroke, MouseButton, MouseMoveEvent, Render, Task, Window, WindowBounds, WindowDecorations,
+    WindowKind, WindowOptions, canvas, div, prelude::*, px, size,
 };
+
+use gpui_platform_linux::PhysicalKey;
 
 use crate::{
     commands::Action,
@@ -232,7 +234,8 @@ struct View {
     repeats: crate::copy_mode::Repeats,
     /// Repeats belong to the pane that received the original keystroke.
     key_recipient: Option<Id>,
-    pressed: std::collections::HashMap<String, Id>,
+    /// A release goes only to the terminal that received the corresponding press.
+    pressed: std::collections::HashMap<controls::KeyId, (Id, Keystroke, Option<PhysicalKey>)>,
     modifiers: gpui::Modifiers,
     mouse_cell: Option<(Id, usize, usize)>,
     size: Rect,

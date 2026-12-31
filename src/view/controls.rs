@@ -16,6 +16,23 @@ use gpui::{
     ScrollEvent,
 };
 
+/// GPUI can name the same key differently after a modifier or layout change.
+/// Input method and synthetic events may have no physical key.
+#[derive(Hash, PartialEq, Eq)]
+pub(super) enum KeyId {
+    Physical(u32),
+    Logical(String),
+}
+
+impl KeyId {
+    fn of(k: &Keystroke, physical: Option<PhysicalKey>) -> Self {
+        match physical {
+            Some(p) => Self::Physical(p.code),
+            None => Self::Logical(k.key.clone()),
+        }
+    }
+}
+
 /// Keep fractional trackpad movement in the context that received it.
 fn scroll_lines(remainder: &mut f32, delta: f32, height: f32) -> i32 {
     *remainder += delta;
@@ -616,9 +633,11 @@ impl View {
                 return;
             }
             self.key_recipient = Some(id);
-            let bytes = key_event(k, mode, event.is_held, false);
+            let physical = gpui_platform_linux::current_key();
+            let bytes = key_event(k, physical, mode, event.is_held, false);
             if !bytes.is_empty() && mode.contains(TermMode::REPORT_EVENT_TYPES) {
-                self.pressed.insert(k.key.clone(), id);
+                self.pressed
+                    .insert(KeyId::of(k, physical), (id, k.clone(), physical));
             }
             t.input(bytes);
         });
@@ -634,14 +653,24 @@ impl View {
     ) {
         let k = &event.keystroke;
         self.repeats.up(&k.key);
-        let Some(id) = self.pressed.remove(&k.key) else {
+        if self.pressed.is_empty() {
+            return;
+        }
+        let current = gpui_platform_linux::current_key();
+        let Some((id, mut key, physical)) = self.pressed.remove(&KeyId::of(k, current)) else {
             return;
         };
+        // Use the symbol at the time of the press with the modifiers still held now.
+        key.modifiers = k.modifiers;
+        let physical = physical.map(|p| PhysicalKey {
+            shift: current.map_or(k.modifiers.shift, |c| c.shift),
+            ..p
+        });
         if self.pty_focus == Some(id)
             && !self.input_paused(self.workspace.read(cx))
             && let Some(t) = self.workspace.read(cx).terms.get(&id)
         {
-            t.write(key_event(k, t.mode(), false, true));
+            t.write(key_event(&key, physical, t.mode(), false, true));
         }
     }
 

@@ -4,6 +4,7 @@
 //! <https://sw.kovidgoyal.net/kitty/keyboard-protocol/>, chosen by the flags in [`TermMode`].
 use alacritty_terminal::term::TermMode;
 use gpui::{Keystroke, Modifiers};
+use gpui_platform_linux::PhysicalKey;
 
 /// Flags that change how a key is encoded. The remaining two only add detail to an escape code
 /// which one of these already asked for.
@@ -21,8 +22,15 @@ enum Phase {
 /// Encode a key press, autorepeat (`held`) or release (`released`, which wins over `held`).
 ///
 /// The result is empty when the terminal application should not hear about the event, which is the
-/// case for every release unless it asked for event types.
-pub fn key_event(k: &Keystroke, mode: TermMode, held: bool, released: bool) -> Vec<u8> {
+/// case for every release unless it asked for event types. `physical` is unknown for keys that did
+/// not come from a keyboard.
+pub fn key_event(
+    k: &Keystroke,
+    physical: Option<PhysicalKey>,
+    mode: TermMode,
+    held: bool,
+    released: bool,
+) -> Vec<u8> {
     if released && !mode.contains(TermMode::REPORT_EVENT_TYPES) {
         return vec![];
     }
@@ -33,9 +41,12 @@ pub fn key_event(k: &Keystroke, mode: TermMode, held: bool, released: bool) -> V
     let name = name(k);
     let all = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
     let text = typed(k);
+    let keypad = physical
+        .filter(|p| p.keypad)
+        .and_then(|_| keypad_code(name));
     if !all {
         // These stay usable at a shell prompt after an application dies without cleaning up.
-        let basic = matches!(name, "enter" | "tab" | "backspace");
+        let basic = keypad.is_none() && matches!(name, "enter" | "tab" | "backspace");
         if released {
             if basic {
                 return vec![];
@@ -45,7 +56,7 @@ pub fn key_event(k: &Keystroke, mode: TermMode, held: bool, released: bool) -> V
             || (!mode.contains(TermMode::DISAMBIGUATE_ESC_CODES)
                 && !held
                 && !k.modifiers.platform
-                && (basic || name == "escape" || functional(name).is_none()))
+                && (basic || keypad.is_some() || name == "escape" || functional(name).is_none()))
         {
             return legacy(k, mode);
         }
@@ -56,7 +67,7 @@ pub fn key_event(k: &Keystroke, mode: TermMode, held: bool, released: bool) -> V
         (_, true) if mode.contains(TermMode::REPORT_EVENT_TYPES) => Phase::Repeat,
         _ => Phase::Press,
     };
-    if let Some((code, suffix)) = functional(name) {
+    if let Some((code, suffix)) = keypad.map(|code| (code, 'u')).or_else(|| functional(name)) {
         let text = text.filter(|_| phase != Phase::Release);
         return csi(
             &code.to_string(),
@@ -66,7 +77,7 @@ pub fn key_event(k: &Keystroke, mode: TermMode, held: bool, released: bool) -> V
             associated(text, mode),
         );
     }
-    let Some(key) = UnicodeKey::new(k) else {
+    let Some(key) = UnicodeKey::new(k, physical) else {
         return match text {
             Some(text) if !released => text_event(text, mode),
             _ => vec![],
@@ -178,6 +189,25 @@ fn keypad_text(name: &str) -> Option<&'static str> {
         "equal" => "=",
         "separator" => ",",
         _ => return None,
+    })
+}
+
+/// Kitty's number for a keypad key that otherwise looks like one elsewhere. The one in the middle,
+/// `begin`, exists only on the keypad.
+fn keypad_code(name: &str) -> Option<u32> {
+    Some(match name {
+        "enter" => 57414,
+        "left" => 57417,
+        "right" => 57418,
+        "up" => 57419,
+        "down" => 57420,
+        "pageup" => 57421,
+        "pagedown" => 57422,
+        "home" => 57423,
+        "end" => 57424,
+        "insert" => 57425,
+        "delete" => 57426,
+        _ => 57399 + only_char(name)?.to_digit(10)?,
     })
 }
 
@@ -309,7 +339,7 @@ struct UnicodeKey {
 }
 
 impl UnicodeKey {
-    fn new(k: &Keystroke) -> Option<Self> {
+    fn new(k: &Keystroke, physical: Option<PhysicalKey>) -> Option<Self> {
         let key = key_character(name(k));
         let typed = k
             .key_char
@@ -329,8 +359,23 @@ impl UnicodeKey {
             // Composed characters are named after their keysym, for example `eacute`.
             (None, typed) => (typed?, None),
         };
-        let code = lower(symbol);
-        let shifted = Some(upper(code)).filter(|c| shift && *c != code);
+        let mut code = lower(symbol);
+        let mut shifted = upper(code);
+        // The protocol names a key after its unshifted symbol, GPUI after what shift made of it.
+        // A composed character has no key, and XKB already looked up a Latin letter for ctrl.
+        if let (Some(key), Some(physical)) = (key, physical)
+            && let Some(plain) = physical.unshifted
+            && (plain.is_ascii() || !symbol.is_ascii() || (physical.shift && !key.is_alphabetic()))
+        {
+            shift = physical.shift;
+            code = lower(plain);
+            shifted = if lower(symbol) == code {
+                upper(code)
+            } else {
+                symbol
+            };
+        }
+        let shifted = Some(shifted).filter(|c| shift && *c != code);
         Some(Self {
             code,
             shifted,
@@ -372,6 +417,15 @@ fn control_byte(c: char) -> Option<u8> {
         '?' | '8' => 127,
         _ => return None,
     })
+}
+
+/// Whether GPUI named a letter such as `ü` or `å` after the PC-101 punctuation in its place. Ctrl
+/// must not turn it into that key's control character, which for `[` is escape. Shortcuts such as
+/// ctrl-c do work on layouts without Latin letters.
+fn stands_in(k: &Keystroke) -> bool {
+    let typed = k.key_char.as_deref().and_then(only_char);
+    key_character(name(k)).is_some_and(|c| c.is_ascii_punctuation())
+        && typed.is_some_and(|c| !c.is_ascii())
 }
 
 fn legacy(k: &Keystroke, mode: TermMode) -> Vec<u8> {
@@ -435,6 +489,7 @@ fn legacy(k: &Keystroke, mode: TermMode) -> Vec<u8> {
         "backspace" => bytes.push(if m.control { 0x08 } else { 0x7f }),
         _ => {
             if m.control
+                && !stands_in(k)
                 && let Some(byte) = character.and_then(control_byte)
             {
                 bytes.push(byte);
@@ -578,7 +633,7 @@ mod tests {
     #[track_caller]
     fn check(mode: TermMode, cases: &[(&str, &str, &str)]) {
         for (spec, typed, expected) in cases {
-            let bytes = key_event(&stroke(spec, typed), mode, false, false);
+            let bytes = key_event(&stroke(spec, typed), None, mode, false, false);
             let actual = String::from_utf8(bytes).unwrap();
             assert_eq!(actual, *expected, "{spec} typing {typed:?} in {mode:?}");
         }
@@ -587,10 +642,137 @@ mod tests {
     #[track_caller]
     fn check_event(mode: TermMode, spec: &str, typed: &str, repeat: &str, release: &str) {
         let k = stroke(spec, typed);
-        let text = |held, up| String::from_utf8(key_event(&k, mode, held, up)).unwrap();
+        let text = |held, up| String::from_utf8(key_event(&k, None, mode, held, up)).unwrap();
         assert_eq!(text(true, false), repeat, "repeat of {spec} in {mode:?}");
         assert_eq!(text(false, true), release, "release of {spec} in {mode:?}");
         assert_eq!(text(true, true), release, "release wins for {spec}");
+    }
+
+    /// A key as the platform describes it, for example `physical("shift", '1')`.
+    fn physical(flags: &str, unshifted: char) -> Option<PhysicalKey> {
+        Some(PhysicalKey {
+            code: 10,
+            keypad: flags.contains("keypad"),
+            shift: flags.contains("shift"),
+            unshifted: Some(unshifted).filter(|c| *c != '\0'),
+        })
+    }
+
+    #[track_caller]
+    fn check_physical(mode: TermMode, cases: &[(&str, &str, Option<PhysicalKey>, &str)]) {
+        for (spec, typed, key, expected) in cases {
+            let bytes = key_event(&stroke(spec, typed), *key, mode, false, false);
+            let actual = String::from_utf8(bytes).unwrap();
+            assert_eq!(actual, *expected, "{spec} typing {typed:?} in {mode:?}");
+        }
+    }
+
+    #[test]
+    fn symbols_are_named_without_shift() {
+        let two = physical("shift", '2');
+        check_physical(
+            NONE,
+            &[("ctrl-@", "", two, "\0"), ("alt-@", "@", two, "\x1b@")],
+        );
+        check_physical(
+            DISAMBIGUATE,
+            &[
+                ("@", "@", two, "@"),
+                ("ctrl-@", "", two, "\x1b[50;6u"),
+                ("ctrl-_", "", physical("shift", '-'), "\x1b[45;6u"),
+                ("alt-?", "?", physical("shift", '/'), "\x1b[47;4u"),
+                ("ctrl-shift-a", "", physical("shift", 'a'), "\x1b[97;6u"),
+                // French digits need shift. AltGr is no modifier for programs.
+                ("ctrl-2", "", physical("shift", 'é'), "\x1b[233;6u"),
+                ("ctrl-[", "", physical("", '['), "\x1b[91;5u"),
+                // Ctrl-c on a Cyrillic layout, with and without a Latin one beside it.
+                ("ctrl-c", "с", physical("", 'с'), "\x1b[1089;5u"),
+                ("ctrl-c", "", physical("", 'с'), "\x1b[99;5u"),
+            ],
+        );
+        check_physical(
+            DISAMBIGUATE | TermMode::REPORT_ALTERNATE_KEYS,
+            &[
+                ("ctrl-@", "", two, "\x1b[50:64;6u"),
+                ("ctrl-shift-a", "", physical("shift", 'a'), "\x1b[97:65;6u"),
+                (
+                    "ctrl-shift-c",
+                    "С",
+                    physical("shift", 'с'),
+                    "\x1b[1089:1057:99;6u",
+                ),
+                ("ctrl-\"", "Ä", physical("shift", 'ä'), "\x1b[228:196:39;6u"),
+            ],
+        );
+        check_physical(ALL, &[("!", "!", physical("shift", '1'), "\x1b[49;2u")]);
+        check_physical(
+            FULL,
+            &[
+                ("!", "!", physical("shift", '1'), "\x1b[49:33;2;33u"),
+                // Caps lock is not shift, and a composed character keeps its own number.
+                ("a", "A", physical("", 'a'), "\x1b[97;1;65u"),
+                ("eacute", "é", physical("", 'e'), "\x1b[233;1;233u"),
+            ],
+        );
+        // Shift went up before the key.
+        let k = stroke("!", "!");
+        let bytes = key_event(&k, physical("", '1'), EVENTS, false, true);
+        assert_eq!(bytes, b"\x1b[49;1:3u");
+    }
+
+    #[test]
+    fn keypad_keys_are_told_apart() {
+        let key = physical("keypad", '\0');
+        let four = physical("keypad", '4');
+        let legacy = [
+            ("enter", "", key, "\r"),
+            ("left", "", key, "\x1b[D"),
+            ("4", "4", four, "4"),
+            ("delete", "", key, "\x1b[3~"),
+        ];
+        check_physical(NONE, &legacy);
+        check_physical(TermMode::REPORT_EVENT_TYPES, &legacy);
+        check_physical(
+            DISAMBIGUATE,
+            &[
+                ("enter", "", key, "\x1b[57414u"),
+                ("ctrl-enter", "", key, "\x1b[57414;5u"),
+                ("left", "", key, "\x1b[57417u"),
+                ("home", "", key, "\x1b[57423u"),
+                ("delete", "", key, "\x1b[57426u"),
+                ("begin", "", key, "\x1b[E"),
+                // Typing stays text.
+                ("4", "4", four, "4"),
+                ("add", "+", physical("keypad", '+'), "+"),
+                ("ctrl-4", "", four, "\x1b[57403;5u"),
+            ],
+        );
+        check_physical(
+            FULL,
+            &[
+                ("4", "4", four, "\x1b[57403;1;52u"),
+                ("add", "+", physical("keypad", '+'), "\x1b[57413;1;43u"),
+                ("enter", "", key, "\x1b[57414u"),
+            ],
+        );
+        // Only the main enter key lacks releases.
+        let release = |key| key_event(&stroke("enter", ""), key, EVENTS, false, true);
+        assert_eq!(release(key), b"\x1b[57414;1:3u");
+        assert_eq!(release(None), b"");
+    }
+
+    #[test]
+    fn legacy_control_ignores_stand_ins() {
+        check(
+            NONE,
+            &[
+                ("ctrl-[", "ü", "ü"),
+                ("ctrl-{", "Å", "Å"),
+                ("ctrl-alt-[", "ü", "\x1bü"),
+                ("ctrl-[", "", "\x1b"),
+                ("ctrl-c", "с", "\x03"),
+            ],
+        );
     }
 
     #[test]
