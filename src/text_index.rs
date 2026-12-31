@@ -5,7 +5,7 @@
 //! thread. Points use Alacritty's coordinates at capture time, so call
 //! [`Hit::resolve`] before jumping to a hit in a terminal that may have
 //! printed more since. Nothing here opens links or touches the network.
-use std::{collections::VecDeque, ops::Range};
+use std::{borrow::Cow, collections::VecDeque, ops::Range};
 
 use alacritty_terminal::{
     grid::{Dimensions, Grid},
@@ -15,11 +15,14 @@ use alacritty_terminal::{
         search::Match,
     },
 };
+use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use icu_properties::{
     CodePointSetData,
     props::{EmojiPresentation, ExtendedPictographic},
 };
 use regex::{Regex, RegexBuilder};
+use unicode_normalization::char::is_combining_mark;
+use unicode_segmentation::UnicodeSegmentation;
 use url::{Host, Url};
 
 const SNIPPET_LEAD: usize = 40;
@@ -39,8 +42,30 @@ pub enum Syntax {
 #[derive(Clone, Debug)]
 pub struct Query {
     regex: Option<Regex>,
-    /// Literals cannot cross a line, so they can scan the whole text at once.
-    literal: bool,
+    form: Form,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Form {
+    /// Match composed characters, regardless of how the shell encoded them.
+    Composed,
+    /// Also support finding an individual accent on a character.
+    Decomposed,
+    /// Regular expressions see the original code points.
+    Raw,
+}
+
+impl Form {
+    fn normalize(self, text: &str) -> Cow<'_, str> {
+        if text.is_ascii() {
+            return Cow::Borrowed(text);
+        }
+        match self {
+            Self::Composed => ComposingNormalizer::new_nfc().normalize(text),
+            Self::Decomposed => DecomposingNormalizer::new_nfd().normalize(text),
+            Self::Raw => Cow::Borrowed(text),
+        }
+    }
 }
 
 impl Query {
@@ -53,19 +78,24 @@ impl Query {
             .chars()
             .filter(|&c| !ignorable(c) && !(literal && c.is_control() && c != '\t'))
             .collect();
+        let form = if !literal {
+            Form::Raw
+        } else if pattern.starts_with(is_combining_mark) {
+            Form::Decomposed
+        } else {
+            Form::Composed
+        };
         if pattern.is_empty() {
-            return Ok(Self {
-                regex: None,
-                literal,
-            });
+            return Ok(Self { regex: None, form });
         }
+        let pattern = form.normalize(&pattern);
         let (source, sensitive) = if literal {
             // A copied tab is a run of blank cells on screen.
             let source = regex::escape(&pattern).replace('\t', " +");
             (source, pattern.chars().any(char::is_uppercase))
         } else {
             let sensitive = has_capital(&pattern);
-            (pattern, sensitive)
+            (pattern.into_owned(), sensitive)
         };
         let regex = RegexBuilder::new(&source)
             .case_insensitive(!sensitive)
@@ -73,8 +103,65 @@ impl Query {
             .map_err(|e| describe(&e))?;
         Ok(Self {
             regex: Some(regex),
-            literal,
+            form,
         })
+    }
+}
+
+/// Canonical normalization preserves grapheme boundaries. Walk the two strings
+/// in step only as far as the last match, without an offset table per glyph.
+/// A match inside a changed grapheme includes that whole original grapheme.
+fn original_ranges<'a>(
+    original: &'a str,
+    normalized: &'a str,
+) -> impl FnMut(Range<usize>) -> Range<usize> + 'a {
+    let mut pairs = original
+        .grapheme_indices(true)
+        .zip(normalized.grapheme_indices(true));
+    let mut source = (0, "");
+    let mut target = (0, "");
+    let mut position = move |byte, end| {
+        while target.0 + target.1.len() < byte {
+            (source, target) = pairs
+                .next()
+                .expect("normalization preserves grapheme boundaries");
+        }
+        if source.1 == target.1 {
+            source.0 + (byte - target.0)
+        } else if end || target.0 + target.1.len() == byte {
+            source.0 + source.1.len()
+        } else {
+            source.0
+        }
+    };
+    move |bytes| position(bytes.start, false)..position(bytes.end, true)
+}
+
+/// Only retained matches need original byte offsets. Work back through matching
+/// lines so a short list of hits near the end of history doesn't scan the rest.
+fn restore_offsets(raw: &str, normalized: &str, mut hits: &mut [Range<usize>]) {
+    let (mut base, mut start) = (raw.len() + 1, normalized.len() + 1);
+    for (line, text) in raw.rsplit('\n').zip(normalized.rsplit('\n')) {
+        if hits.is_empty() {
+            break;
+        }
+        base -= line.len() + 1;
+        start -= text.len() + 1;
+        let i = hits.partition_point(|m| m.start < start);
+        let (earlier, here) = hits.split_at_mut(i);
+        hits = earlier;
+        if here.is_empty() {
+            continue;
+        }
+        let mut map = (line != text).then(|| original_ranges(line, text));
+        for hit in here {
+            let range = hit.start - start..hit.end - start;
+            let bytes = match &mut map {
+                Some(map) => map(range),
+                None => range,
+            };
+            *hit = base + bytes.start..base + bytes.end;
+        }
     }
 }
 
@@ -296,9 +383,13 @@ impl TextIndex {
             }
             !cancelled()
         };
-        if query.literal {
-            if !scan(0, &self.text) {
+        if query.form != Form::Raw {
+            let text = query.form.normalize(&self.text);
+            if cancelled() || !scan(0, &text) {
                 return None;
+            }
+            if let Cow::Owned(text) = text {
+                restore_offsets(&self.text, &text, kept.make_contiguous());
             }
         } else {
             let mut base = 0;
@@ -963,6 +1054,76 @@ mod tests {
         assert_eq!(literal(&t, "x"), [(0, 7, 0, 7)]);
         assert_eq!(literal(&t, "漢\u{301}"), [(0, 9, 0, 10)]);
         assert_eq!(literal(&t, "y"), [(0, 11, 0, 11)]);
+    }
+
+    #[test]
+    fn literal_results_keep_the_original_spelling_and_cells() {
+        let t = term(36, 2, "x café y cafe\u{301} z");
+        let expected = [(0, 2, 0, 5), (0, 9, 0, 12)];
+        for pattern in ["café", "cafe\u{301}"] {
+            let hits = search(&t, pattern, Syntax::Literal);
+            assert_eq!(spots(&hits), expected);
+            for (hit, raw) in hits.list.iter().zip(["café", "cafe\u{301}"]) {
+                assert_eq!(&hit.snippet[hit.highlight.clone()], raw);
+                assert_eq!(hit.resolve(t.grid()), Some(hit.start..=hit.end));
+            }
+        }
+        assert_eq!(literal(&t, "z"), [(0, 14, 0, 14)]);
+        assert_eq!(literal(&t, "\u{301}"), [(0, 5, 0, 5), (0, 12, 0, 12)]);
+        // Keep explicit regular expressions about code points exact.
+        assert_eq!(regex(&t, r"\p{M}"), [(0, 12, 0, 12)]);
+        assert_eq!(regex(&t, "café"), [expected[0]]);
+        assert_eq!(regex(&t, "cafe\u{301}"), [expected[1]]);
+    }
+
+    #[test]
+    fn canonical_matches_span_wraps_and_follow_scrollback() {
+        let mut t = term(5, 3, "abxe\u{301}fghi!");
+        let results = search(&t, "xéfgh", Syntax::Literal);
+        assert_eq!(spots(&results), [(0, 2, 1, 1)]);
+        let hit = &results.list[0];
+        assert_eq!(&hit.snippet[hit.highlight.clone()], "xe\u{301}fgh");
+        feed(&mut t, "\r\nA\r\nB");
+        let range = hit.resolve(t.grid()).unwrap();
+        assert_eq!(range.start().line, -1);
+        assert_eq!(range.end().line, 0);
+    }
+
+    #[test]
+    fn combinations_with_more_than_one_mark_retain_their_extent() {
+        let t = term(
+            45,
+            2,
+            "ǘ ü\u{301} u\u{308}\u{301} a\u{308}\u{323} ạ\u{308} 끝",
+        );
+        let spots = [(0, 0, 0, 0), (0, 2, 0, 2), (0, 4, 0, 4)];
+        for pattern in ["ǘ", "ü\u{301}", "u\u{308}\u{301}"] {
+            assert_eq!(literal(&t, pattern), spots);
+        }
+        assert_eq!(literal(&t, "a\u{323}\u{308}"), [(0, 6, 0, 6), (0, 8, 0, 8)]);
+        assert_eq!(literal(&t, "끝"), [(0, 10, 0, 11)]);
+        let t = term(36, 2, "한 \u{1112}\u{1161}\u{11ab}");
+        assert_eq!(literal(&t, "한"), [(0, 0, 0, 1), (0, 3, 0, 4)]);
+    }
+
+    #[test]
+    fn retained_matches_align_after_changes_on_multiple_lines() {
+        let mut t = sized(40, 4, 100);
+        for i in 0..60 {
+            let word = ["same", "n\u{303}", "u\u{308}e\u{301}"][i % 3];
+            feed(&mut t, &format!("{word} {i}: hit hit\r\n"));
+        }
+        let index = TextIndex::capture(t.grid());
+        let query = Query::new("hit", Syntax::Literal).unwrap();
+        for limit in [0, 1, 2, 7, 51, 150] {
+            let found = index.search(&query, limit);
+            assert_eq!(found.total, 120);
+            assert_eq!(found.list.len(), limit.min(found.total));
+            for hit in found.list {
+                assert_eq!(&hit.snippet[hit.highlight.clone()], "hit");
+                assert_eq!(hit.resolve(t.grid()), Some(hit.start..=hit.end));
+            }
+        }
     }
 
     #[test]

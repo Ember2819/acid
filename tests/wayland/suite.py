@@ -1063,6 +1063,32 @@ def search_workspace_and_copy(desk):
 
 
 @test
+def search_accents_and_copy(desk):
+    """Find either spelling across tabs, then copy the bytes printed by the job."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.press("alt+2")
+    app.wait_selected(two)
+    combined, separate = "café", "cafe\u0301"
+    (app.dir / "words").write_text(f"one {combined}\ntwo {separate}\n")
+    app.run("cat $MT_DIR/words; seq 200; echo yes > $MT_DIR/printed")
+    app.wait_file("printed")
+    app.press("alt+1")
+    app.wait_selected(one)
+    app.press("ctrl+shift+h")
+    desk.copy(combined)
+    app.press("ctrl+v", "Return")
+    app.wait_selected(two)
+    desk.copy("waiting")
+    app.press("ctrl+shift+c")
+    desk.until("original combining mark", lambda: desk.clipboard() == separate)
+    app.press("shift+Return", "ctrl+shift+c")
+    desk.until("original precomposed spelling", lambda: desk.clipboard() == combined)
+    app.press("Escape")
+    app.expect_shell(two)
+
+
+@test
 def search_during_output(desk):
     """Matches still refer to their original text after scrollback grows."""
     app = desk.app()
