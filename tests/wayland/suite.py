@@ -18,6 +18,7 @@ import time
 import traceback
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 from harness import Desktop, Process, check, descendants, equal, proc_stat
 
@@ -71,6 +72,32 @@ def tabs_keep_their_shells(desk):
     app.expect_shell(one, "one", "after closing tab 2")
     app.press("alt+2")
     app.expect_shell(three, "three", "in the renumbered tab 2")
+
+
+@test
+def keys_without_echo_do_not_repaint_the_previous_screen(desk):
+    """A program can take input silently and display a result later."""
+    with patch.dict(desk.env, MULTI_TERM_TRACE_FRAMES="1"):
+        app = desk.app()
+    [shell] = app.launch()
+    keys = "silentinput"
+    app.run(f'echo ready > "$MT_DIR/ready"; IFS= read -rsn {len(keys)} keys; '
+            'printf %s "$keys" > "$MT_DIR/input"; IFS= read -rsn 1')
+    app.wait_file("ready")
+    time.sleep(0.3)  # Allow startup and process name updates to settle.
+
+    def frames():
+        return sum(line.startswith(b"frame ") for line in (desk.root / app.log).read_bytes().splitlines())
+
+    before = frames()
+    desk.wtype("-d", "25", keys)
+    equal(app.wait_file("input"), keys, "Keys received by the silent program")
+    # Allow an unrelated refresh, but never a fresh frame per silent key.
+    count = frames() - before
+    check(count <= 1, f"{count} frames while typing {len(keys)} keys without echo")
+    before = frames()
+    shell.emit("result")
+    desk.until("a frame for the result", lambda: frames() > before)
 
 
 @test

@@ -74,11 +74,10 @@ impl Composition {
     ///
     /// A shortcut such as alt-2 has text too, but is not typed. The composition must outlive it for
     /// [`Self::settle`] to notice that its owner lost the focus.
-    pub fn key_down(&mut self, k: &Keystroke) {
+    /// Returns whether the view must erase a marked accent.
+    pub fn key_down(&mut self, k: &Keystroke) -> bool {
         let m = k.modifiers;
-        if k.key_char.is_some() && !m.control && !m.alt && !m.platform {
-            self.clear();
-        }
+        k.key_char.is_some() && !m.control && !m.alt && !m.platform && self.marked.take().is_some()
     }
 
     fn mark(&mut self, owner: Owner, text: &str, selection: Option<Range<usize>>) {
@@ -581,9 +580,10 @@ mod tests {
     fn dead_key_accent_lasts_until_the_composed_key() {
         let mut ime = Composition::default();
         ime.mark(ONE, "´", None);
-        ime.key_down(&key("dead_acute", None));
+        assert!(!ime.key_down(&key("dead_acute", None)));
         assert_eq!(text(&ime), Some("´"));
-        ime.key_down(&key("eacute", Some("é")));
+        assert!(ime.key_down(&key("eacute", Some("é"))));
+        assert!(!ime.key_down(&key("a", Some("a"))));
         assert!(ime.marked.is_none());
     }
 
@@ -593,7 +593,7 @@ mod tests {
         ime.mark(ONE, "ni", None);
         let mut alt_2 = key("2", Some("2"));
         alt_2.modifiers.alt = true;
-        ime.key_down(&alt_2);
+        assert!(!ime.key_down(&alt_2));
         assert_eq!(text(&ime), Some("ni"));
         assert_eq!(ime.commit(Some(TWO), "你"), None);
     }

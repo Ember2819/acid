@@ -800,14 +800,16 @@ impl Terminal {
         }
     }
 
-    pub fn input(&mut self, bytes: Vec<u8>) {
+    /// Returns whether the pane may look different before the program answers.
+    pub fn input(&mut self, bytes: Vec<u8>) -> bool {
         if !self.accepts_paste() || self.paste_error.is_some() || bytes.is_empty() {
-            return;
+            return false;
         }
-        self.prepare_input();
+        let changed = self.prepare_input();
         // Return, Ctrl+C, Ctrl+D and Ctrl+U usually end or discard a line.
         self.unfinished_input = !matches!(bytes.last(), Some(b'\r' | b'\n' | 3 | 4 | 21));
         self.send(Input::Typed(bytes));
+        changed
     }
 
     /// Not after the program has ended, nor in copy mode.
@@ -865,19 +867,21 @@ impl Terminal {
         self.held.borrow().slow()
     }
 
-    /// Show the prompt and drop the selection, as for any input.
-    fn prepare_input(&mut self) {
+    /// Show the prompt and drop the selection, as for any input. Returns
+    /// whether that changed anything on screen.
+    fn prepare_input(&mut self) -> bool {
+        let mark = self.activity.mark();
         self.activity.acknowledge();
-        {
-            let mut term = self.term.lock();
-            if term.selection.take().is_some() {
-                self.cache = None;
-            }
-            if term.grid().display_offset() != 0 {
-                term.scroll_display(Scroll::Bottom);
-                self.cache = None;
-            }
+        let mut term = self.term.lock();
+        let selected = term.selection.take().is_some();
+        let scrolled = term.grid().display_offset() != 0;
+        if scrolled {
+            term.scroll_display(Scroll::Bottom);
         }
+        if selected || scrolled {
+            self.cache = None;
+        }
+        selected || scrolled || self.activity.mark() != mark
     }
 
     /// A copy command (especially Return) or the rest of an interrupted line
@@ -1481,6 +1485,23 @@ printf 'BYE'; exit 0"#);
         assert!(t.take_changes().output);
         assert!(!t.attach_ui());
         t.input(b"\r".to_vec());
+    }
+
+    #[test]
+    fn typing_needs_a_frame_of_its_own_only_if_it_changes_the_view() {
+        let (mut t, _rx) = run("stty -echo; seq 100; printf READY; while read -r _; do :; done");
+        wait("the output", || t.contains("READY"));
+        let key = |t: &mut Terminal| t.input(b"a".to_vec());
+        assert!(!key(&mut t));
+        t.select_all();
+        assert!(key(&mut t), "the selection was dropped");
+        assert!(!key(&mut t));
+        t.scroll(Scroll::PageUp);
+        assert!(key(&mut t), "back at the prompt");
+        assert!(!key(&mut t));
+        t.activity.ring();
+        assert!(key(&mut t), "the mark was acknowledged");
+        assert!(!key(&mut t));
     }
 
     #[test]

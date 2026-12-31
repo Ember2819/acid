@@ -413,7 +413,8 @@ impl View {
             return;
         }
         self.last_lifted_click = None;
-        self.ime.key_down(&event.keystroke);
+        let unmarked = self.ime.key_down(&event.keystroke);
+        let mut repaint = true;
         let workspace = self.workspace.clone();
         workspace.update(cx, |desk, cx| {
             if desk.terms.is_empty() {
@@ -653,10 +654,15 @@ impl View {
                     .keys
                     .insert(KeyId::of(k, physical), (id, k.clone(), physical));
             }
-            t.input(bytes);
+            // Painting the old screen can hold up the echo for a refresh.
+            // A key sent to the PTY only needs a frame of its own when it
+            // also changed something visible, such as a selection.
+            repaint = t.input(bytes) || unmarked;
         });
         cx.stop_propagation();
-        cx.notify();
+        if repaint {
+            cx.notify();
+        }
     }
 
     pub(super) fn key_up(
