@@ -39,6 +39,10 @@ pub enum Msg {
     /// Indicates that the `EventLoop` should shut down, as Alacritty is shutting down.
     Shutdown,
 
+    /// The shell still owns its job table. Release the token once it has had a
+    /// chance to notify its jobs, so the last window can finish shutting down.
+    ShutdownShell(Arc<()>),
+
     /// Instruction to resize the PTY.
     Resize(WindowSize),
 }
@@ -102,6 +106,10 @@ where
                 },
                 Msg::Resize(window_size) => self.pty.on_resize(window_size),
                 Msg::Shutdown => return false,
+                Msg::ShutdownShell(_guard) => {
+                    self.pty.hangup_shell();
+                    return false;
+                },
             }
         }
 
@@ -120,34 +128,38 @@ where
     {
         let mut unprocessed = 0;
         let mut processed = 0;
+        let mut result = Ok(());
 
         // Reserve the next terminal lock for PTY reading.
         let _terminal_lease = Some(self.terminal.lease());
         let mut terminal = None;
 
         loop {
-            // Read from the PTY.
-            match self.pty.reader().read(&mut buf[unprocessed..]) {
-                // This is received on Windows/macOS when no more data is readable from the PTY.
-                Ok(0) if unprocessed == 0 => break,
-                Ok(got) => unprocessed += got,
-                Err(err) => match err.kind() {
-                    ErrorKind::Interrupted | ErrorKind::WouldBlock => {
-                        // Go back to mio if we're caught up on parsing and the PTY would block.
-                        if unprocessed == 0 {
-                            break;
-                        }
-                    },
-                    _ => return Err(err),
+            // Drain bytes already in hand even if the reader hangs up while the
+            // grid is busy. Once the read stops making progress, block on the
+            // grid instead of spinning on EAGAIN or EIO.
+            let drained = match self.pty.reader().read(&mut buf[unprocessed..]) {
+                Ok(0) => true,
+                Ok(got) => {
+                    unprocessed += got;
+                    false
                 },
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) if err.kind() == ErrorKind::WouldBlock => true,
+                Err(err) => {
+                    result = Err(err);
+                    true
+                },
+            };
+            if unprocessed == 0 {
+                break;
             }
 
             // Attempt to lock the terminal.
             let terminal = match &mut terminal {
                 Some(terminal) => terminal,
                 None => terminal.insert(match self.terminal.try_lock_unfair() {
-                    // Force block if we are at the buffer size limit.
-                    None if unprocessed >= READ_BUFFER_SIZE => self.terminal.lock_unfair(),
+                    None if drained || unprocessed >= READ_BUFFER_SIZE => self.terminal.lock_unfair(),
                     None => continue,
                     Some(terminal) => terminal,
                 }),
@@ -165,7 +177,7 @@ where
             unprocessed = 0;
 
             // Assure we're not blocking the terminal too long unnecessarily.
-            if processed >= MAX_LOCKED_READ {
+            if drained || processed >= MAX_LOCKED_READ {
                 break;
             }
         }
@@ -175,7 +187,7 @@ where
             self.event_proxy.send_event(Event::Wakeup);
         }
 
-        Ok(())
+        result
     }
 
     #[inline]
@@ -215,12 +227,16 @@ where
             let mut state = State::default();
             let mut buf = vec![0u8; READ_BUFFER_SIZE];
 
-            let poll_opts = PollMode::Level;
+            // While no process has the PTY open, the kernel reports a hangup without end. Only hear
+            // about changes then. Everything written after a reopen is one.
+            let mut hung_up = false;
+            let mut poll_opts = PollMode::Level;
             let mut interest = PollingEvent::readable(0);
 
             // Register TTY through EventedRW interface.
             if let Err(err) = unsafe { self.pty.register(&self.poll, interest, poll_opts) } {
                 error!("Event loop registration error: {err}");
+                self.terminal.lock().exit();
                 return (self, state);
             }
 
@@ -232,7 +248,7 @@ where
                 None
             };
 
-            'event_loop: loop {
+            let shutdown = 'event_loop: loop {
                 // Wakeup the event loop when a synchronized update timeout was reached.
                 let handler = state.parser.sync_timeout();
                 let timeout =
@@ -244,7 +260,7 @@ where
                         ErrorKind::Interrupted => continue,
                         _ => {
                             error!("Event loop polling error: {err}");
-                            break 'event_loop;
+                            break 'event_loop false;
                         },
                     }
                 }
@@ -258,7 +274,7 @@ where
 
                 // Handle channel events, if there are any.
                 if !self.drain_recv_channel(&mut state) {
-                    break;
+                    break true;
                 }
 
                 for event in events.iter() {
@@ -273,40 +289,38 @@ where
                                 if self.drain_on_exit {
                                     let _ = self.pty_read(&mut state, &mut buf, pipe.as_mut());
                                 }
-                                self.terminal.lock().exit();
-                                self.event_proxy.send_event(Event::Wakeup);
-                                break 'event_loop;
+                                break 'event_loop false;
                             }
                         },
 
                         tty::PTY_READ_WRITE_TOKEN => {
+                            #[cfg(not(target_os = "linux"))]
                             if event.is_interrupt() {
                                 // Don't try to do I/O on a dead PTY.
                                 continue;
                             }
 
+                            // A hangup can come with unread output, so it is `read` which tells
+                            // when that is over. The child may live on without its terminal.
+                            hung_up = false;
                             if event.readable {
                                 if let Err(err) = self.pty_read(&mut state, &mut buf, pipe.as_mut())
                                 {
-                                    // On Linux, a `read` on the master side of a PTY can fail
-                                    // with `EIO` if the client side hangs up.  In that case,
-                                    // just loop back round for the inevitable `Exited` event.
-                                    // This sucks, but checking the process is either racy or
-                                    // blocking.
-                                    #[cfg(target_os = "linux")]
-                                    if err.raw_os_error() == Some(libc::EIO) {
-                                        continue;
+                                    hung_up = is_hangup(&err);
+                                    if !hung_up {
+                                        error!("Error reading from PTY in event loop: {err}");
+                                        break 'event_loop false;
                                     }
-
-                                    error!("Error reading from PTY in event loop: {err}");
-                                    break 'event_loop;
                                 }
                             }
 
                             if event.writable {
                                 if let Err(err) = self.pty_write(&mut state) {
-                                    error!("Error writing to PTY in event loop: {err}");
-                                    break 'event_loop;
+                                    hung_up = is_hangup(&err);
+                                    if !hung_up {
+                                        error!("Error writing to PTY in event loop: {err}");
+                                        break 'event_loop false;
+                                    }
                                 }
                             }
                         },
@@ -314,14 +328,26 @@ where
                     }
                 }
 
-                // Register write interest if necessary.
+                // Register write interest or a hangup if necessary. Each time the kernel then
+                // reports a hangup again, so not without a change.
                 let needs_write = state.needs_write();
-                if needs_write != interest.writable {
+                let mode = if hung_up { PollMode::Edge } else { PollMode::Level };
+                if needs_write != interest.writable || mode != poll_opts {
                     interest.writable = needs_write;
+                    poll_opts = mode;
 
                     // Re-register with new interest.
-                    self.pty.reregister(&self.poll, interest, poll_opts).unwrap();
+                    if let Err(err) = self.pty.reregister(&self.poll, interest, poll_opts) {
+                        error!("Event loop registration error: {err}");
+                        break false;
+                    }
                 }
+            };
+
+            // An I/O failure must not leave an apparently live, unresponsive pane.
+            if !shutdown {
+                self.terminal.lock().exit();
+                self.event_proxy.send_event(Event::Wakeup);
             }
 
             // The evented instances are not dropped here so deregister them explicitly.
@@ -330,6 +356,11 @@ where
             (self, state)
         })
     }
+}
+
+/// On Linux, I/O on the master side of a PTY fails with `EIO` while no process has it open.
+fn is_hangup(err: &io::Error) -> bool {
+    cfg!(target_os = "linux") && err.raw_os_error() == Some(libc::EIO)
 }
 
 /// Helper type which tracks how much of a buffer has been written.

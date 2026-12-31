@@ -3,8 +3,8 @@
 This directory contains the source and Apache 2.0 license of `alacritty_terminal`
 0.26.1-dev from [Alacritty](https://github.com/alacritty/alacritty) revision
 `3eb15387addf2861e07fbc02c3aa628725199333`. The upstream reference tests (46 MB)
-are left out. `Cargo.toml` only has its workspace fields written out and its
-`readme` field removed.
+are left out. The manifest specifies workspace fields locally, uses the adjacent
+VTE parser and enables the rustix process API.
 
 Multi Term carries the following compatibility and grid fixes.
 
@@ -28,6 +28,17 @@ Multi Term carries the following compatibility and grid fixes.
 - Keep the palette override at the instant of a color query. Carry an optional
   token with PTY replies until fully written, so the app can bound unread
   replies separately from keyboard input.
+- Read what a program wrote before it closed its terminal, then wait for changes
+  instead of polling the hangup. Keep output read just before one.
+- Use a Linux pidfd to observe each child's exit independently. Fall back to a
+  `SIGCHLD` pipe where necessary. Release it even after a failed start.
+- Before EOF can race the hangup, give interactive shells a bounded opportunity
+  to notify their jobs on the PTY reader. Hang up direct commands by closing
+  the master. Release the PTY even for a stopped or unresponsive child and
+  reap survivors without blocking the UI. Never signal a reaped PID.
+- Keep a failed resize local to the affected terminal.
+- Grow history storage gradually and report physical cell dimensions for
+  terminal queries.
 
 When updating, drop the first change from upstream `32edde84` on. Remove this
 directory once upstream passes the regression tests at the end of

@@ -3,12 +3,11 @@
 use std::error::Error;
 use std::ffi::{CStr, CString};
 use std::fs::File;
-use std::io::{Error as IoError, ErrorKind, Read};
+use std::io::Error as IoError;
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::{AsRawFd, RawFd};
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 #[cfg(target_os = "macos")]
 use std::path::Path;
@@ -24,8 +23,9 @@ use rustix_openpty::openpty;
 use rustix_openpty::rustix::termios::Winsize;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use rustix_openpty::rustix::termios::{self, InputModes, OptionalActions};
-use signal_hook::low_level::{pipe as signal_pipe, unregister as unregister_signal};
-use signal_hook::{SigId, consts as sigconsts};
+use rustix::process::Pid;
+
+mod child;
 
 use crate::event::{OnResize, WindowSize};
 use crate::tty::{ChildEvent, EventedPty, EventedReadWrite, Options};
@@ -38,13 +38,6 @@ pub(crate) const PTY_READ_WRITE_TOKEN: usize = 0;
 
 // Interest in new child events.
 pub(crate) const PTY_CHILD_EVENT_TOKEN: usize = 1;
-
-macro_rules! die {
-    ($($arg:tt)*) => {{
-        error!($($arg)*);
-        std::process::exit(1);
-    }};
-}
 
 /// Really only needed on BSD, but should be fine elsewhere.
 fn set_controlling_terminal(fd: c_int) -> Result<(), IoError> {
@@ -105,15 +98,15 @@ fn get_pw_entry(buf: &mut [i8; 1024]) -> Result<Passwd<'_>, IoError> {
 }
 
 pub struct Pty {
-    child: Child,
+    /// Only taken on drop.
+    child: Option<Child>,
     file: File,
-    signals: UnixStream,
-    sig_id: SigId,
+    watch: child::Watch,
 }
 
 impl Pty {
     pub fn child(&self) -> &Child {
-        &self.child
+        self.child.as_ref().unwrap()
     }
 
     pub fn file(&self) -> &File {
@@ -285,48 +278,36 @@ pub fn from_fd(
         });
     }
 
-    // Prepare signal handling before spawning child.
-    let (signals, sig_id) = {
-        let (sender, recv) = UnixStream::pair()?;
-
-        // Register the recv end of the pipe for SIGCHLD.
-        let sig_id = signal_pipe::register(sigconsts::SIGCHLD, sender)?;
-        recv.set_nonblocking(true)?;
-        (recv, sig_id)
-    };
-
-    match builder.spawn() {
-        Ok(child) => {
-            unsafe {
-                // Maybe this should be done outside of this function so nonblocking
-                // isn't forced upon consumers. Although maybe it should be?
-                set_nonblocking(master_fd)?;
-            }
-
-            Ok(Pty { child, file: File::from(master), signals, sig_id })
-        },
-        Err(err) => Err(IoError::new(
+    // All fallible setup must precede the spawn. Otherwise failure can leave
+    // a child or its signal handler alive without a terminal to look after it.
+    unsafe { set_nonblocking(master_fd)? };
+    let mut watch = child::Watch::new()?;
+    let child = builder.spawn().map_err(|err| {
+        IoError::new(
             err.kind(),
-            format!(
-                "Failed to spawn command '{}': {}",
-                builder.get_program().to_string_lossy(),
-                err
-            ),
-        )),
-    }
+            format!("Failed to spawn command '{}': {}", builder.get_program().to_string_lossy(), err),
+        )
+    })?;
+    #[cfg(target_os = "linux")]
+    watch.follow(&child);
+    Ok(Pty { child: Some(child), file: File::from(master), watch })
 }
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        // Make sure the PTY is terminated properly.
-        unsafe {
-            libc::kill(self.child.id() as i32, libc::SIGHUP);
+        let Some(mut child) = self.child.take() else { return };
+        // Never signal a PID once wait has returned an exit status.
+        if !child::running(&mut child) {
+            return;
         }
 
-        // Clear signal-hook handler.
-        unregister_signal(self.sig_id);
-
-        let _ = self.child.wait();
+        let pid = Pid::from_child(&child);
+        // SAFETY: the master descriptor is still open. Closing it sends HUP and CONT
+        // to the session leader. Sending a second HUP can run a cleanup trap twice.
+        if unsafe { libc::tcgetsid(self.file.as_raw_fd()) } != pid.as_raw_nonzero().get() {
+            self.watch.hangup(pid);
+        }
+        child::retire(child);
     }
 }
 
@@ -348,7 +329,7 @@ impl EventedReadWrite for Pty {
 
         unsafe {
             poll.add_with_mode(
-                &self.signals,
+                &self.watch.fd,
                 Event::readable(PTY_CHILD_EVENT_TOKEN),
                 PollMode::Level,
             )
@@ -366,7 +347,7 @@ impl EventedReadWrite for Pty {
         poll.modify_with_mode(&self.file, interest, poll_opts)?;
 
         poll.modify_with_mode(
-            &self.signals,
+            &self.watch.fd,
             Event::readable(PTY_CHILD_EVENT_TOKEN),
             PollMode::Level,
         )
@@ -375,7 +356,7 @@ impl EventedReadWrite for Pty {
     #[inline]
     fn deregister(&mut self, poll: &Arc<Poller>) -> Result<(), IoError> {
         poll.delete(&self.file)?;
-        poll.delete(&self.signals)
+        poll.delete(&self.watch.fd)
     }
 
     #[inline]
@@ -390,19 +371,29 @@ impl EventedReadWrite for Pty {
 }
 
 impl EventedPty for Pty {
+    fn hangup_shell(&mut self) {
+        let Some(child) = self.child.as_mut() else { return };
+        let pid = Pid::from_child(child);
+        // If the master closes first, EOF can beat the kernel's SIGHUP and an
+        // interactive shell may exit without notifying its background jobs.
+        // SAFETY: self.file owns this open descriptor for the whole call.
+        if unsafe { libc::tcgetsid(self.file.as_raw_fd()) } == pid.as_raw_nonzero().get()
+            && child::running(child)
+        {
+            self.watch.hangup(pid);
+            self.watch.await_exit(child);
+        }
+    }
+
     #[inline]
     fn next_child_event(&mut self) -> Option<ChildEvent> {
-        // See if there has been a SIGCHLD.
-        let mut buf = [0u8; 1];
-        if let Err(err) = self.signals.read(&mut buf) {
-            if err.kind() != ErrorKind::WouldBlock {
-                error!("Error reading from signal pipe: {err}");
-            }
+        if !self.watch.ready() {
             return None;
         }
 
         // Match on the child process.
-        match self.child.try_wait() {
+        match self.child.as_mut()?.try_wait() {
+            Err(err) if err.raw_os_error() == Some(libc::ECHILD) => Some(ChildEvent::Exited(None)),
             Err(err) => {
                 error!("Error checking child process termination: {err}");
                 None
@@ -421,10 +412,18 @@ impl OnResize for Pty {
     fn on_resize(&mut self, window_size: WindowSize) {
         let win = window_size.to_winsize();
 
-        let res = unsafe { libc::ioctl(self.file.as_raw_fd(), libc::TIOCSWINSZ, &win as *const _) };
-
-        if res < 0 {
-            die!("ioctl TIOCSWINSZ failed: {}", IoError::last_os_error());
+        loop {
+            // SAFETY: the descriptor remains live and TIOCSWINSZ reads one Winsize.
+            let res = unsafe { libc::ioctl(self.file.as_raw_fd(), libc::TIOCSWINSZ, &win) };
+            if res >= 0 {
+                break;
+            }
+            let error = IoError::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                // A resize racing a hangup must never terminate every other pane.
+                error!("ioctl TIOCSWINSZ failed: {error}");
+                break;
+            }
         }
     }
 }

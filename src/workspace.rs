@@ -6,7 +6,8 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     rc::Rc,
-    time::Duration,
+    sync::Weak,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
@@ -28,6 +29,7 @@ mod caption;
 pub struct Workspace {
     pub layout: Layout,
     pub terms: HashMap<Id, Terminal>,
+    closing: Vec<Weak<()>>,
     pub main: Option<AnyWindowHandle>,
     pub detached: HashMap<Id, AnyWindowHandle>,
     /// Windows requested but not created yet. `None` is the main window.
@@ -86,6 +88,7 @@ impl Workspace {
             bindings,
             layout: Layout::default(),
             terms: HashMap::new(),
+            closing: Vec::new(),
             main: None,
             detached: HashMap::new(),
             opening: HashSet::new(),
@@ -137,6 +140,21 @@ impl Workspace {
                     cx.background_executor()
                         .timer(Duration::from_millis(4))
                         .await;
+                }
+            })
+            .detach();
+            cx.on_app_quit(|desk, cx| {
+                let mut closing = std::mem::take(&mut desk.closing);
+                closing.extend(desk.terms.values_mut().filter_map(Terminal::shutdown));
+                let executor = cx.background_executor().clone();
+                async move {
+                    // Bound the whole session, regardless of the number of panes.
+                    let end = Instant::now() + Duration::from_millis(100);
+                    while closing.iter().any(|reader| reader.strong_count() > 0)
+                        && Instant::now() < end
+                    {
+                        executor.timer(Duration::from_millis(2)).await;
+                    }
                 }
             })
             .detach();
@@ -295,7 +313,12 @@ impl Workspace {
     }
 
     pub fn close(&mut self, id: Id, cx: &mut Context<Self>) {
-        self.terms.remove(&id);
+        if let Some(mut terminal) = self.terms.remove(&id)
+            && let Some(reader) = terminal.shutdown()
+        {
+            self.closing.retain(|r| r.strong_count() > 0);
+            self.closing.push(reader);
+        }
         self.previews.remove(id);
         self.layout.remove(id);
         if let Some(win) = self.detached.remove(&id) {

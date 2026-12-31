@@ -31,7 +31,7 @@ polling = "3.8.0"
 
 [target.'cfg(unix)'.dependencies]
 rustix-openpty = "0.2.0"
-rustix = { version = "1.0.0", default-features = false, features = ["std"] }
+rustix = { version = "1.0.0", default-features = false, features = ["std", "process"] }
 signal-hook = "0.4.3"
 
 [target.'cfg(windows)'.dependencies]

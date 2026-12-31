@@ -259,11 +259,25 @@ pub struct Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = self.tx.send(Msg::Shutdown);
+        self.shutdown();
     }
 }
 
 impl Terminal {
+    /// The reader performs the hangup. On session exit the app can briefly
+    /// wait for all interactive shells in parallel, without blocking a close.
+    pub fn shutdown(&mut self) -> Option<Weak<()>> {
+        drop(self.master.take()?);
+        if self.custom_command || replaced(self.pid, self.shell) {
+            let _ = self.tx.send(Msg::Shutdown);
+            return None;
+        }
+        let token = Arc::new(());
+        let done = Arc::downgrade(&token);
+        self.tx.send(Msg::ShutdownShell(token)).ok()?;
+        Some(done)
+    }
+
     pub fn spawn(
         id: Id,
         cwd: PathBuf,

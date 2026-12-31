@@ -508,6 +508,29 @@ def close_protects_shell_jobs(desk):
 
 
 @test
+def confirmed_close_hangs_up_the_shells_jobs(desk):
+    """A normal background job belongs to the shell. A disowned job does not."""
+    app = desk.app("--tabs", "2")
+    shells = app.launch()
+    for index, shell in enumerate(shells):
+        app.wait_selected(shell)
+        app.run(f"sleep 40 & echo $! > $MT_DIR/job{index}; "
+                f"sleep 40 & echo $! > $MT_DIR/kept{index}; disown")
+        job = Process(int(app.wait_file(f"job{index}")))
+        kept = Process(int(app.wait_file(f"kept{index}")))
+        app.expect_shell(shell)
+        check(job.alive() and kept.alive(), "Failed to start both jobs")
+        if index == 0:
+            app.press("ctrl+shift+w", "Return")
+            equal(app.wait_shells(1), shells[1:], "Only one shell closed")
+        else:
+            app.press("ctrl+shift+q", "Return")
+            equal(app.wait_exit(), 0, "End session")
+        desk.until("the shell to hang up its job", lambda: not job.alive())
+        check(kept.alive(), "Disowned job was terminated")
+
+
+@test
 def dock_last_ephemeral_window(desk):
     """Closing the main window and docking its only pop-out preserves all jobs."""
     app = desk.app("--ephemeral", "--tabs", "2")
