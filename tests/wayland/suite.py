@@ -444,6 +444,39 @@ def quit_after_confirmation(desk):
 
 
 @test
+def close_protects_shell_builtins(desk):
+    """A command inside the shell can be busy without spawning a process."""
+    app = desk.app("--tabs", "2")
+    first, second = app.launch()
+
+    def cancel_close():
+        app.press("ctrl+shift+w", "Escape", "alt+2")
+        app.wait_selected(second)
+        equal(app.shells(), [first, second], "Closing a busy shell should ask")
+        app.press("alt+1")
+        app.wait_selected(first)
+
+    # Ordinary shell, no integration. The builtin waits in canonical mode.
+    app.run("echo ready > $MT_DIR/waiting; read -r word; echo $word > $MT_DIR/answer")
+    app.wait_file("waiting")
+    cancel_close()
+    app.run("kept")
+    equal(app.wait_file("answer").strip(), "kept", "Input reached the original read")
+    # A builtin can also take over the line editor. In that case use the shell's mark.
+    app.run(
+        r"printf '\e]133;C\a'; echo ready > $MT_DIR/reading; read -er word;"
+        r" printf '\e]133;D;0\a'; echo $word > $MT_DIR/edited"
+    )
+    app.wait_file("reading")
+    cancel_close()
+    app.run("edited")
+    equal(app.wait_file("edited").strip(), "edited", "Input reached readline")
+    app.expect_shell(first)
+    app.press("ctrl+shift+w")
+    equal(app.wait_shells(1), [second], "The idle shell closes directly")
+
+
+@test
 def close_protects_shell_jobs(desk):
     """A background job, stopped job or exec'd program needs confirmation."""
     app = desk.app("--tabs", "2")

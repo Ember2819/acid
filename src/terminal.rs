@@ -453,7 +453,23 @@ impl Terminal {
         self.custom_command
             || self.foreground() != self.pid
             || replaced(self.pid, self.shell)
+            || self.term.lock().command_status().running
+            || self.line_mode()
+            || matches!(stat_fields(self.pid), Some(('T' | 't', ..)))
             || has_jobs(self.pid)
+    }
+
+    /// Bash, Zsh and Fish normally switch out of canonical mode for their line
+    /// editors. Builtins and functions can run in the shell's own process group.
+    /// When the kernel is collecting lines, ask before ending that work. A
+    /// shell without a line editor may also ask at an idle prompt.
+    fn line_mode(&self) -> bool {
+        let mut mode = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: master is an open PTY, and mode is only read once it was filled.
+        unsafe {
+            libc::tcgetattr(self.master.as_raw_fd(), mode.as_mut_ptr()) == 0
+                && mode.assume_init().c_lflag & libc::ICANON != 0
+        }
     }
 
     pub fn refresh_process(&mut self) -> bool {
