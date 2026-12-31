@@ -36,7 +36,7 @@ use crate::{
     layout::Id,
     paste::{Input, Queue, Ticket},
     prompts::{self, Output},
-    text_index::{Hit, Link, TextIndex, link_at},
+    text_index::{Hit, Link, TextIndex, link_at, wide},
     theme::{Theme, ansi_rgb},
 };
 
@@ -230,6 +230,36 @@ impl Screen {
             alternate: term.mode().contains(TermMode::ALT_SCREEN),
             selection: content.selection,
         }
+    }
+
+    /// Whether to draw a cell as selected. Copying takes a wide character as a
+    /// whole, so selecting one of its cells highlights both.
+    pub fn selected(&self, column: usize, row: usize) -> bool {
+        let Some(range) = self.selection else {
+            return false;
+        };
+        let line = Line(row as i32 - self.offset as i32);
+        let within = |column| range.contains(Point::new(line, Column(column)));
+        within(column)
+            || self.wide(column, row) && within(column + 1)
+            || column > 0 && self.wide(column - 1, row) && within(column - 1)
+    }
+
+    /// The number of cells that a cursor covers.
+    pub fn cursor_columns(&self) -> usize {
+        1 + usize::from(self.wide(self.cursor.0, self.cursor.1))
+    }
+
+    /// Whether a wide character starts at a cell, with both halves present.
+    fn wide(&self, column: usize, row: usize) -> bool {
+        let width = self.size.columns;
+        if row >= self.size.rows || column >= width {
+            return false;
+        }
+        let start = row * width;
+        self.cells
+            .get(start..start + width)
+            .is_some_and(|cells| wide(cells, column))
     }
 }
 

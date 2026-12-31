@@ -429,7 +429,8 @@ fn wraps(cells: &[Cell]) -> bool {
 
 /// Whether a glyph covers two cells. A resize or an insert can leave half of one
 /// at the edge, so the flag alone is not enough.
-fn wide(row: &[Cell], column: usize) -> bool {
+/// True if both halves of a wide glyph are present, starting at this cell.
+pub fn wide(row: &[Cell], column: usize) -> bool {
     row[column].flags.contains(Flags::WIDE_CHAR)
         && row
             .get(column + 1)

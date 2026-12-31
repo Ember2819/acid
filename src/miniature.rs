@@ -5,7 +5,6 @@
 use std::{collections::HashMap, sync::Arc};
 
 use alacritty_terminal::{
-    index::{Column, Line, Point},
     term::cell::Flags,
     vte::ansi::{CursorShape, NamedColor},
 };
@@ -141,7 +140,6 @@ impl Rasterizer {
         let mut inks = Vec::with_capacity(columns);
         for (y, row) in screen.cells.chunks(columns).take(rows).enumerate() {
             let top = y as f32 * cell_h;
-            let line = Line(y as i32 - screen.offset as i32);
             let vertical = edge(top)..edge(top + cell_h);
 
             inks.clear();
@@ -157,10 +155,7 @@ impl Rasterizer {
                     fg = mix(bg, fg, 0.58);
                 }
                 let mut hidden = flags.contains(Flags::HIDDEN);
-                if screen
-                    .selection
-                    .is_some_and(|s| s.contains(Point::new(line, Column(x))))
-                {
+                if screen.selected(x, y) {
                     fg = theme.selection_text;
                     bg = theme.selection;
                     hidden = false;
@@ -245,7 +240,7 @@ impl Rasterizer {
                 .unwrap_or(theme.cursor);
             let (left, top) = (x as f32 * cell_w, y as f32 * cell_h);
             canvas.outline(
-                edge(left)..edge(left + cell_w),
+                edge(left)..edge(left + cell_w * screen.cursor_columns() as f32),
                 edge(top)..edge(top + cell_h),
                 color,
                 173, // 68%, as in `paint.rs`
@@ -778,6 +773,7 @@ mod tests {
     use super::*;
     use crate::terminal::Size;
     use alacritty_terminal::{
+        index::{Column, Line, Point},
         selection::SelectionRange,
         term::{cell::Cell, color::Colors},
         vte::ansi::{Color, Rgb},
@@ -1002,6 +998,27 @@ mod tests {
             let image = r.render(&s, Theme::default(), "Inter");
             assert!(image.width() > 0);
         }
+    }
+
+    #[test]
+    fn wide_characters_are_selected_and_outlined_whole() {
+        let theme = Theme::default();
+        let mut s = screen(5, 1, "");
+        s.cells[1].flags = Flags::WIDE_CHAR;
+        s.cells[2].flags = Flags::WIDE_CHAR_SPACER;
+        for half in [1, 2] {
+            let cell = Point::new(Line(0), Column(half));
+            s.selection = Some(SelectionRange::new(cell, cell, false));
+            let image = rasterizer().render(&s, theme, "Inter");
+            let colors: [_; 5] = std::array::from_fn(|i| at(&image, i as u32 * 9 + 4, 10));
+            let (on, off) = (theme.selection, theme.background);
+            assert_eq!(colors, [off, on, on, off, off]);
+        }
+        s.selection = None;
+        s.cursor = (1, 0, CursorShape::Block);
+        let image = rasterizer().render(&s, theme, "Inter");
+        assert_eq!(at(&image, 17, 10), theme.background);
+        assert_ne!(at(&image, 26, 10), theme.background);
     }
 
     #[test]

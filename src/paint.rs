@@ -1,7 +1,6 @@
 //! GPUI draws both the window chrome and terminal glyphs. All geometry here is
 //! in logical pixels. GPUI handles monitor scale, rasterization and GPU atlases.
 use alacritty_terminal::{
-    index::{Column, Line, Point},
     term::{
         cell::{Cell, Flags},
         color::Colors,
@@ -224,6 +223,23 @@ fn joins(c: char) -> bool {
             '\u{590}'..='\u{dff}' | '\u{f00}'..='\u{109f}' | '\u{1780}'..='\u{18af}'
             | '\u{a840}'..='\u{abff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'
             | '\u{10800}'..='\u{11fff}')
+}
+
+/// Where the words that are shaped together with the one at `start` end. More
+/// than one space separates columns, which must stay on their own cells.
+fn phrase_end(row: &[Cell], start: usize, same: impl Fn(usize) -> bool) -> usize {
+    let mut end = start + 1;
+    for (i, cell) in row.iter().enumerate().skip(start + 1) {
+        if !same(i) {
+            break;
+        }
+        if joins(cell.c) {
+            end = i + 1;
+        } else if cell.c != ' ' || end != i {
+            break;
+        }
+    }
+    end
 }
 
 fn regional(c: char) -> bool {
@@ -650,12 +666,17 @@ impl Paint<'_> {
             .map(rgb24)
             .unwrap_or(theme.cursor);
         let (cx, cy, shape) = screen.cursor;
+        let cursor_columns = screen.cursor_columns();
         let cell_w = m.width;
         let cell_h = m.height;
         let cache = self.fonts.glyphs.clone();
         let cache = &mut *cache.borrow_mut();
         self.layer(|p| {
-            let block = (focused && shape == CursorShape::Block).then_some((cx, cy, cursor));
+            let block = (focused && shape == CursorShape::Block).then_some((
+                cx..cx + cursor_columns,
+                cy,
+                cursor,
+            ));
             p.draw_backgrounds(area, screen, m, default_bg, block, dim, &mut cache.inks);
             if m.font >= SMALLEST_TEXT {
                 p.draw_text(area, screen, m, default_bg, dim, cache);
@@ -665,7 +686,7 @@ impl Paint<'_> {
             let r = Rect::new(
                 area.x + cx as f32 * cell_w,
                 area.y + cy as f32 * cell_h,
-                cell_w,
+                cursor_columns as f32 * cell_w,
                 cell_h,
             );
             let color = mix(default_bg, cursor, dim);
@@ -691,7 +712,7 @@ impl Paint<'_> {
         screen: &Screen,
         m: Metrics,
         default_bg: u32,
-        block: Option<(usize, usize, u32)>,
+        block: Option<(Range<usize>, usize, u32)>,
         dim: f32,
         inks: &mut Vec<u32>,
     ) {
@@ -735,17 +756,16 @@ impl Paint<'_> {
                         (fg, bg)
                     }
                 };
-                if screen.selection.is_some_and(|s| {
-                    s.contains(Point::new(Line(y as i32 - screen.offset as i32), Column(x)))
-                }) {
+                if screen.selected(x, y) {
                     bg = theme.selection;
                     fg = theme.selection_text;
                 }
-                if let Some((cx, cy, cursor)) = block
-                    && (x, y) == (cx, cy)
+                if let Some((columns, cy, cursor)) = &block
+                    && y == *cy
+                    && columns.contains(&x)
                 {
                     fg = default_bg;
-                    bg = cursor;
+                    bg = *cursor;
                 }
                 if span_bg != bg {
                     if span_bg != default_bg {
@@ -927,13 +947,7 @@ impl Paint<'_> {
                 let mut end = next;
                 let mut forced = None;
                 if joins(cell.c) {
-                    let mut i = next;
-                    while i < row.len() && same(i) && (joins(row[i].c) || row[i].c == ' ') {
-                        i += 1;
-                        if row[i - 1].c != ' ' {
-                            end = i;
-                        }
-                    }
+                    end = phrase_end(row, x, same);
                 } else if regional(cell.c)
                     && marks.is_none()
                     && row.get(next).is_some_and(|cell| regional(cell.c))
@@ -1381,6 +1395,29 @@ mod tests {
         assert_eq!(found, [(1..3, 1), (3..4, 2), (6..7, 2)]);
         assert_eq!(runs(0, |_| Some(0)).count(), 0);
         assert_eq!(runs(3, |_| Some(0)).collect::<Vec<_>>(), [(0..3, 0)]);
+    }
+
+    #[test]
+    fn columns_of_joining_text_are_shaped_apart() {
+        let row = |text: &str| -> Vec<Cell> {
+            text.chars()
+                .map(|c| Cell {
+                    c,
+                    ..Cell::default()
+                })
+                .collect()
+        };
+        for (text, end) in [
+            ("שם", 2),
+            ("שם טוב  ", 6),
+            ("שם  טוב", 2),
+            ("שם טוב      תיאור", 6),
+            ("שם | טוב", 2),
+            ("שםabc", 2),
+        ] {
+            assert_eq!(phrase_end(&row(text), 0, |_| true), end, "{text}");
+        }
+        assert_eq!(phrase_end(&row("שם טוב"), 0, |i| i < 4), 4);
     }
 
     #[test]
