@@ -21,6 +21,7 @@ const fn palette(id: &'static str, name: &'static str, roles: [u32; 5], ansi: [u
             selection_text,
             cursor: foreground,
             ansi,
+            contrast: crate::contrast::Level::Auto,
         }),
     }
 }

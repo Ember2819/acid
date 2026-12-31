@@ -116,6 +116,7 @@ impl Theme {
             selection_text,
             cursor: get("cursor").or(bright).unwrap_or(foreground),
             ansi,
+            contrast: fallback.contrast,
         })
     }
 }

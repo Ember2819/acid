@@ -1468,6 +1468,31 @@ def settings_keep_live_history(desk):
 
 
 @test
+def theme_contrast_preserves_ansi(desk):
+    """Contrast belongs to painted glyphs, not OSC 4 or saved color values."""
+    folder = desk.dirs["config"] / "multi-term"
+    folder.mkdir()
+    config = folder / "config.toml"
+    config.write_text('theme = "test.toml"\n')
+    palette = folder / "test.toml"
+    data = 'background = "#f5f2eb"\nforeground = "#302e2b"\nbright_blue = "#eeefff"\n'
+    palette.write_text(data)
+    app = desk.app()
+    one, = app.launch()
+    adjust = ("ctrl+comma", *(["Down"] * 6))
+    app.press(*adjust, "Right", "Return")
+    desk.until("save high contrast", lambda: 'contrast = "high"' in config.read_text())
+    app.press(*adjust, "Left", "Escape")
+    app.expect_shell(one)
+    equal(palette.read_text(), data, "Modified the original palette")
+    check('contrast = "high"' in config.read_text(), "Cancel did not preserve contrast")
+    app.run("s=$(stty -g); stty raw -echo; printf '\\e]4;12;?\\a'; "
+            "IFS= read -r -t 2 -d $'\\a' color; stty $s; "
+            "printf '%s' \"$color\" > $MT_DIR/bright-blue")
+    equal(app.wait_file("bright-blue").split("rgb:")[-1], "eeee/efef/ffff", "Program sees adjusted palette")
+
+
+@test
 def theme_picker_is_local_until_selected(desk):
     """Hovering or filtering is visual. Selection changes OSC 11, Escape rolls back."""
     config = desk.dirs["config"] / "multi-term/config.toml"

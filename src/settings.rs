@@ -51,6 +51,7 @@ impl Motion {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub theme: String,
+    pub contrast: crate::contrast::Level,
     pub font: String,
     pub font_size: u16,
     pub line_height: f32,
@@ -72,6 +73,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "system".into(),
+            contrast: crate::contrast::Level::Auto,
             font: String::new(),
             font_size: 15,
             line_height: 1.4,
@@ -226,7 +228,18 @@ impl Settings {
         }
     }
 
+    pub fn styled(&self, theme: Theme) -> Theme {
+        Theme {
+            contrast: self.contrast,
+            ..theme
+        }
+    }
+
     pub fn palette(&self) -> Result<Theme> {
+        self.raw_palette().map(|theme| self.styled(theme))
+    }
+
+    fn raw_palette(&self) -> Result<Theme> {
         if let Some(path) = self.theme_path() {
             if self.theme == "system" && !path.is_file() {
                 return Ok(Theme::default());

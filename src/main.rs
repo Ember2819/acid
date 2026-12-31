@@ -2,6 +2,7 @@ mod activity;
 mod bindings;
 mod blueprint;
 mod commands;
+mod contrast;
 mod copy_mode;
 mod display;
 mod icons;

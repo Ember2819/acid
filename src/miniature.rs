@@ -19,8 +19,9 @@ use swash::{
 };
 
 use crate::{
+    contrast::CellColors,
     terminal::Screen,
-    theme::{Theme, mix, rgb24},
+    theme::{Theme, rgb24},
 };
 
 /// The longest texture side, in physical pixels.
@@ -137,6 +138,7 @@ impl Rasterizer {
             .unwrap_or(theme.background);
         canvas.fill(0..canvas.width, 0..canvas.height, default_bg);
 
+        let mut colors = CellColors::new(theme, &screen.colors, default_bg);
         let mut inks = Vec::with_capacity(columns);
         for (y, row) in screen.cells.chunks(columns).take(rows).enumerate() {
             let top = y as f32 * cell_h;
@@ -145,16 +147,8 @@ impl Rasterizer {
             inks.clear();
             let mut span = (0, default_bg);
             for (x, cell) in row.iter().enumerate() {
-                let flags = cell.flags;
-                let mut fg = theme.color(cell.fg, &screen.colors);
-                let mut bg = theme.color(cell.bg, &screen.colors);
-                if flags.contains(Flags::INVERSE) {
-                    std::mem::swap(&mut fg, &mut bg);
-                }
-                if flags.contains(Flags::DIM) {
-                    fg = mix(bg, fg, 0.58);
-                }
-                let mut hidden = flags.contains(Flags::HIDDEN);
+                let (mut fg, mut bg) = colors.resolve(cell);
+                let mut hidden = cell.flags.contains(Flags::HIDDEN);
                 if screen.selected(x, y) {
                     fg = theme.selection_text;
                     bg = theme.selection;
@@ -844,6 +838,39 @@ mod tests {
         fn share<T: Send + Sync>() {}
         send::<Rasterizer>();
         share::<Screen>();
+    }
+
+    #[test]
+    fn minimum_contrast_changes_pale_text_only() {
+        let pale = Color::Spec(Rgb {
+            r: 0xf0,
+            g: 0xe6,
+            b: 0x8c,
+        });
+        let mut s = screen(8, 1, "aa█aaa a");
+        for cell in &mut s.cells[..5] {
+            cell.fg = pale;
+        }
+        s.cells[1].flags = Flags::DIM;
+        s.cells[3].bg = pale;
+        s.cells[4].flags = Flags::HIDDEN;
+        s.cells[6].bg = pale;
+        let paper = Theme {
+            background: 0xf5f2eb,
+            foreground: 0x302e2b,
+            ..Theme::default()
+        };
+        let mut r = rasterizer();
+        let mut render = |contrast| r.render(&s, Theme { contrast, ..paper }, "Inter");
+        use crate::contrast::Level;
+        let (off, on) = (render(Level::Original), render(Level::Auto));
+        let ink = |image, column| weight(image, column, paper.background);
+        assert!(ink(&on, 0) > ink(&off, 0) * 2, "pale text");
+        assert!(ink(&on, 1) > ink(&off, 1) * 2, "dimmed text");
+        assert!(ink(&on, 1) < ink(&on, 0), "dimming still shows");
+        for column in 2..8 {
+            assert_eq!(ink(&on, column), ink(&off, column), "cell {column}");
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@
 mod choices;
 use super::*;
 use crate::{
+    contrast::Level,
     icons::Icon,
     motion::Pose,
     settings::{Cursor, Motion as Animation, Settings},
@@ -31,6 +32,7 @@ pub(super) enum Field {
     Height,
     Padding,
     Cursor,
+    Contrast,
     Tabs,
     Numbers,
     Activity,
@@ -49,6 +51,7 @@ const FIELDS: &[Field] = &[
     Field::Height,
     Field::Padding,
     Field::Cursor,
+    Field::Contrast,
     Field::Tabs,
     Field::Numbers,
     Field::Activity,
@@ -74,6 +77,7 @@ impl Field {
             Self::Height => "Line height",
             Self::Padding => "Padding",
             Self::Cursor => "Cursor",
+            Self::Contrast => "Text contrast",
             Self::Tabs => "Tabs",
             Self::Numbers => "Tab numbers",
             Self::Activity => "Job status",
@@ -99,6 +103,12 @@ impl Field {
                 Cursor::Beam => "Beam",
                 Cursor::Block => "Block",
                 Cursor::Underline => "Underline",
+            }
+            .into(),
+            Self::Contrast => match s.contrast {
+                Level::Original => "Original",
+                Level::Auto => "Auto",
+                Level::High => "High",
             }
             .into(),
             Self::Tabs => if s.vertical_tabs { "Left" } else { "Top" }.into(),
@@ -142,6 +152,13 @@ impl Field {
                 s.cursor = cycle(
                     &[Cursor::Block, Cursor::Beam, Cursor::Underline],
                     &s.cursor,
+                    step,
+                )
+            }
+            Self::Contrast => {
+                s.contrast = cycle(
+                    &[Level::Original, Level::Auto, Level::High],
+                    &s.contrast,
                     step,
                 )
             }
@@ -391,8 +408,15 @@ impl View {
         let section = 31.;
         let n = FIELDS.len();
         self.choice = self.choice.min(n - 1);
+        let sections = [
+            (Field::Theme, "Appearance"),
+            (Field::Tabs, "Workspace"),
+            (Field::Motion, "Behavior"),
+        ]
+        .map(|(field, label)| (FIELDS.iter().position(|&f| f == field).unwrap(), label));
         let position = |i: usize| {
-            i as f32 * row + section * (1. + (i >= 6) as u8 as f32 + (i >= 11) as u8 as f32)
+            let headings = sections.partition_point(|&(start, _)| start <= i);
+            i as f32 * row + section * headings as f32
         };
         let max_offset = (position(n) + 8. - content.h).max(0.);
         let Some(state) = self.preferences.as_mut() else {
@@ -421,7 +445,7 @@ impl View {
         let highlight = self.motion.rect(Key::Choice, selected, selected, 110.);
         p.clip(content, |p| {
             p.round(highlight, 6., mix(base, t.accent, 0.09));
-            for (i, label) in [(0, "Appearance"), (6, "Workspace"), (11, "Behavior")] {
+            for (i, label) in sections {
                 let a = slot(i);
                 let area = Rect::new(a.x + 11., a.y - section, a.w - 22., section);
                 let w = p.text(area, label, 12., W::SEMIBOLD, t.secondary(0.65));
@@ -482,16 +506,24 @@ impl View {
                 }
                 let options: &[&str] = match field {
                     Field::Cursor => &["Block", "Beam", "Underline"],
+                    Field::Contrast => &["Original", "Auto", "High"],
                     Field::Tabs => &["Top", "Left"],
                     Field::Motion => &["Full", "Quick", "Off"],
                     _ => &[],
                 };
                 if !options.is_empty() {
-                    let widths: Vec<_> = options
+                    let spare = (a.w - label_w - 39.).max(0.);
+                    let mut widths: Vec<_> = options
                         .iter()
                         .map(|s| (p.measure(s, 12., W::MEDIUM) + 23.).ceil().max(48.))
                         .collect();
                     let width: f32 = widths.iter().sum();
+                    if width > spare {
+                        for piece in &mut widths {
+                            *piece *= spare / width;
+                        }
+                    }
+                    let width = width.min(spare);
                     let strip = Rect::new(a.right() - width - 15., a.cy() - 13., width + 4., 26.);
                     let index = options.iter().position(|v| *v == value).unwrap_or(0);
                     let piece = |j: usize| {

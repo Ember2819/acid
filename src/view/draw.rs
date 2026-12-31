@@ -127,7 +127,7 @@ impl View {
         // A theme picker preview is paint-only. Other windows and terminal
         // color queries keep the chosen palette until the user accepts it.
         if let Some(theme) = self.preview_palette() {
-            p.theme = theme;
+            p.theme = desk.settings.styled(theme);
         }
         p.round(area, 0., p.theme.base());
         if let Some(id) = self.single {

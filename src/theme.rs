@@ -18,6 +18,7 @@ pub struct Theme {
     pub selection_text: u32,
     pub cursor: u32,
     pub ansi: [u32; 16],
+    pub contrast: crate::contrast::Level,
 }
 
 impl Default for Theme {
@@ -33,6 +34,7 @@ impl Default for Theme {
                 0x161923, 0xf3818a, 0x87d6a2, 0xe5c28a, 0x81b5fa, 0xc5a2ee, 0x75cdd6, 0xd8dce6,
                 0x778398, 0xff97a0, 0xa1e5b3, 0xf7d9a9, 0x9acaff, 0xddbcff, 0x93e3e8, 0xf7f9fd,
             ],
+            contrast: crate::contrast::Level::Auto,
         }
     }
 }

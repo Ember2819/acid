@@ -20,6 +20,7 @@ mod underlines;
 
 use crate::{
     activity::Mark,
+    contrast::CellColors,
     icons::Icon,
     layout::Rect,
     previews::Miniature,
@@ -720,10 +721,9 @@ impl Paint<'_> {
         let cell_w = m.width;
         let cell_h = m.height;
         let simple = m.font < SMALLEST_TEXT;
+        let mut colors = CellColors::new(theme, &screen.colors, default_bg);
         let cols = visible(area.w, cell_w, screen.size.columns);
         inks.clear();
-        // Neighbors mostly share their colors.
-        let mut last = None;
 
         for (y, row) in screen.cells.chunks(screen.size.columns).enumerate() {
             let top = area.y + y as f32 * cell_h;
@@ -736,26 +736,10 @@ impl Paint<'_> {
             let mut tiny_color = 0;
 
             for (x, cell) in row.iter().take(cols).enumerate() {
-                let flags = cell.flags & (Flags::INVERSE | Flags::DIM | Flags::HIDDEN);
-                let source = (cell.fg, cell.bg, flags);
-                let (mut fg, mut bg) = match last {
-                    Some((key, colors)) if key == source => colors,
-                    _ => {
-                        let mut fg = theme.color(cell.fg, &screen.colors);
-                        let mut bg = theme.color(cell.bg, &screen.colors);
-                        if flags.contains(Flags::INVERSE) {
-                            std::mem::swap(&mut fg, &mut bg);
-                        }
-                        if flags.contains(Flags::DIM) {
-                            fg = mix(bg, fg, 0.58);
-                        }
-                        if flags.contains(Flags::HIDDEN) {
-                            fg = NO_INK;
-                        }
-                        last = Some((source, (fg, bg)));
-                        (fg, bg)
-                    }
-                };
+                let (mut fg, mut bg) = colors.resolve(cell);
+                if cell.flags.contains(Flags::HIDDEN) {
+                    fg = NO_INK;
+                }
                 if screen.selected(x, y) {
                     bg = theme.selection;
                     fg = theme.selection_text;

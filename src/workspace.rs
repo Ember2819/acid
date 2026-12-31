@@ -98,7 +98,7 @@ impl Workspace {
         };
         let theme = settings.palette().unwrap_or_else(|e| {
             alert = Some(e.to_string());
-            Theme::default()
+            settings.styled(Theme::default())
         });
         let bindings = Bindings::load(&Self::keys_path()).unwrap_or_else(|error| {
             // The first background read reports a config error first, too.
@@ -213,6 +213,7 @@ impl Workspace {
     }
 
     pub fn apply(&mut self, settings: Settings, theme: Theme, cx: &App) {
+        let theme = settings.styled(theme);
         if self.settings.font != settings.font {
             self.fonts.select(&settings.font, cx);
         }
