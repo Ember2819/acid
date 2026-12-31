@@ -1,5 +1,6 @@
 //! Search one pane or an entire workspace. Capture one PTY at a time on the
 //! background executor. Keep a bounded set of snapshots only while searching.
+use super::parts::{FIELD, GUTTER, INSET, ROW};
 use super::*;
 use crate::{
     icons::Icon,
@@ -499,10 +500,10 @@ impl View {
 /// Use the existing header. A floating search box can cover the very
 /// match we scrolled to, and reserving a terminal row would resize TUIs.
 pub(super) fn inline(head: Rect) -> Rect {
-    let height = (head.h - 8.).clamp(24., 34.);
+    let height = (head.h - 8.).clamp(24., parts::BUTTON);
     let width = if head.w < 558. { head.w - 16. } else { 428. };
     Rect::new(
-        head.right() - 8. - width,
+        head.right() - 6. - width,
         head.cy() - height * 0.5,
         width,
         height,
@@ -519,7 +520,7 @@ impl View {
             }
         } else if self.sidebar(desk) {
             return (
-                Rect::new(8., 7., draw::sidebar_width(self.size) - 16., 32.),
+                Rect::new(6., 4., draw::sidebar_width(self.size) - 12., parts::BUTTON),
                 true,
             );
         }
@@ -532,7 +533,7 @@ impl View {
         let t = p.theme;
         let bar = Rect::new(0., 0., self.size.w, draw::BAR);
         p.round(bar, 0., t.base());
-        p.round(Rect::new(0., bar.bottom() - 1., bar.w, 1.), 0., t.ink(0.06));
+        p.rule(0., bar.bottom() - 1., bar.w);
         let Some(Menu::Find(id)) = self.menu else {
             return;
         };
@@ -542,28 +543,19 @@ impl View {
         let label = desk.caption(id);
         let mut x = 16.;
         if end > 320. {
-            x += p.text(
-                Rect::new(x, 0., 128., bar.h),
-                &desk.name,
-                13.,
-                W::SEMIBOLD,
-                t.text(),
-            ) + 16.;
-            p.round(Rect::new(x, bar.cy() - 9., 1., 18.), 0., t.ink(0.16));
-            x += 16.;
+            x += p.body(Rect::new(x, 0., 128., bar.h), &desk.name, t.dim(false)) + 16.;
         }
         if desk.settings.tab_numbers {
-            let w = p.number_width(label.number.len());
-            p.number(Rect::new(x, 0., w, bar.h), &label.number, t.accent);
-            x += w + 9.;
+            let number = parts::address(&label.number);
+            let w = p.number_width(number.len());
+            p.number(Rect::new(x, 0., w, bar.h), &number, t.dim(false));
+            x += w + 6.;
         }
-        x += p.text(
+        x += p.title(
             Rect::new(x, 0., end - x - 12., bar.h),
             &label.title,
-            13.,
-            W::SEMIBOLD,
             t.text(),
-        ) + 11.;
+        ) + 10.;
         if end - x > 70. {
             let detail = if label.group.is_empty() {
                 &label.detail
@@ -573,9 +565,9 @@ impl View {
             p.text(
                 Rect::new(x, 0., end - x - 12., bar.h),
                 detail,
-                13.,
+                12.,
                 W::NORMAL,
-                t.secondary(0.64),
+                t.dim(false),
             );
         }
     }
@@ -584,24 +576,25 @@ impl View {
         let all = self.menu == Some(Menu::History);
         let closed = matches!(self.menu, Some(Menu::Find(id)) if !desk.terms.contains_key(&id));
         let t = p.theme;
-        let area = self.size.inset(12.);
+        let area = self.size.inset(6.);
         let (slot, stacked) = if all {
             (Rect::default(), false)
         } else {
             self.find_slot(desk)
         };
-        let field_h = if all { 50. } else { slot.h };
-        let line_h = 34.;
+        let field_h = if all { FIELD } else { slot.h };
+        let line_h = ROW;
         let results = self.history.found.kept;
-        let available = ((area.h * 0.8 - field_h - 12.) / line_h)
+        let head = field_h + 1. + GUTTER;
+        let available = ((area.h * 0.8 - head - GUTTER) / line_h)
             .floor()
-            .clamp(1., 10.) as usize;
+            .clamp(1., 12.) as usize;
         let count = results.clamp(1, available);
         self.choice = self.choice.min(results.saturating_sub(1));
         let rect = if all {
             let width = (area.w * 0.62).clamp(568., 718.);
-            let mut rect = area.center(width, field_h + 7. + count as f32 * line_h);
-            rect.y = (self.size.h * 0.15).min(136.);
+            let mut rect = area.center(width, head + count as f32 * line_h + GUTTER);
+            rect.y = self.drop(area);
             rect.clamp_inside(area)
         } else {
             slot
@@ -621,20 +614,20 @@ impl View {
         let r = pose.rect.rounded();
         self.hit(Target::Dismiss, self.size);
         self.hit(Target::Menu, r);
-        if all {
-            p.alpha = pose.alpha * 0.31;
-            p.round(self.size, p.window_radius, 0x020409);
-        }
         p.alpha = pose.alpha;
         if all {
-            p.popup(r, radius::PANEL, 22., 0.32);
+            p.surface(r);
         } else {
             if self.single.is_none() && self.mode == Mode::Tabs && !stacked {
                 self.find_title(desk, p, r.x);
             }
-            p.panel(r, radius::CONTROL, t.panel(), Some(t.ink(0.17)));
+            p.field(r);
         }
-        let row = Rect::new(r.x + 8., r.y, r.w - 16., field_h);
+        let row = if all {
+            Rect::new(r.x + INSET, r.y, r.w - INSET - 8., field_h)
+        } else {
+            Rect::new(r.x + 8., r.y, r.w - 10., field_h)
+        };
         let tools = if stacked {
             let controls = Rect::new(r.x, row.bottom() + 3., r.w, 32.);
             self.hit(Target::Menu, controls);
@@ -645,30 +638,30 @@ impl View {
         let mut end = tools.right();
         p.icon(
             Icon::Search,
-            Rect::new(row.x, row.y, 26., row.h),
-            16.,
-            t.ink(0.7),
+            Rect::new(row.x, row.y, 15., row.h),
+            15.,
+            t.dim(false),
         );
         let mut button = |view: &mut View, target, icon, on| {
-            end -= 28.;
-            let b = Rect::new(end, tools.cy() - 13., 26., 26.);
-            let ink = if on { t.accent } else { t.ink(0.79) };
-            if on || view.hover == Some(target) {
-                p.round(
-                    b,
-                    radius::SMALL,
-                    if on {
-                        mix(t.panel(), t.accent, 0.17)
-                    } else {
-                        t.ink(0.11)
-                    },
-                );
+            end -= 24.;
+            let b = Rect::new(end, tools.cy() - 12., 24., 24.);
+            end -= 2.;
+            if on {
+                p.selected(b);
             }
             if let Some(icon) = icon {
-                p.icon(icon, b, 16., ink);
-            } else {
-                p.centered(b, ".*", 15., W::SEMIBOLD, ink);
+                return view.icon_button(p, b, icon, target);
             }
+            let hot = view.hover == Some(target);
+            if hot && !on {
+                p.selected(b);
+            }
+            let ink = if on || hot {
+                t.text()
+            } else {
+                t.secondary(0.76)
+            };
+            p.centered(b, ".*", 13., W::MEDIUM, ink);
             view.hit(target, b);
         };
         if !all && !closed {
@@ -697,7 +690,7 @@ impl View {
                 let total = self.history.found.total;
                 format!("{} / {total}", total.saturating_sub(self.history.cursor))
             };
-            let width = p.measure(&status, 12., W::MEDIUM).ceil() + 3.;
+            let width = p.measure(&status, 12., W::NORMAL).ceil() + 3.;
             let left = if stacked { tools.x } else { row.x + 78. };
             if end - width >= left {
                 end = (end - width - 8.).max(left);
@@ -710,8 +703,8 @@ impl View {
                     ),
                     &status,
                     12.,
-                    W::MEDIUM,
-                    t.ink(0.66),
+                    W::NORMAL,
+                    t.dim(false),
                 );
             }
         }
@@ -723,20 +716,21 @@ impl View {
         let field_end = if stacked { row.right() } else { end - 7. };
         self.ime.field = Some(self.edit.draw(
             p,
-            Rect::new(row.x + 29., row.y, field_end - row.x - 29., row.h),
+            Rect::new(row.x + 25., row.y, field_end - row.x - 25., row.h),
             placeholder,
         ));
         let y = row.bottom();
         if closed || self.history.error.is_some() {
             let message = if all {
-                Rect::new(row.x + 7., y - 3., row.w - 14., r.bottom() - y - 3.)
+                p.rule(r.x + 1., y, r.w - 2.);
+                Rect::new(row.x, y + 1. + GUTTER, row.w - 6., line_h)
             } else {
                 let w = r.w.max(318.);
                 let x = if stacked { r.x } else { r.right() - w };
                 let rect =
-                    Rect::new(x, tools.bottom() + 6., w, 32.).clamp_inside(self.size.inset(6.));
+                    Rect::new(x, tools.bottom() + 6., w, 28.).clamp_inside(self.size.inset(6.));
                 self.hit(Target::Menu, rect);
-                p.popup(rect, radius::CONTROL, 14., 0.24);
+                p.surface(rect);
                 Rect::new(rect.x + 10., rect.y, rect.w - 20., rect.h)
             };
             if closed {
@@ -744,14 +738,14 @@ impl View {
                     message,
                     "Terminal closed  ·  Alt+A to search all terminals",
                     12.,
-                    W::MEDIUM,
-                    t.ink(0.78),
+                    W::NORMAL,
+                    t.text(),
                 );
             } else if let Some(error) = &self.history.error {
-                p.text(message, error, 12., W::MEDIUM, t.ansi[1]);
+                p.note(message, error, t.ansi[1]);
             }
         } else if all {
-            p.round(Rect::new(r.x + 13., y - 2., r.w - 26., 1.), 0., t.ink(0.11));
+            p.rule(r.x + 1., y, r.w - 2.);
             if results == 0 {
                 let hint = if self.history.pending() {
                     "Searching scrollback…".into()
@@ -763,23 +757,19 @@ impl View {
                 } else {
                     "No matching output".to_owned()
                 };
-                p.centered(
-                    Rect::new(row.x + 7., y + 2., row.w - 14., line_h),
-                    &hint,
-                    12.,
-                    W::NORMAL,
-                    t.ink(0.68),
-                );
+                let line = Rect::new(row.x, r.y + head, row.w - 6., line_h);
+                p.note(line, &hint, t.dim(false));
             } else {
                 let start = self.menu_scroll.reveal(self.choice, results, count);
                 let result_row = |i: usize| {
-                    Rect::new(row.x, y + 2. + line_h * (i - start) as f32, row.w, line_h)
+                    let y = r.y + head + line_h * (i - start) as f32;
+                    Rect::new(r.x + GUTTER, y, r.w - 2. * GUTTER, line_h)
                 };
                 let goal = result_row(self.choice);
                 let hi = self.motion.rect(Key::Choice, goal, goal, 105.);
-                let address_w = p.number_width(desk.layout.address_digits()).max(28.);
+                let address_w = p.number_width(parts::address_digits(desk));
                 p.clip(r.inset(2.), |p| {
-                    p.round(hi, radius::CONTROL, mix(t.panel(), t.accent, 0.15));
+                    p.selected(hi);
                     let mut group = None;
                     for i in start..start + count {
                         let Some((id, _, hit)) = self.history.found.at(i) else {
@@ -795,30 +785,23 @@ impl View {
                         if group != Some(id) {
                             group = Some(id);
                             let caption = desk.caption(id);
-                            let ink = if i == self.choice {
-                                t.accent
-                            } else {
-                                t.ink(0.67)
-                            };
                             p.number(
-                                Rect::new(b.x + 4., b.y, address_w, b.h),
-                                &caption.number,
-                                ink,
+                                Rect::new(b.x + 7., b.y, address_w, b.h),
+                                &parts::address(&caption.number),
+                                t.dim(i == self.choice),
                             );
-                            p.text(
-                                Rect::new(b.x + address_w + 11., b.y, name_w, b.h),
+                            p.body(
+                                Rect::new(b.x + address_w + 13., b.y, name_w, b.h),
                                 &caption.title,
-                                13.,
-                                W::MEDIUM,
                                 t.text(),
                             );
                         }
-                        let code_x = b.x + name_w + address_w + 20.;
+                        let code_x = b.x + name_w + address_w + 25.;
                         let code = Rect::new(code_x, b.y, b.right() - code_x - 10., b.h);
                         snippet(p, code, hit);
                         self.hit(Target::MenuItem(i), b);
                     }
-                    let list = Rect::new(r.x, y + 2., r.w, r.bottom() - y - 7.);
+                    let list = Rect::new(r.x, r.y + head, r.w, r.h - head - GUTTER);
                     self.menu_scroll.draw_thumb(p, list, line_h);
                 });
             }

@@ -34,9 +34,10 @@ DOUBLE_CLICK = 0.4  # GPUI's limit.
 
 # Geometry of the main window, which fills the screen.
 W, H = SCREEN
-BAR, HEADER, GAP = 44, 34, 5
-SPLIT_BUTTON = (W - 104, 22)
-OVERVIEW_BUTTON = (W - 70, 22)
+BAR, HEADER, GAP = 36, 34, 5
+TABS = BAR / 2  # The middle of the tab bar.
+SPLIT_BUTTON = (W - 104, TABS)
+OVERVIEW_BUTTON = (W - 70, TABS)
 TAB_START, TAB_WIDTH = 165, 194
 # The centers of four overview tiles, in reading order.
 TILES = [(W * x, H * y) for y in (0.29, 0.72) for x in (0.27, 0.73)]
@@ -49,7 +50,7 @@ def test(function):
 
 def tab(number):
     """In a tab's title, away from the close button that appears at its right."""
-    return TAB_START + TAB_WIDTH * (number - 0.6), 22
+    return TAB_START + TAB_WIDTH * (number - 0.6), TABS
 
 
 def full_bar(width=W):
@@ -62,11 +63,11 @@ def full_bar(width=W):
 def slot(number, width=W):
     """Like tab(), but in the `number`th place that is visible in a full bar."""
     left, _, each = full_bar(width)
-    return left + each * (number - 0.6), 22
+    return left + each * (number - 0.6), TABS
 
 
 def new_tab_button(tabs):
-    return TAB_START + TAB_WIDTH * tabs + 21, 22
+    return TAB_START + TAB_WIDTH * tabs + 21, TABS
 
 
 def near(actual, expected, what, by=1):
@@ -453,14 +454,14 @@ def browse_layout_preview(desk):
     app.type(base.name)
     settle(desk)
     # Step through the tab pages of the preview, then inspect a pane.
-    mouse.click(W / 2 + 280, H * 0.15 + 64)
+    mouse.click(W / 2 + 284, H * 0.15 + 59)
     app.press("alt+Left", "alt+Right")
     mouse.move(W / 2 + 117, H * 0.15 + 162)
     settle(desk)
     equal(app.shells(), [one], "Preview started a shell")
     # The diagram now shows the first tab. Opening adds both saved tabs,
     # with the right-hand pane in the second tab still focused.
-    mouse.click(W / 2 - 156, H * 0.15 + 66)
+    mouse.click(W / 2 - 156, H * 0.15 + 59)
     first, lone, left, right = app.wait_shells(4)
     equal(first, one, "Original shell after opening")
     app.wait_selected(right)
@@ -485,12 +486,12 @@ def compact_preferences_picker(desk):
     settle(desk)
     app.press("ctrl+comma", "Down", "space")
     app.type("no such typeface")
-    mouse.click(x + 28, y + 28)  # Back, even from an empty result list.
+    mouse.click(x + 20, y + 20)  # Back, even from an empty result list.
     app.press("Up", "space")
     app.type("paper")
-    mouse.click(x + 132, y + 66)
+    mouse.click(x + 132, y + 59)
     equal(config.read_text(), initial, "The picker bypassed Save")
-    mouse.click(x + 245, y + 170)
+    mouse.click(x + 272, y + 178)
     desk.until("the selected theme to be saved", lambda: '"paper"' in config.read_text())
     equal(app.shells(), [shell], "Shell after choosing a theme")
 
@@ -501,10 +502,10 @@ def click_to_edit_shortcut(desk):
     app, mouse, [one] = start(desk)
     keys = desk.dirs["config"] / "multi-term/keys.toml"
     app.press("F1")
-    mouse.click(W/2+185, H*0.15+69)
+    mouse.click(W/2+185, H*0.15+59)
     equal(app.shells(), [one], "Clicked the shortcut for New tab")
     app.press("F8")
-    mouse.click(W/2+140, H/2+74)
+    mouse.click(W/2+148, H/2+70)
     desk.until("shortcut saved with the mouse", lambda: keys.exists() and "new-tab" in keys.read_text())
     app.press("Escape", "F8")
     _, two = app.wait_shells(2)
@@ -619,11 +620,11 @@ def drag_past_both_ends(desk, settings):
     mouse.click(*slot(2))
     app.run("MARK=held")
     app.expect_shell(two, "held", "before the drag")
-    hold_at_end(desk, mouse, slot(2), (left + each * visible + 50, 22))
+    hold_at_end(desk, mouse, slot(2), (left + each * visible + 50, TABS))
     app.expect_shell(two, "held", "after dragging its tab to the end")
     # The last tabs are visible now, and the others kept their order.
     expect_slots(app, mouse, {visible: two, visible - 1: shells[15], 1: shells[16 - visible + 1]})
-    hold_at_end(desk, mouse, slot(visible), (left - 20, 22))
+    hold_at_end(desk, mouse, slot(visible), (left - 20, TABS))
     app.expect_shell(two, "held", "after dragging its tab to the start")
     expect_slots(app, mouse, {1: two, 2: one, 3: three})
     equal(app.shells(), shells, "Running shells")
@@ -647,7 +648,7 @@ def cancel_or_pass_the_end_of_a_full_bar(desk):
     app, mouse, shells = start(desk, "--tabs", "16")
     one, two, three, four = shells[:4]
     left, visible, each = full_bar()
-    end = (left + each * visible + 50, 22)
+    end = (left + each * visible + 50, TABS)
     with mouse.dragging(slot(2), end):
         time.sleep(0.25)
         settle(desk)
@@ -688,7 +689,7 @@ def drag_tab_past_the_ends_of_the_sidebar(desk):
     one, two, three = shells[:3]
     app.press("ctrl+shift+s")
     settle(desk)
-    top, height, each = 53, H - 105, 37  # As in View::draw_sidebar.
+    top, height, each = BAR + 4, H - 80, 32  # As in View::draw_sidebar.
 
     def first(number):
         return 80, top + each * (number - 0.5)
@@ -1252,10 +1253,10 @@ def find_uses_the_tab_bar(desk):
         app.press("ctrl+shift+f", "alt+r")
         app.type(r"check-[12]")
         equal(copied(app), "check-2", "Bottom result")
-        end, y = (210, 58) if side else (W - 16, 22)
-        mouse.click(end - 43, y)
+        end, y = (212, 51) if side else (W - 8, TABS)
+        mouse.click(end - 38, y)
         equal(copied(app), "check-1", "Up button")
-        mouse.click(end - 15, y)
+        mouse.click(end - 12, y)
         equal(copied(app), "check-2", "Down button")
         equal(shell.size(), original, "Search left the terminal in place")
         app.press("Escape")
@@ -1628,14 +1629,14 @@ def drag_tab_below_the_bar(desk):
     """A tab dragged along the bar keeps its place when the pointer drifts below it."""
     for y in (50, 95):
         app, mouse, shells = start(desk, "--tabs", "4")
-        mouse.drag((tab(1)[0], 22), (tab(4)[0], y), slowly=True)
+        mouse.drag(tab(1), (tab(4)[0], y), slowly=True)
         check(len(app.windows()) == 1, "The tab was torn off")
         equal(tab_order(app, 4), [2, 3, 4, 1], f"Order after a drop at y {y}")
         app.stop()
     app, mouse, shells = start(desk, "--tabs", "4")
     app.press("ctrl+shift+s")
     settle(desk)
-    mouse.drag((80, 70), (235, 181), slowly=True)
+    mouse.drag((80, BAR + 20), (235, BAR + 116), slowly=True)
     equal(tab_order(app, 4), [2, 3, 4, 1], "Order after drifting out of the sidebar")
 
 
@@ -1645,7 +1646,7 @@ def flick_tab_past_the_last(desk):
     app, mouse, shells = start(desk, "--tabs", "3")
     x = tab(3)[0] + 260
     with mouse.dragging(tab(1), tab(1)):
-        mouse.burst((x, 22), (x + 1, 22))
+        mouse.burst((x, TABS), (x + 1, TABS))
     equal(tab_order(app, 3), [2, 3, 1], "Order after a flick past the last tab")
 
 
@@ -1663,7 +1664,7 @@ def quick_clicks_where_the_bar_moves(desk):
 
     app, mouse, _ = start(desk, "--tabs", "10", trace=True)
     left, visible, each = full_bar()
-    arrow = left + each * visible + 12, 22
+    arrow = left + each * visible + 12, TABS
     for _ in range(10 - visible - 1):
         mouse.click(*arrow)
         time.sleep(DOUBLE_CLICK)
@@ -1679,7 +1680,7 @@ def quick_clicks_where_the_bar_moves(desk):
 def close_tab_button(desk):
     """Release on the same tab to close. A split asks once for the whole tab."""
     app, mouse, (one, two, three) = start(desk, "--tabs", "3")
-    close = (TAB_START + TAB_WIDTH * 2 - 19, 22)
+    close = (TAB_START + TAB_WIDTH * 2 - 19, TABS)
     mouse.move(*close)
     settle(desk)
     mouse.drag(close, tab(2))
@@ -1823,7 +1824,7 @@ def selected_tab_stays_in_a_full_bar(desk):
     settle(desk)
     left, visible, each = full_bar()
     for _ in range(6):  # Tab 9 becomes the first that is visible.
-        mouse.click(left + each * visible + 12, 22)
+        mouse.click(left + each * visible + 12, TABS)
         time.sleep(DOUBLE_CLICK)
     (app.dir / "go").touch()
     app.wait_shells(15)

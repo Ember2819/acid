@@ -42,6 +42,16 @@ copy_file() (
     trap - EXIT
 )
 
+copy_file "${binary}-server" "$BINDIR/multi-term-server" 755
+if [ "${1:-}" = --server ]; then
+    # The agent skill and user scripts call multi-term. Keep any existing UI.
+    alias_path=$DESTDIR$BINDIR/multi-term
+    if [ ! -e "$alias_path" ] && [ ! -L "$alias_path" ]; then
+        ln -s multi-term-server "$alias_path"
+    fi
+    printf '%s\n' "Installed $DESTDIR$BINDIR/multi-term-server"
+    exit 0
+fi
 copy_file "$binary" "$BINDIR/multi-term" 755
 copy_file assets/icon.svg "$DATADIR/icons/hicolor/scalable/apps/multi-term.svg" 644
 copy_file share/multi-term.desktop "$DATADIR/applications/multi-term.desktop" 644

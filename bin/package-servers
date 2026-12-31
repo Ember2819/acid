@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Assemble the two portable server archives and a checksum-pinned installer."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import tomllib
+
+os.chdir(Path(__file__).resolve().parents[1])
+target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
+dist = target / "dist"
+dist.mkdir(parents=True, exist_ok=True)
+version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+if version != tomllib.loads(Path("crates/backend/Cargo.toml").read_text())["package"]["version"]:
+    raise SystemExit("Desktop and backend package versions must match")
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def notices(triple, output):
+    metadata = json.loads(subprocess.check_output([
+        "cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", triple,
+    ]))
+    tree = subprocess.check_output([
+        "cargo", "tree", "--locked", "-p", "multi-term-backend", "--target", triple,
+        "--edges", "normal", "--prefix", "none", "--no-dedupe", "--format", "{p}",
+    ], text=True)
+    deps = {tuple(line.split()[:2]) for line in tree.splitlines()}
+    deps.remove(("multi-term-backend", "v" + version))
+    with output.open("w", encoding="utf8") as out:
+        print("Multi Term server", version, triple, file=out)
+        print("The Alacritty terminal and VTE sources include Multi Term changes.", file=out)
+        print("SQLite is bundled by libsqlite3-sys. See https://sqlite.org/copyright.html", file=out)
+        print("See RUST-LICENSES.html for the Rust runtime and musl notices.", file=out)
+        for pkg in sorted(metadata["packages"], key=lambda p: p["id"]):
+            pair = pkg["name"], "v" + pkg["version"]
+            if pair not in deps:
+                continue
+            root = Path(pkg["manifest_path"]).parent
+            files = [p for p in root.iterdir() if p.is_file() and p.name.lower().startswith(
+                ("license", "licence", "copyright", "notice", "copying")
+            )]
+            if not files:
+                raise SystemExit(f"Missing license for {pair}")
+            print("\n", "=" * 70, "\n", *pair, pkg["license"], file=out)
+            for path in sorted(files):
+                print("\n" + path.name + "\n" + path.read_text(), file=out)
+            deps.remove(pair)
+    if deps:
+        raise SystemExit(f"Missing dependency metadata: {deps}")
+
+
+installer = Path("packaging/install-server.sh.in").read_text().replace("@VERSION@", version)
+outfiles = []
+sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+for cpu in ("x86_64", "aarch64"):
+    triple = f"{cpu}-unknown-linux-musl"
+    archive = dist / f"multi-term-server-linux-{cpu}.tar.gz"
+    with tempfile.TemporaryDirectory(dir=dist) as tmp:
+        folder = Path(tmp)
+        binary = target / triple / "release/multi-term-server"
+        if "NEEDED" in subprocess.check_output(["readelf", "-d", binary], text=True):
+            raise SystemExit(f"Expected a self-contained binary: {binary}")
+        shutil.copy(binary, folder)
+        shutil.copy("packaging/install.sh", folder)
+        shutil.copy("LICENSE", folder)
+        shutil.copy(sysroot / "share/doc/rust/COPYRIGHT-library.html", folder / "RUST-LICENSES.html")
+        notices(triple, folder / "THIRD_PARTY_LICENSES.txt")
+        subprocess.run(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
+                        "--numeric-owner", "-czf", archive, "-C", folder, "."], check=True)
+    installer = installer.replace(f"@{cpu.upper()}@", digest(archive))
+    outfiles.append(archive)
+script = dist / "install-server.sh"
+script.write_text(installer)
+script.chmod(0o755)
+outfiles.append(script)
+(dist / "SHA256SUMS").write_text("".join(f"{digest(p)}  {p.name}\n" for p in outfiles))
+print(f"Multi Term v{version} release files in {dist}")

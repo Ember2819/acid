@@ -11,6 +11,7 @@ cat > "$work/out/release/multi-term" <<'STUB'
 #!/bin/sh
 printf '<%s>\n' "$*" >> "$HOME/ran"
 STUB
+cp "$work/out/release/multi-term" "$work/out/release/multi-term-server"
 
 package() {
     env -i PATH="$PATH" HOME="$HOME" CARGO_TARGET_DIR="$work/out" \
@@ -24,12 +25,21 @@ validate() {
 }
 
 stage="$work/stage dir"
+package install-server-files PREFIX=/usr DESTDIR="$stage"
+test -x "$stage/usr/bin/multi-term-server"
+test "$(readlink "$stage/usr/bin/multi-term")" = multi-term-server
+test ! -e "$stage/usr/share"
+package uninstall-server PREFIX=/usr DESTDIR="$stage"
+test -z "$(find "$stage" \( -type f -o -type l \))"
 package install-files PREFIX=/usr DESTDIR="$stage"
 desktop=$stage/usr/share/applications/multi-term.desktop
 validate "$desktop"
 grep -Fxq "Exec=/usr/bin/multi-term" "$desktop"
 grep -Fxq "Exec=/usr/bin/multi-term --ephemeral" "$desktop"
 test -x "$stage/usr/bin/multi-term"
+package install-server-files PREFIX=/usr DESTDIR="$stage"
+test ! -L "$stage/usr/bin/multi-term"
+test -x "$stage/usr/bin/multi-term-server"
 cmp assets/icon.svg "$stage/usr/share/icons/hicolor/scalable/apps/multi-term.svg"
 for shell in bash zsh; do
     cmp "share/shell-integration/multi-term.$shell" \

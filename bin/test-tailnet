@@ -1,0 +1,14 @@
+#!/bin/sh
+# Use two local IPs on a loopback interface inside a new network namespace.
+# The machine's network interfaces and Tailscale account are never used.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
+exec unshare --user --map-current-user --net --keep-caps sh -ec '
+    ip link set lo name tailscale0
+    ip link set tailscale0 up
+    ip address add 100.64.0.2/32 dev tailscale0
+    ip address add 100.64.0.3/32 dev tailscale0
+    # Both IPs are local. Make curl use the client source address when it contacts the host.
+    ip route replace local 100.64.0.3/32 dev tailscale0 src 100.64.0.2 table local
+    exec python3 -B "$1" "$2"
+' sh "$root/tests/wayland/tailnet.py" "${1:-$root/target/release/multi-term}"

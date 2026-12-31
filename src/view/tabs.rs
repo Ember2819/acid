@@ -1,32 +1,42 @@
 //! A single rail shared by tab navigation and the live preview strip.
 use super::{
     glide::{Glide, Rail, Step},
+    parts::BUTTON,
     *,
 };
-use crate::{activity::Mark, icons::Icon, layout::Tab, theme::mix};
+use crate::{activity::Mark, icons::Icon, layout::Tab};
 use gpui::FontWeight as W;
 
 const ARROW: f32 = 24.;
+/// Of the vertical tabs.
+const SIDE_ROW: f32 = 32.;
+/// The fill behind the tabs of agents that work together.
+const TOGETHER: f32 = 0.05;
 
-/// Keep the entire slot clickable up to the window edge. Only the fill is
-/// inset, so the moving highlight and hover have identical silhouettes.
-fn tab_face(slot: Rect) -> Rect {
-    if slot.h <= 34. {
-        slot
-    } else {
-        slot.center(slot.w - 6., 34.)
+/// Tabs next to each other whose agents work together.
+fn teammates(desk: &Workspace) -> Vec<std::ops::Range<usize>> {
+    if desk.teams.is_empty() && desk.agent_parents.is_empty() {
+        return vec![];
     }
+    let lead = |tab: &Tab| tab.tree.ids().into_iter().find_map(|id| desk.lead(id));
+    let leads: Vec<_> = desk.layout.tabs.iter().map(lead).collect();
+    let runs = leads.chunk_by(|a, b| a.is_some() && a == b);
+    let mut start = 0;
+    let runs = runs.map(|run| {
+        start += run.len();
+        start - run.len()..start
+    });
+    runs.filter(|run| run.len() > 1).collect()
 }
 
-fn selected_tab(p: &mut Paint, slot: Rect) {
-    let t = p.theme;
-    let face = tab_face(slot);
-    let color = if crate::theme::dark(t.background) {
-        mix(t.base(), t.foreground, 0.115)
-    } else {
-        mix(t.background, 0xffffff, 0.8)
-    };
-    p.round(face, radius::CONTROL, color);
+/// The terminal reaches into the bar at its own tab, so the line between the
+/// two has a gap there.
+fn selected_tab(p: &mut Paint, slot: Rect, side: bool) {
+    p.round(slot, 0., p.theme.background);
+    let (w, h) = if side { (slot.w, 1.) } else { (1., slot.h) };
+    p.tint(Rect::new(slot.x, slot.y, w, h), 0., parts::EDGE);
+    let end = Rect::new(slot.right() - w, slot.bottom() - h, w, h);
+    p.tint(end, 0., parts::EDGE);
 }
 
 /// Keep layout and hit testing on the same moving rail. Previews paint after
@@ -122,26 +132,17 @@ impl View {
         }
         frame = frame.clamp_inside(self.size);
         let t = p.theme;
-        let box_ = tab_face(frame);
-        p.shadow(box_, radius::CONTROL, 12., 0.30);
-        p.panel(
-            box_,
-            radius::CONTROL,
-            t.panel(),
-            Some(if tear { t.accent } else { t.ink(0.19) }),
-        );
+        p.surface(frame);
         if tear {
             p.icon(
                 Icon::External,
-                Rect::new(frame.x + 6., frame.y, 26., frame.h),
+                Rect::new(frame.x + 10., frame.y, 18., frame.h),
                 15.,
-                t.accent,
+                t.text(),
             );
-            p.text(
-                Rect::new(frame.x + 35., frame.y, frame.w - 42., frame.h),
+            p.title(
+                Rect::new(frame.x + 36., frame.y, frame.w - 42., frame.h),
                 "Pop out",
-                13.,
-                W::MEDIUM,
                 t.text(),
             );
         } else {
@@ -303,44 +304,31 @@ impl View {
         let name_width = if tiny {
             0.
         } else {
-            p.measure(&desk.name, 13., W::SEMIBOLD)
+            p.measure(&desk.name, 13., W::MEDIUM)
         };
         let layout = Track::fit(bar.w, name_width, count);
         let start = layout.session;
         let right = bar.right() - layout.tools;
         p.round(bar, 0., p.theme.base());
-        p.round(
-            Rect::new(bar.x, bar.bottom() - 1., bar.w, 1.),
-            0.,
-            p.theme.ink(0.048),
-        );
-        self.session(
-            desk,
-            p,
-            Rect::new(8., bar.cy() - 16., start - 16., 32.),
-            !compact,
-        );
+        p.rule(bar.x, bar.bottom() - 1., bar.w);
+        let y = bar.cy() - BUTTON * 0.5;
+        let slot = |x: f32| Rect::new(x + 2., y, BUTTON, BUTTON);
+        self.session(desk, p, Rect::new(6., y, start - 12., BUTTON), !compact);
 
-        let y = bar.cy() - 16.;
         let tools = [
             (Action::Overview, Icon::Grid),
             (Action::Commands, Icon::More),
         ];
         if !tiny {
-            self.tool(
-                p,
-                Action::Split(Axis::Columns),
-                Icon::Columns,
-                Rect::new(right + 3., y, 32., 32.),
-                17.,
-            );
+            let split = Target::Action(Action::Split(Axis::Columns));
+            self.icon_button(p, slot(right + 3.), Icon::Columns, split);
         }
         for (index, (action, icon)) in tools.into_iter().enumerate() {
             if tiny && index > 0 {
                 break;
             }
             let offset = if tiny { 0. } else { 37. + index as f32 * 36. };
-            self.tool(p, action, icon, Rect::new(right + offset, y, 32., 32.), 17.);
+            self.icon_button(p, slot(right + offset), icon, Target::Action(action));
         }
         let w = layout.width;
         let shift = if layout.arrows { ARROW } else { 0. };
@@ -383,35 +371,19 @@ impl View {
                 // At its end an arrow does nothing. It must not turn into the title bar,
                 // where a second click would maximize the window.
                 self.hit(if enabled { target } else { Target::Strip }, a);
-                p.icon(
-                    icon,
-                    a,
-                    15.,
-                    p.theme.ink(if hot {
-                        1.
-                    } else if enabled {
-                        0.78
-                    } else {
-                        0.28
-                    }),
-                );
+                let ink = match (hot, enabled) {
+                    (true, _) => 1.,
+                    (_, true) => 0.76,
+                    _ => 0.28,
+                };
+                p.icon(icon, a, 14., p.theme.ink(ink));
             }
         }
-        self.tool(
-            p,
-            Action::New,
-            Icon::Plus,
-            Rect::new(track.right() + shift + 5., y, 32., 32.),
-            17.,
-        );
-        if right - track.right() - shift >= 78. {
-            self.tool(
-                p,
-                Action::Agents,
-                Icon::Agents,
-                Rect::new(track.right() + shift + 40., y, 32., 32.),
-                18.,
-            );
+        let end = track.right() + shift;
+        self.icon_button(p, slot(end + 5.), Icon::Plus, Target::Action(Action::New));
+        if right - end >= 78. {
+            let agents = Target::Action(Action::Agents);
+            self.icon_button(p, slot(end + 37.), Icon::Agents, agents);
         }
         // Both highlight and tabs are animated in track coordinates. Translating
         // them by the same scroll offset keeps the highlight behind its label.
@@ -428,7 +400,18 @@ impl View {
             .offset(left, track.y)
             .rounded();
         p.clip(track, |p| {
-            selected_tab(p, hi);
+            let teams = teammates(desk);
+            for run in &teams {
+                let slot = Rect::new(
+                    run.start as f32 * w,
+                    6.,
+                    run.len() as f32 * w,
+                    track.h - 12.,
+                );
+                let slot = slot.offset(left, track.y).inset(1.).rounded();
+                p.tint(slot, radius::ITEM, TOGETHER);
+            }
+            selected_tab(p, hi, false);
             for (i, tab) in desk.layout.tabs.iter().enumerate() {
                 let dest = Rect::new(i as f32 * w, 0., w, track.h);
                 // Reorder by logical slots, not by last frame's moving labels.
@@ -448,12 +431,10 @@ impl View {
                     continue;
                 }
                 let active = index == i;
-                if i > 0 && !active && i != index + 1 && (slot.x - hi.cx()).abs() > hi.w * 0.5 {
-                    p.round(
-                        Rect::new(slot.x, slot.cy() - 6., 1., 12.),
-                        0.5,
-                        p.theme.ink(0.085),
-                    );
+                let joined = teams.iter().any(|run| run.start < i && i < run.end);
+                let beside = active || i == index + 1 || (slot.x - hi.cx()).abs() <= hi.w * 0.5;
+                if i > 0 && !beside && !joined {
+                    p.tint(Rect::new(slot.x, slot.cy() - 7., 1., 14.), 0., parts::EDGE);
                 }
                 self.draw_tab(tab, slot, visible, active, desk, p);
             }
@@ -486,17 +467,22 @@ impl View {
             return;
         }
         // Anchor the tray to the visible tabs. Slide a full-size panel out
-        // from the rail so the curves follow the thumbnails as it opens.
+        // from the rail so the thumbnails keep their size as it opens.
         let strip = Rect::new(track.x, track.bottom(), track.w, expanded);
-        let tray = Rect::new(track.x - 5., strip.bottom() - height, track.w + 10., height);
+        let tray = Rect::new(track.x - 4., strip.bottom() - height, track.w + 8., height);
         let below = Rect::new(0., track.bottom(), self.size.w, height + 32.);
         self.hit(Target::Strip, tray.intersect(below));
         if let Some((anchor, _)) = self.tab_hint.as_mut() {
             anchor.h = anchor.h.max(strip.bottom() - anchor.y);
         }
         p.clip(below, |p| {
-            p.shadow(tray, radius::PANEL, 13., 0.24 * progress);
-            p.panel(tray, radius::PANEL, p.theme.base(), Some(p.theme.ink(0.14)));
+            p.shadow(tray, radius::SURFACE, 13., 0.24 * progress);
+            p.panel(
+                tray,
+                radius::SURFACE,
+                p.theme.base(),
+                Some(p.theme.ink(0.15)),
+            );
         });
         p.clip(strip, |p| {
             p.alpha *= progress;
@@ -520,12 +506,8 @@ impl View {
                     Some(Target::Tab(id) | Target::TabClose(id) | Target::Preview(id))
                         if tab.id == id
                 );
-                let line = if hot {
-                    mix(p.theme.background, p.theme.accent, 0.7)
-                } else {
-                    p.theme.ink(0.12)
-                };
-                p.panel(r, radius::CONTROL, p.theme.background, Some(line));
+                let line = p.theme.ink(if hot { 0.4 } else { 0.12 });
+                p.panel(r, radius::ITEM, p.theme.background, Some(line));
                 self.hit(Target::Preview(tab.id), visible);
                 parts.clear();
                 dividers.clear();
@@ -548,24 +530,21 @@ impl View {
 
     pub(super) fn draw_sidebar(&mut self, desk: &mut Workspace, p: &mut Paint, r: Rect) {
         p.round(r, 0., p.theme.base());
-        p.round(
-            Rect::new(r.right() - 1., r.y, 1., r.h),
-            0.,
-            p.theme.ink(0.065),
-        );
+        p.tint(Rect::new(r.right() - 1., r.y, 1., r.h), 0., parts::EDGE);
         let find = self.mode == Mode::Tabs && matches!(self.menu, Some(Menu::Find(_)));
+        let line = |y: f32| Rect::new(r.x + 6., y + (draw::BAR - BUTTON) * 0.5, r.w - 12., BUTTON);
         if !find {
-            let top = Rect::new(r.x + 8., r.y + 7., r.w - 16., 32.);
-            self.session(desk, p, Rect::new(top.x, top.y, top.w - 35., top.h), true);
-            self.tool(
+            let top = line(r.y);
+            let new = Rect::new(top.right() - BUTTON, top.y, BUTTON, BUTTON);
+            self.session(
+                desk,
                 p,
-                Action::New,
-                Icon::Plus,
-                Rect::new(top.right() - 32., top.y, 32., 32.),
-                17.,
+                Rect::new(top.x, top.y, new.x - top.x - 4., top.h),
+                true,
             );
+            self.icon_button(p, new, Icon::Plus, Target::Action(Action::New));
         }
-        let bottom = Rect::new(r.x + 8., r.bottom() - 43., r.w - 16., 32.);
+        let bottom = line(r.bottom() - draw::BAR);
         for (i, (action, icon)) in [
             (Action::Sidebar, Icon::Sidebar),
             (Action::Split(Axis::Columns), Icon::Columns),
@@ -576,44 +555,37 @@ impl View {
         .into_iter()
         .enumerate()
         {
-            self.tool(
-                p,
-                action,
-                icon,
-                Rect::new(bottom.x + 36. * i as f32, bottom.y, 32., 32.),
-                17.,
-            );
+            let slot = Rect::new(bottom.x + 34. * i as f32, bottom.y, BUTTON, BUTTON);
+            self.icon_button(p, slot, icon, Target::Action(action));
         }
-        let top = self
-            .motion
-            .follow(Key::SideSearch, if find { 80. } else { 53. }, 140.);
-        let items = Rect::new(r.x + 8., r.y + top, r.w - 16., r.h - 52. - top);
-        let item_h = 37.;
-        let max = (desk.layout.tabs.len() as f32 * item_h - items.h).max(0.);
+        let top = if find { 74. } else { draw::BAR + 4. };
+        let top = self.motion.follow(Key::SideSearch, top, 140.);
+        let items = Rect::new(r.x, r.y + top, r.w, r.h - draw::BAR - 4. - top);
+        let max = (desk.layout.tabs.len() as f32 * SIDE_ROW - items.h).max(0.);
         let in_use = self.sidebar(desk);
         if in_use {
             self.follow_selected(desk);
         }
         let reveal = if in_use && !find {
-            self.auto_scroll(Key::SideScroll, items, item_h, max, desk)
+            self.auto_scroll(Key::SideScroll, items, SIDE_ROW, max, desk)
         } else if find {
             Some(desk.layout.index)
         } else {
             self.reveal_tab.then_some(desk.layout.index)
         };
-        let hi_y = desk.layout.index as f32 * item_h;
+        let hi_y = desk.layout.index as f32 * SIDE_ROW;
         let mut offset = self.tab_offset;
         if let Some(index) = reveal {
-            let y = index as f32 * item_h;
-            offset = offset.min(y).max(y + item_h - items.h);
+            let y = index as f32 * SIDE_ROW;
+            offset = offset.min(y).max(y + SIDE_ROW - items.h);
         }
         offset = offset.clamp(0., max);
         if in_use {
             self.tab_offset = offset;
             self.max_offset = max;
             self.tab_step = 0.;
-            let at = desk.layout.index as f32 * item_h - offset;
-            let shown = at > -1. && at + item_h < items.h + 1.;
+            let at = desk.layout.index as f32 * SIDE_ROW - offset;
+            let shown = at > -1. && at + SIDE_ROW < items.h + 1.;
             self.tab_place = Some((desk.layout.current().id, desk.layout.index, shown));
         }
         let off = self.motion.follow(Key::SideScroll, offset, 140.);
@@ -624,15 +596,21 @@ impl View {
         };
         self.hit(Target::Strip, items);
         p.clip(items, |p| {
-            let hi = Rect::new(0., hi_y, items.w, 34.);
+            for run in teammates(desk) {
+                let h = run.len() as f32 * SIDE_ROW;
+                let slot = Rect::new(4., run.start as f32 * SIDE_ROW, items.w - 9., h);
+                let slot = slot.offset(items.x, items.y - off).rounded();
+                p.tint(slot, radius::ITEM, TOGETHER);
+            }
+            let hi = Rect::new(0., hi_y, items.w, SIDE_ROW);
             let hi = self
                 .motion
                 .rect(Key::SideHighlight, hi, hi, 192.)
                 .offset(items.x, items.y - off);
-            selected_tab(p, hi);
+            selected_tab(p, hi.rounded(), true);
             let (mut above, mut below) = (0_f32, 0_f32);
             for (i, tab) in desk.layout.tabs.iter().enumerate() {
-                let slot = Rect::new(0., item_h * i as f32, items.w, 34.);
+                let slot = Rect::new(0., SIDE_ROW * i as f32, items.w, SIDE_ROW);
                 if in_use {
                     self.tab_slots
                         .push((i, items.intersect(slot.offset(items.x, items.y - off))));
@@ -661,22 +639,18 @@ impl View {
         } else {
             Action::Switch
         });
+        if !full {
+            let slot = r.center(BUTTON, BUTTON).rounded();
+            return self.icon_button(p, slot, Icon::Search, target);
+        }
         if self.hover == Some(target) {
-            p.round(r, radius::CONTROL, p.theme.raised());
+            p.hovered(r);
         }
         self.hit(target, r);
-        if full {
-            let title = Rect::new(r.x + 10., r.y, r.w - 28., r.h);
-            let len = p.text(title, &desk.name, 13., W::SEMIBOLD, p.theme.text());
-            p.icon(
-                Icon::Down,
-                Rect::new(title.x + len + 5., r.y, 15., r.h),
-                13.,
-                p.theme.ink(0.61),
-            );
-        } else {
-            p.icon(Icon::Search, r, 16., p.theme.ink(0.81));
-        }
+        let title = Rect::new(r.x + 10., r.y, r.w - 32., r.h);
+        let len = p.title(title, &desk.name, p.theme.text());
+        let slot = Rect::new(title.x + len + 4., r.y, 14., r.h);
+        p.icon(Icon::Down, slot, 12., p.theme.dim(false));
     }
 
     fn draw_tab(
@@ -694,15 +668,7 @@ impl View {
             .motion
             .value(Key::Hover(tab.id), over as u8 as f32, 114.);
         if !active && hover > 0.01 {
-            let t = p.theme;
-            let alpha = p.alpha;
-            p.alpha *= hover;
-            p.round(
-                tab_face(r),
-                radius::CONTROL,
-                mix(t.base(), t.foreground, 0.055),
-            );
-            p.alpha = alpha;
+            p.tint(r, 0., 0.055 * hover);
         }
         let info = desk.tab_caption(tab.active);
         let ids = tab.tree.ids();
@@ -714,73 +680,69 @@ impl View {
         } else {
             Mark::Quiet
         };
-        let inset = if r.w < 125. { 9. } else { 13. };
-        let index = Rect::new(
-            r.x + inset,
-            r.y,
-            p.number_width(info.number.len()).max(19.),
-            r.h,
-        );
-        let ink = if mark == Mark::Failed {
-            p.theme.ansi[1]
-        } else if active || mark == Mark::Ready {
-            p.theme.accent
-        } else {
-            p.theme.secondary(0.62)
-        };
+        let inset = if r.w < 125. { 8. } else { 12. };
+        let number = parts::address(&info.number);
+        let index = Rect::new(r.x + inset, r.y, p.number_width(number.len()), r.h);
         if desk.settings.tab_numbers {
-            p.number(index, &info.number, ink);
+            p.number(index, &number, p.theme.dim(active));
         }
         p.activity(index, mark);
         let mut end = r.right() - inset;
         if over && r.w >= 68. && self.drag.is_none() {
-            let b = Rect::new(r.right() - 30., r.cy() - 11., 23., 22.);
-            if self.hover == Some(Target::TabClose(tab.id)) {
-                p.round(b, radius::KEY, p.theme.ink(0.16));
-            }
+            let b = Rect::new(r.right() - 29., r.cy() - 11., 22., 22.).rounded();
+            let close = Target::TabClose(tab.id);
             let alpha = p.alpha;
             p.alpha *= hover;
-            p.icon(Icon::Close, b, 15., p.theme.ink(0.84));
+            self.icon_face(p, b, Icon::Close, close);
             p.alpha = alpha;
-            self.hit(Target::TabClose(tab.id), visible.intersect(b));
+            self.hit(close, visible.intersect(b));
             end = b.x - 3.;
         } else if desk.detached.contains_key(&tab.active) {
             p.icon(
                 Icon::External,
                 Rect::new(end - 16., r.y, 16., r.h),
                 13.,
-                p.theme.ink(0.65),
+                p.theme.dim(active),
             );
             end -= 20.;
         }
         if ids.len() > 1 && r.w > 130. {
             let fan = self.motion.value(Key::Fan(tab.id), over as u8 as f32, 170.);
             for &id in ids.iter().take(5) {
-                let w = if id == tab.active { 4. } else { 3. };
-                end -= w;
-                let h = if id == tab.active { 13. } else { 9. + fan * 4. };
-                let c = if id == tab.active && active {
-                    p.theme.accent
-                } else {
-                    p.theme.ink(0.45)
-                };
-                p.round(Rect::new(end, r.cy() - h * 0.5, w, h), w * 0.5, c);
+                let here = id == tab.active;
+                end -= 2.;
+                let ink = if here && active { 0.9 } else { 0.4 };
+                p.round(
+                    Rect::new(end, r.cy() - 5., 2., 10.),
+                    0.,
+                    p.theme.secondary(ink),
+                );
                 end -= 2. + fan * 2.;
             }
             end -= 5.;
         }
         let left = if desk.settings.tab_numbers {
-            index.right() + 8.
+            index.right() + 6.
         } else {
             index.x + 3.
         };
-        let title = Rect::new(left, r.y, end - left, r.h);
+        let mut title = Rect::new(left, r.y, end - left, r.h);
+        if let Some(provider) = desk.terms[&tab.active].cli.filter(|_| title.w > 60.) {
+            let color = agents::tint(provider, p.theme);
+            let alpha = p.alpha;
+            p.alpha *= if active || over { 1. } else { 0.75 };
+            let slot = Rect::new(title.x, r.y, 15., r.h);
+            p.icon(agents::sign(provider), slot, 15., color);
+            p.alpha = alpha;
+            title.x += 22.;
+            title.w -= 22.;
+        }
         let c = if active || over {
             p.theme.text()
         } else {
-            p.theme.secondary(0.76)
+            p.theme.secondary(0.74)
         };
-        let weight = if active { W::SEMIBOLD } else { W::MEDIUM };
+        let weight = if active { W::MEDIUM } else { W::NORMAL };
         let shortened = p.tab_label(title, &info.title, weight, c);
         if shortened && over && self.hover_ready {
             self.tab_hint = Some((visible, info.title));
@@ -791,17 +753,6 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn selection_stays_centered_on_the_tab_in_both_orientations() {
-        let row = Rect::new(100., 0., 132., draw::BAR);
-        let face = tab_face(row);
-        assert_eq!((face.cx(), face.cy()), (row.cx(), row.cy()));
-        assert!(face.x > row.x && face.y > row.y);
-        let side = Rect::new(8., 53., 202., 34.);
-        assert_eq!(tab_face(side), side);
-        assert_eq!(face.h, side.h);
-    }
 
     fn drag(vertical: bool, start: (f32, f32)) -> TabDrag {
         TabDrag {

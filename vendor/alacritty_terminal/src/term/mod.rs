@@ -29,6 +29,12 @@ use crate::vte::ansi::{
 pub mod cell;
 pub mod color;
 mod recovery;
+#[cfg(feature = "serde")]
+mod snapshot;
+#[cfg(feature = "serde")]
+pub use snapshot::Snapshot;
+mod status;
+pub use status::{Need, ProgramStatus, Record, State};
 pub mod search;
 
 /// Minimum number of columns.
@@ -326,6 +332,9 @@ pub struct Term<T> {
     /// A possible return to the outer shell after an interrupted full-screen job.
     recovery: recovery::Recovery,
 
+    /// How often this did what a copy without the PTY cannot do.
+    recoveries: u64,
+
     /// Currently inactive keyboard mode stack.
     inactive_keyboard_mode_stack: Vec<KeyboardModes>,
 
@@ -334,6 +343,9 @@ pub struct Term<T> {
 
     /// Whether marks were ignored on the alternate screen since the last command started.
     command_marks_ignored: bool,
+
+    /// What the program says it is doing.
+    program_status: ProgramStatus,
 
     /// Information about damaged cells.
     damage: TermDamageState,
@@ -347,6 +359,7 @@ pub struct Term<T> {
 /// Commands are numbered from one, and neither number ever decreases. To find out whether anything
 /// happened since the last look, compare them with the ones seen then. Everything remains at the
 /// default for shells that do not send marks.
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub struct CommandStatus {
     /// Number of the last command that started.
@@ -467,6 +480,7 @@ impl<T> Term<T> {
             grid,
             tabs,
             recovery: Default::default(),
+            recoveries: 0,
             inactive_keyboard_mode_stack: Default::default(),
             keyboard_mode_stack: Default::default(),
             active_charset: Default::default(),
@@ -474,6 +488,7 @@ impl<T> Term<T> {
             cursor_style: Default::default(),
             colors: color::Colors::default(),
             command_status: Default::default(),
+            program_status: Default::default(),
             command_marks_ignored: Default::default(),
             title_stack: Default::default(),
             is_focused: Default::default(),
@@ -532,6 +547,10 @@ impl<T> Term<T> {
     #[inline]
     fn mark_fully_damaged(&mut self) {
         self.damage.full = true;
+    }
+
+    pub fn options(&self) -> &Config {
+        &self.config
     }
 
     /// Set new options for the [`Term`].
@@ -762,6 +781,17 @@ impl<T> Term<T> {
     #[inline]
     pub fn command_status(&self) -> CommandStatus {
         self.command_status
+    }
+
+    /// What the programs in this terminal last reported with OSC 7501.
+    #[inline]
+    pub fn program_status(&self) -> &ProgramStatus {
+        &self.program_status
+    }
+
+    /// The owner of the PTY saw the program exit.
+    pub fn end_program(&mut self) -> bool {
+        self.program_status.end_program()
     }
 
     /// Active terminal modes.
@@ -2001,6 +2031,9 @@ impl<T: EventListener> Handler for Term<T> {
         self.title_stack = Vec::new();
         self.title = None;
         self.command_status.running = false;
+        if self.program_status.reset() {
+            self.event_proxy.send_event(Event::ProgramStatus);
+        }
         self.selection = None;
         self.vi_mode_cursor = Default::default();
         self.recovery = Default::default();
@@ -2045,6 +2078,10 @@ impl<T: EventListener> Handler for Term<T> {
             return;
         }
 
+        if mark == SemanticPrompt::PromptStart && self.program_status.end_program() {
+            self.event_proxy.send_event(Event::ProgramStatus);
+        }
+
         let status = &mut self.command_status;
         let running = mem::replace(&mut status.running, mark == SemanticPrompt::OutputStart);
         if status.running && !running {
@@ -2067,6 +2104,16 @@ impl<T: EventListener> Handler for Term<T> {
             _ => (),
         }
         marks.set(mark, column);
+    }
+
+    #[inline]
+    fn program_status(&mut self, body: &[u8], terminator: &str) {
+        if body.trim_ascii() == b"?" {
+            let reply = format!("\x1b]{}{terminator}", status::SUPPORT);
+            self.event_proxy.send_event(Event::PtyWrite(reply));
+        } else if self.program_status.report(body) {
+            self.event_proxy.send_event(Event::ProgramStatus);
+        }
     }
 
     /// Set a terminal attribute.

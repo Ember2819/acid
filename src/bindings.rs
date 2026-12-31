@@ -33,8 +33,8 @@
 //!   (ctrl-shift-tab, ctrl-pageup), `move-tab-left` (ctrl-shift-pageup), `move-tab-right`
 //!   (ctrl-shift-pagedown), `rename-tab` (ctrl-shift-r), `tab-1` to `tab-9` (alt-1 to alt-9),
 //!   `toggle-sidebar` (ctrl-shift-s)
-//! - Agents: `agents` (ctrl-shift-l), `new-team`, `manager`, `codex`, `claude`, `opencode`,
-//!   `copilot`, `pi`, `gemini`
+//! - Agents: `agents` (ctrl-shift-l), `token-usage` (ctrl-shift-u), `new-team`, `manager`,
+//!   `codex`, `claude`, `opencode`, `copilot`, `pi`, `antigravity`
 //! - Panes: `split-right` (ctrl-shift-d), `split-down` (ctrl-shift-e), `zoom-pane`
 //!   (ctrl-shift-enter), `balance-splits` (ctrl-shift-i), `move-to-new-tab` (ctrl-shift-y),
 //!   `join-next-tab` (ctrl-shift-j), `resize-left`, `resize-down`, `resize-up`, `resize-right`
@@ -48,6 +48,7 @@
 //!   `reset-text-size` (ctrl-0), `reset-input`
 //! - Commands, in shells that mark their prompts: `previous-prompt` (ctrl-shift-up), `next-prompt`
 //!   (ctrl-shift-down), `select-output` (ctrl-shift-x), `next-alert` (includes bells)
+//! - Activity: `inbox` (ctrl-shift-n), `machines`, `review` (ctrl-shift-z)
 //! - Sessions: `sessions` (ctrl-shift-g), `save-layout`, `open-layout`, `toggle-motion`,
 //!   `end-terminal` (ctrl-shift-w), `close-tab`, `detach` (ctrl-shift-b), `end-session` (ctrl-shift-q)
 //! - `passthrough` turns a shortcut off and sends the key to the terminal.
@@ -86,12 +87,16 @@ const ACTIONS: &[(&str, Action)] = &[
     ("agents", Action::Agents),
     ("new-team", Action::NewTeam),
     ("manager", Action::Manager),
+    ("inbox", Action::Inbox),
+    ("machines", Action::Machines),
+    ("review", Action::Review),
+    ("token-usage", Action::Stats),
     ("codex", Action::StartAgent(Provider::Codex)),
     ("claude", Action::StartAgent(Provider::Claude)),
     ("opencode", Action::StartAgent(Provider::OpenCode)),
     ("copilot", Action::StartAgent(Provider::Copilot)),
     ("pi", Action::StartAgent(Provider::Pi)),
-    ("gemini", Action::StartAgent(Provider::Gemini)),
+    ("antigravity", Action::StartAgent(Provider::Antigravity)),
     ("next-tab", Action::Next),
     ("previous-tab", Action::Previous),
     ("move-tab-left", Action::MoveLeft),
@@ -146,6 +151,9 @@ const ACTIONS: &[(&str, Action)] = &[
 const STANDARD: &[(&str, Action)] = &[
     ("ctrl-shift-t", Action::New),
     ("ctrl-shift-l", Action::Agents),
+    ("ctrl-shift-n", Action::Inbox),
+    ("ctrl-shift-z", Action::Review),
+    ("ctrl-shift-u", Action::Stats),
     ("ctrl-tab", Action::Next),
     ("ctrl-pagedown", Action::Next),
     ("ctrl-shift-tab", Action::Previous),

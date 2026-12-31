@@ -1,10 +1,9 @@
 //! Small, searchable font and theme selectors contained in the settings drawer.
+use super::super::parts::{FIELD, INSET, ROW};
 use super::*;
 
-const HEADER: f32 = 44.;
-const ROW: f32 = 32.;
-const GUTTER: f32 = 8.;
-const MAX_ROWS: usize = 9;
+const HEADER: f32 = FIELD + 1. + GUTTER;
+const MAX_ROWS: usize = 10;
 
 fn picker_height(rows: usize) -> f32 {
     HEADER + rows.clamp(1, MAX_ROWS) as f32 * ROW + GUTTER
@@ -256,7 +255,7 @@ impl View {
                 pose.rect.h.min(area.h),
             )
             .rounded();
-            p.popup(r, radius::TILE, 16., 0.36);
+            p.surface(r);
             r
         };
         let placeholder = if picker.field == Field::Font {
@@ -264,27 +263,24 @@ impl View {
         } else {
             "Find a theme"
         };
-        let lead = if drawer { 43. } else { 35. };
-        let back = Rect::new(r.x + 4., r.y + 4., lead - 5., HEADER - 8.);
-        if drawer && self.hover == Some(Target::OptionsBack) {
-            p.round(back.center(28., 28.), radius::SMALL, t.raised());
+        let lead = INSET + 25.;
+        let back = Rect::new(r.x + 6., r.y + (FIELD - BUTTON) * 0.5, BUTTON, BUTTON);
+        if drawer {
+            let hot = self.hover == Some(Target::OptionsBack);
+            if hot {
+                p.selected(back);
+            }
+            p.icon(Icon::Back, back, 16., t.secondary(0.76));
+        } else {
+            let slot = Rect::new(r.x + INSET, r.y, 15., FIELD);
+            p.icon(Icon::Search, slot, 15., t.dim(false));
         }
-        p.icon(
-            if drawer { Icon::Back } else { Icon::Search },
-            back,
-            if drawer { 17. } else { 15. },
-            t.ink(if drawer { 0.9 } else { 0.72 }),
-        );
         self.ime.field = Some(picker.filter.draw(
             p,
-            Rect::new(r.x + lead, r.y, r.w - lead - 14., HEADER),
+            Rect::new(r.x + lead, r.y, r.w - lead - INSET, FIELD),
             placeholder,
         ));
-        p.round(
-            Rect::new(r.x + 12., r.y + HEADER - 3., r.w - 24., 1.),
-            0.,
-            t.ink(0.1),
-        );
+        p.rule(r.x + 1., r.y + FIELD, r.w - 2.);
         let rect = |i| {
             Rect::new(
                 r.x + GUTTER,
@@ -302,46 +298,33 @@ impl View {
                 } else {
                     "No results"
                 };
-                p.centered(rect(start), message, 13., W::NORMAL, t.ink(0.65));
+                let line = rect(start);
+                let line = Rect::new(r.x + INSET, line.y, r.w - 2. * INSET, line.h);
+                p.body(line, message, t.dim(false));
             } else {
                 let selected = (picker.index - start) as f32 * ROW;
                 let y = self.motion.follow(Key::OptionsChoice, selected, 95.);
-                p.round(
-                    rect(start).offset(0., y),
-                    radius::SMALL,
-                    mix(t.panel(), t.accent, 0.14),
-                );
+                p.selected(rect(start).offset(0., y));
                 for i in start..start + rows {
                     let index = picker.visible[i];
                     let entry = &picker.entries[index];
                     let a = rect(i);
                     let mut width = a.w - 42.;
                     if let Some(palette) = entry.palette {
-                        width -= 126.;
-                        let strip = Rect::new(a.right() - 128., a.cy() - 10., 118., 20.);
-                        p.panel(strip, radius::SMALL, palette.background, Some(t.ink(0.16)));
+                        width -= 100.;
+                        let strip = Rect::new(a.right() - 98., a.cy() - 8., 90., 16.).rounded();
+                        p.panel(strip, 3., palette.background, Some(t.ink(0.16)));
                         for (i, &color) in palette.ansi[1..=6].iter().enumerate() {
-                            p.round(
-                                Rect::new(strip.x + 8. + i as f32 * 17.5, strip.y + 5., 14., 10.),
-                                4.,
-                                color,
-                            );
+                            let x = strip.x + 6. + i as f32 * 14.;
+                            p.round(Rect::new(x, strip.y + 5., 8., 6.), 1., color);
                         }
                     }
-                    p.text(
-                        Rect::new(a.x + 31., a.y, width, a.h),
-                        &entry.label,
-                        13.,
-                        W::MEDIUM,
-                        t.text(),
-                    );
+                    let here = i == picker.index;
+                    let label = Rect::new(r.x + lead, a.y, width, a.h);
+                    p.body(label, &entry.label, t.text());
                     if index == picker.selected {
-                        p.icon(
-                            Icon::Check,
-                            Rect::new(a.x + 4., a.y, 24., a.h),
-                            15.,
-                            t.accent,
-                        );
+                        let slot = Rect::new(r.x + INSET, a.y, 15., a.h);
+                        p.icon(Icon::Check, slot, 13., t.dim(here));
                     }
                     hits.push((Target::Option(i), a.intersect(list)));
                 }

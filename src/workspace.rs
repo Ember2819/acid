@@ -1,43 +1,44 @@
-//! Session ownership stays here, independent of the number of GPUI windows.
+//! What the windows of a session share. The session itself is in the backend,
+//! and `Workspace` lends out its fields, so a view reads both in one place.
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    os::unix::process::ExitStatusExt,
+    ops::{Deref, DerefMut},
     path::PathBuf,
     process::ExitCode,
     rc::Rc,
-    sync::Weak,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::Result;
 use gpui::{AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, WindowId};
 
+use backend::{
+    remote::link::Connected,
+    session::{Event, Session},
+};
+
 use crate::{
+    agents::{Provider, Start},
     bindings::Bindings,
     blueprint::Blueprint,
     launch::Options,
-    layout::{Axis, Id, Layout},
+    layout::{Axis, Id},
     paint::{Fonts, Metrics},
     previews::Previews,
     settings::Settings,
-    terminal::{Size, Terminal},
     theme::Theme,
     viewport::Viewport,
 };
 
-mod agents;
 mod caption;
 mod documents;
 
+pub use backend::session::short_time;
 pub use documents::Documents;
 
 pub struct Workspace {
-    pub layout: Layout,
-    pub teams: Vec<crate::agents::Team>,
-    pub agent_parents: HashMap<Id, Id>,
-    pub terms: HashMap<Id, Terminal>,
-    closing: Vec<Weak<()>>,
+    pub backend: Session,
     pub main: Option<AnyWindowHandle>,
     pub detached: HashMap<Id, AnyWindowHandle>,
     /// Retain the original surface until the compositor has focused the destination.
@@ -49,35 +50,36 @@ pub struct Workspace {
     pub session: Option<crate::display::Session>,
     pub fonts: Fonts,
     pub font_size: f32,
-    pub theme: Theme,
-    pub settings: Settings,
     pub bindings: Bindings,
     pub editing: Option<WindowId>,
-    pub name: String,
-    // Record the original launch path before a package update can unlink it.
-    pub(crate) executable: Option<PathBuf>,
     pub sidebar: bool,
     pub overview_on_open: bool,
-    pub alert: Option<String>,
-    /// Input for an interrupted terminal must not reach the next window to
-    /// receive focus, even if the old window closed with its last shell.
-    pub interrupted: bool,
     file_error: Option<String>,
     reload: async_channel::Sender<()>,
     /// A slow background read must never undo a more recent save.
     saved_version: u64,
     pub ephemeral: bool,
-    hold_command: bool,
+    resume: bool,
+    first_focus: Option<Id>,
     command_result: Rc<Cell<ExitCode>>,
     pub reduced_motion: bool,
-    pub(crate) sender: async_channel::Sender<Id>,
-    pub(crate) next_id: Id,
-    refresh: HashSet<Id>,
     /// A hidden terminal has a new title, shown with the next refresh.
     renamed: bool,
-    pub visible: HashSet<Id>,
     pub previews: Previews,
-    directory: PathBuf,
+}
+
+impl Deref for Workspace {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        &self.backend
+    }
+}
+
+impl DerefMut for Workspace {
+    fn deref_mut(&mut self) -> &mut Session {
+        &mut self.backend
+    }
 }
 
 /// Validated input for the very first window. No child can run until GPUI
@@ -85,24 +87,30 @@ pub struct Workspace {
 pub enum Startup {
     Layout(Blueprint),
     Agent(crate::agents::Start),
-    Tabs { count: usize, command: Vec<String> },
+    Tabs {
+        count: usize,
+        command: Vec<String>,
+    },
+    /// The session runs in another process, and has its terminals.
+    Attached,
 }
 
 impl Workspace {
     pub fn prepare(
         opts: Options,
+        far: Option<Connected>,
         command_result: Rc<Cell<ExitCode>>,
         cx: &mut App,
     ) -> Result<(Entity<Self>, Startup)> {
         let startup = match opts.layout {
             Some(name) => Startup::Layout(Blueprint::load(&name)?),
+            None if far.is_some() => Startup::Attached,
             None if opts.agent.is_some() => Startup::Agent(opts.agent.unwrap()),
             None => Startup::Tabs {
                 count: opts.count,
                 command: opts.command,
             },
         };
-        let (sender, rx) = async_channel::unbounded();
         let (settings, mut alert) = match Settings::load() {
             Ok(s) => (s, None),
             Err(e) => (Settings::default(), Some(e.to_string())),
@@ -118,91 +126,67 @@ impl Workspace {
         });
         let (previews, results) = Previews::new()?;
         let (reload, reloads) = async_channel::bounded(1);
-        let desk = Self {
+        let (fonts, font_size) = (Fonts::load(cx, &settings.font), settings.font_size as f32);
+        let (sidebar, reduced_motion) = (
+            settings.vertical_tabs,
+            settings.motion == crate::settings::Motion::Off,
+        );
+        let mut backend = match far {
+            Some(far) => Session::remote(far, settings, theme)?,
+            None => Session::new(opts.name, opts.directory, settings, theme),
+        };
+        backend.hold_command = opts.hold;
+        let mut desk = Self {
+            backend,
             previews,
             bindings,
-            layout: Layout::default(),
-            teams: Vec::new(),
-            agent_parents: HashMap::new(),
-            terms: HashMap::new(),
-            closing: Vec::new(),
             main: None,
             detached: HashMap::new(),
             docking: None,
             opening: HashSet::new(),
             opened: false,
             session: None,
-            theme,
-            fonts: Fonts::load(cx, &settings.font),
-            name: opts.name,
-            executable: std::env::current_exe().ok(),
-            font_size: settings.font_size as f32,
-            sidebar: settings.vertical_tabs,
+            fonts,
+            font_size,
+            sidebar,
             overview_on_open: opts.overview,
             ephemeral: opts.ephemeral,
-            hold_command: opts.hold,
+            resume: opts.resume,
+            first_focus: opts.focus,
             command_result,
-            reduced_motion: settings.motion == crate::settings::Motion::Off,
+            reduced_motion,
             editing: None,
             reload,
             saved_version: 0,
-            settings,
-            sender,
-            next_id: 1,
-            directory: opts.directory,
-            refresh: HashSet::new(),
             renamed: false,
-            visible: HashSet::new(),
-            alert: None,
-            interrupted: false,
             file_error: alert,
         };
         let workspace = cx.new(|cx: &mut Context<Self>| {
             Previews::listen(results, cx);
+            let inbox = desk.backend.inbox();
             cx.spawn(async move |weak, cx| {
-                while let Ok(first) = rx.recv().await {
+                while let Ok(due) = weak.read_with(cx, |desk, _| desk.backend.due()) {
+                    let Some(wake) = inbox.wait(due).await else {
+                        break;
+                    };
                     let _ = weak.update(cx, |desk, cx| {
-                        let mut repaint = false;
-                        for id in std::iter::once(first)
-                            .chain(std::iter::from_fn(|| rx.try_recv().ok()).take(512))
-                        {
-                            repaint |= desk.handle_changes(id, cx);
-                        }
-                        if repaint && (desk.main.is_some() || !desk.detached.is_empty()) {
-                            cx.notify();
-                        }
+                        desk.backend.next(wake);
+                        desk.follow(cx);
+                        desk.backend.sync();
                     });
-                    // Let fast writers coalesce while keeping interactive latency low.
-                    cx.background_executor()
-                        .timer(Duration::from_millis(4))
-                        .await;
+                    inbox.pause().await;
                 }
             })
             .detach();
-            cx.on_app_quit(|desk, cx| {
-                let jobs: Vec<_> = desk
-                    .teams
-                    .iter_mut()
-                    .filter_map(|t| t.running.take())
-                    .collect();
-                let mut closing = std::mem::take(&mut desk.closing);
-                closing.extend(desk.terms.values_mut().filter_map(Terminal::shutdown));
-                let executor = cx.background_executor().clone();
-                async move {
-                    for job in jobs {
-                        job.cancel().await;
-                    }
-                    // Bound the whole session, regardless of the number of panes.
-                    let end = Instant::now() + Duration::from_millis(100);
-                    while closing.iter().any(|reader| reader.strong_count() > 0)
-                        && Instant::now() < end
-                    {
-                        executor.timer(Duration::from_millis(2)).await;
-                    }
-                }
-            })
-            .detach();
+            cx.on_app_quit(|desk, _| desk.backend.shutdown()).detach();
             desk.watch_files(reloads, cx);
+            if desk.backend.far().is_some() {
+                // Programs reach the session where they run.
+                return desk;
+            }
+            let name = (!desk.ephemeral).then_some(desk.name.as_str());
+            let address = crate::control::address_of(name);
+            desk.backend.listen(address);
             desk
         });
         let owner = workspace.clone();
@@ -214,43 +198,43 @@ impl Workspace {
     }
 
     pub fn start(&mut self, startup: Startup, viewport: Viewport) -> Result<()> {
+        if !self.ephemeral && self.far().is_none() && self.backend.track(false, self.resume)? {
+            return Ok(());
+        }
         match startup {
+            Startup::Attached => {
+                if let Some(id) = self.first_focus
+                    && self.terms.contains_key(&id)
+                {
+                    self.layout.focus(id);
+                    self.backend.sync();
+                }
+            }
             Startup::Layout(saved) => {
-                let stage = self.stage_layout(saved, viewport, Default::default());
+                let sizes = first_tab(&saved, viewport);
+                let stage = self.stage_layout(saved, sizes, Default::default());
                 self.append_layout(stage()?);
             }
             Startup::Agent(agent) => {
-                self.start_agent(agent, self.directory.clone(), viewport)?;
+                let directory = self.directory.clone();
+                self.start_agent(agent, None, directory, viewport)?;
             }
             Startup::Tabs { count, command } => {
-                crate::resources::batch(count)?;
-                let first = self.next_id;
-                self.next_id += count as Id;
-
-                // An explicit command can have side effects. Launch it last
-                // so failing to create any other tab cannot run it. Reserve
-                // the first pane ID for it regardless of spawn order.
-                let mut staged = Vec::with_capacity(count);
-                let skip = usize::from(!command.is_empty());
-                for i in (skip..count).chain(0..skip) {
-                    let (args, size) = if i == 0 {
-                        (command.as_slice(), viewport.tab())
-                    } else {
-                        // Hidden tabs don't need a full monitor's worth of cells.
-                        (&[][..], Size::default())
-                    };
-                    let id = first + i as Id;
-                    let term = self.spawn(id, self.directory.clone(), args, size)?;
-                    staged.push((id, term));
-                }
-                self.terms.extend(staged);
-                for id in first..self.next_id {
-                    self.layout.new_tab(id);
-                }
-                self.layout.index = 0;
+                self.backend.open_tabs(count, &command, viewport.tab())?;
             }
         }
         Ok(())
+    }
+
+    pub fn start_agent(
+        &mut self,
+        start: Start,
+        parent: Option<Id>,
+        directory: PathBuf,
+        viewport: Viewport,
+    ) -> Result<Id> {
+        self.backend
+            .start_agent(start, parent, directory, viewport.tab())
     }
 
     /// Windows on different outputs may each have their own scale.
@@ -273,18 +257,7 @@ impl Workspace {
         if self.settings.vertical_tabs != settings.vertical_tabs {
             self.sidebar = settings.vertical_tabs;
         }
-        for t in self.terms.values_mut() {
-            if self.theme != theme {
-                t.set_theme(theme);
-            }
-            if self.settings.cursor != settings.cursor
-                || self.settings.scrollback != settings.scrollback
-            {
-                t.configure(settings.terminal_options());
-            }
-        }
-        self.theme = theme;
-        self.settings = settings;
+        self.backend.restyle(settings, theme);
     }
 
     pub fn keys_path() -> PathBuf {
@@ -379,49 +352,17 @@ impl Workspace {
         .detach();
     }
 
-    pub fn new_directory(&mut self) -> PathBuf {
-        let mut cwd = self.directory.clone();
-        if self.settings.inherit_directory {
-            let parent = self.terms.get_mut(&self.layout.focused()).unwrap();
-            parent.refresh_process();
-            if parent.cwd.is_dir() {
-                cwd = parent.cwd.clone();
-            }
-        }
-        if !cwd.is_dir() {
-            cwd = std::env::home_dir().unwrap_or_else(|| "/".into());
-        }
-        cwd
-    }
-
     pub fn add(&mut self, split: Option<Axis>, viewport: Viewport) -> Result<Id> {
-        let cwd = self.new_directory();
-        let id = self.next_id;
-        self.next_id += 1;
         let size = if let Some(axis) = split {
+            let id = self.next_id;
             let mut tree = self.layout.current().tree.clone();
             tree.split(self.layout.focused(), id, axis);
-            viewport
-                .panes(&tree)
-                .find(|(pane, _)| *pane == id)
-                .unwrap()
-                .1
+            let mut panes = viewport.panes(&tree);
+            panes.find(|(pane, _)| *pane == id).unwrap().1
         } else {
             viewport.tab()
         };
-        let term = self.spawn(id, cwd, &[], size)?;
-        self.terms.insert(id, term);
-        match split {
-            Some(axis) => self.layout.split(id, axis),
-            None => self.layout.new_tab(id),
-        }
-        Ok(id)
-    }
-
-    fn spawn(&self, id: Id, cwd: PathBuf, command: &[String], size: Size) -> Result<Terminal> {
-        let mut term = Terminal::spawn(id, cwd, command, size, self.theme, self.sender.clone())?;
-        term.configure(self.settings.terminal_options());
-        Ok(term)
+        self.backend.add(split, size)
     }
 
     pub fn focus(&mut self, id: Id) {
@@ -431,30 +372,51 @@ impl Workspace {
         if !self.detached.contains_key(&id)
             && let Some(t) = self.terms.get_mut(&id)
         {
-            t.activity.acknowledge();
+            t.acknowledge();
         }
     }
 
     pub fn close(&mut self, id: Id, cx: &mut Context<Self>) {
-        self.remove_agent(id, cx);
-        if let Some(mut terminal) = self.terms.remove(&id)
-            && let Some(reader) = terminal.shutdown()
-        {
-            self.closing.retain(|r| r.strong_count() > 0);
-            self.closing.push(reader);
-        }
-        self.previews.remove(id);
-        self.layout.remove(id);
-        self.docking.take_if(|pending| *pending == id);
-        if let Some(win) = self.detached.remove(&id) {
-            cx.defer(move |cx| {
-                let _ = win.update(cx, |_, w, _| w.remove_window());
-            });
-        }
-        if self.terms.is_empty() {
-            self.quit(cx);
-        }
-        cx.notify();
+        self.backend.close(id);
+        self.follow(cx);
+    }
+
+    /// Something in the backend may have changed, and more than this view.
+    fn then<R>(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Session) -> R) -> R {
+        let result = act(&mut self.backend);
+        self.follow(cx);
+        result
+    }
+
+    pub fn send_message(&mut self, id: Id, text: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.then(cx, |session| session.send_message(id, text))
+    }
+
+    pub fn stop_team(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.then(cx, |session| session.stop_team(id));
+    }
+
+    pub fn tell(&mut self, id: Id, text: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.then(cx, |session| session.tell(id, text))
+    }
+
+    pub fn interrupt_agent(&mut self, id: Id, cx: &mut Context<Self>) -> bool {
+        self.then(cx, |session| session.interrupt_agent(id))
+    }
+
+    pub fn add_worker(
+        &mut self,
+        manager: Id,
+        provider: Provider,
+        cx: &mut Context<Self>,
+    ) -> Result<Id> {
+        self.then(cx, |session| session.add_worker(manager, provider))
+    }
+
+    /// Ends the session, wherever it runs.
+    pub fn end(&mut self, cx: &mut Context<Self>) {
+        self.backend.end();
+        self.quit(cx);
     }
 
     pub fn quit(&mut self, cx: &mut Context<Self>) {
@@ -462,15 +424,6 @@ impl Workspace {
             session.end();
         }
         cx.quit();
-    }
-
-    /// Resume only the mailboxes that changed while there were no windows.
-    pub fn attach_ui(&mut self) {
-        for (&id, term) in &mut self.terms {
-            if term.attach_ui() {
-                let _ = self.sender.try_send(id);
-            }
-        }
     }
 
     fn window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
@@ -484,29 +437,28 @@ impl Workspace {
             self.docking = None;
             self.visible.clear();
             self.previews.begin();
-            if let Some(tab) = self.layout.tabs.get(self.layout.index)
-                && !self.detached.contains_key(&tab.active)
-                && let Some(t) = self.terms.get_mut(&tab.active)
+            let tab = self.layout.tabs.get(self.layout.index);
+            if let Some(id) = tab.map(|tab| tab.active)
+                && !self.detached.contains_key(&id)
+                && let Some(t) = self.terms.get_mut(&id)
             {
                 t.focus(false);
             }
         }
         self.detached.retain(|pane, handle| {
             let closed = handle.window_id() == id;
-            if closed && let Some(t) = self.terms.get_mut(pane) {
+            if closed && let Some(t) = self.backend.terms.get_mut(pane) {
                 t.focus(false);
             }
             !closed
         });
         self.docking = self.docking.filter(|id| self.detached.contains_key(id));
         if self.main.is_none() && self.detached.is_empty() && self.opening.is_empty() {
-            if self.ephemeral {
+            if self.ephemeral || self.backend.far().is_some() {
                 self.quit(cx);
             } else if let Some(session) = &self.session {
-                for t in self.terms.values() {
-                    t.detach_ui();
-                }
                 session.last_window_closed(cx);
+                self.backend.detach_ui();
             }
         }
         if self.editing == Some(id) {
@@ -516,111 +468,79 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Returns whether an open window may look different.
-    fn handle_changes(&mut self, id: Id, cx: &mut Context<Self>) -> bool {
-        let Some(term) = self.terms.get_mut(&id) else {
-            return false;
-        };
-        let changes = term.take_changes();
-        let mut launch_error = false;
-        let waiting = !changes.exit
-            && term.start_cli_if_ready().unwrap_or_else(|error| {
-                self.alert = Some(error.to_string());
-                launch_error = true;
-                false
-            });
-        let custom_command = term.custom_command;
-        let interrupted = changes.exit && term.interrupted_input();
-        let command_status = term.exited.filter(|_| custom_command);
-        let visible = self.visible.contains(&id) || self.detached.contains_key(&id);
-        let mut repaint = changes.bell && term.activity.ring() || launch_error;
-        if let Some(title) = changes.title
-            && !term.is_transcript()
-            && title != term.title
-        {
-            term.title = title;
-            if visible {
-                repaint = true;
-            } else {
-                self.renamed = true;
-                self.refresh_later(id, cx);
-            }
+    /// Shows what the backend did since the last time.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        if let Some(code) = self.backend.result.take() {
+            self.command_result.set(ExitCode::from(code));
         }
-        if self.main.is_some() || self.detached.contains_key(&id) {
-            if let Some(text) = changes.clipboard {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            if let Some(text) = changes.primary {
-                cx.write_to_primary(ClipboardItem::new_string(text));
-            }
-        }
-        if changes.exit {
-            if let Some(status) = command_status {
-                let code = status
-                    .code()
-                    .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-                self.command_result.set(ExitCode::from(code as u8));
-                if self.hold_command {
-                    return true;
+        let mut repaint = false;
+        for event in self.backend.take_events() {
+            match event {
+                Event::Changed => repaint = true,
+                Event::Output(id) => {
+                    if self.previews.visible(id) {
+                        self.invalidate_preview(id, cx);
+                    }
+                    repaint |= self.on_screen(id);
                 }
-            } else if custom_command {
-                // A terminal I/O error can end a pane without a wait status.
-                // A caller must never mistake a lost command for success.
-                self.command_result.set(ExitCode::FAILURE);
-            }
-            self.interrupted |= interrupted;
-            self.close(id, cx);
-            return true;
-        }
-        if waiting || changes.output {
-            self.refresh_later(id, cx);
-        }
-        if changes.output {
-            if self.previews.visible(id) {
-                self.invalidate_preview(id, cx);
-            }
-            repaint |= visible;
-        }
-        repaint
-    }
-
-    /// Follow a busy terminal's process and preview. Until then only a visible
-    /// terminal, whose screen is read for each frame, reports more output.
-    fn refresh_later(&mut self, id: Id, cx: &mut Context<Self>) {
-        let needs_timer = self.refresh.is_empty();
-        self.refresh.insert(id);
-        if !needs_timer {
-            return;
-        }
-        cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(115))
-                .await;
-            let _ = weak.update(cx, |desk, cx| {
-                let mut changed = std::mem::take(&mut desk.renamed);
-                for id in std::mem::take(&mut desk.refresh) {
-                    if let Some(t) = desk.terms.get_mut(&id) {
-                        t.watch_output();
-                        changed |= t.refresh_process();
-                        match t.start_cli_if_ready() {
-                            Ok(true) => desk.refresh_later(id, cx),
-                            Ok(false) => {}
-                            Err(error) => {
-                                desk.alert = Some(error.to_string());
-                                changed = true;
-                            }
+                Event::Title(id) if self.on_screen(id) => repaint = true,
+                Event::Title(id) => {
+                    self.renamed = true;
+                    self.backend.refresh_later(id);
+                }
+                Event::Clipboard(id, text) if self.shows(id) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                Event::Primary(id, text) if self.shows(id) => {
+                    cx.write_to_primary(ClipboardItem::new_string(text));
+                }
+                Event::Clipboard(..) | Event::Primary(..) => {}
+                Event::Refreshed(ids) => {
+                    repaint |= std::mem::take(&mut self.renamed);
+                    for id in ids {
+                        if self.main.is_some()
+                            && self.terms.len() > 1
+                            && self.previews.should_warm(id)
+                        {
+                            self.warm_preview(id);
                         }
                     }
-                    if desk.main.is_some() && desk.terms.len() > 1 && desk.previews.should_warm(id)
-                    {
-                        desk.warm_preview(id);
+                }
+                Event::Closed(id) => {
+                    self.previews.remove(id);
+                    self.docking.take_if(|pending| *pending == id);
+                    if let Some(win) = self.detached.remove(&id) {
+                        cx.defer(move |cx| {
+                            let _ = win.update(cx, |_, w, _| w.remove_window());
+                        });
                     }
                 }
-                if changed {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+                Event::Ended => self.quit(cx),
+            }
+        }
+        if repaint && (self.main.is_some() || !self.detached.is_empty()) {
+            cx.notify();
+        }
+    }
+
+    fn on_screen(&self, id: Id) -> bool {
+        self.visible.contains(&id) || self.detached.contains_key(&id)
+    }
+
+    /// Whether there is a window for a terminal, even if that shows another one.
+    fn shows(&self, id: Id) -> bool {
+        self.main.is_some() || self.detached.contains_key(&id)
+    }
+}
+
+/// The sizes of the panes that a saved layout shows first.
+pub fn first_tab(saved: &Blueprint, viewport: Viewport) -> Vec<crate::terminal::Size> {
+    // Only the server knows whether the saved directories exist.
+    match saved.preview() {
+        Ok((layout, _)) => viewport
+            .panes(&layout.current().tree)
+            .map(|(_, size)| size)
+            .collect(),
+        Err(_) => vec![],
     }
 }

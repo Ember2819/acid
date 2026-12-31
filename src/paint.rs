@@ -44,7 +44,6 @@ impl Fonts {
         let faces: &[&'static [u8]] = &[
             include_bytes!("../assets/fonts/Inter-Regular.ttf"),
             include_bytes!("../assets/fonts/Inter-Medium.ttf"),
-            include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
         ];
         if let Err(e) = cx.text_system().add_fonts(
             faces
@@ -528,10 +527,15 @@ impl Paint<'_> {
         );
     }
 
-    /// Draw the border and the shadow of an overlay with one silhouette.
-    pub fn popup(&mut self, r: Rect, radius: f32, blur: f32, strength: f32) {
-        self.shadow(r, radius, blur, strength);
-        self.panel(r, radius, self.theme.panel(), Some(self.theme.ink(0.17)));
+    /// A flat fill with the ink of the theme, on whatever is below.
+    pub fn tint(&mut self, r: Rect, radius: f32, opacity: f32) {
+        if r.w < 0.5 || r.h < 0.5 {
+            return;
+        }
+        let color = ink(self.theme.foreground, opacity * self.alpha);
+        let radius = px(radius.min(r.w.min(r.h) * 0.5));
+        self.window
+            .paint_quad(fill(bounds(r), color).corner_radii(radius));
     }
 
     /// Keep the thumb proportional to the part of the list in view. Menus
@@ -544,9 +548,9 @@ impl Paint<'_> {
         let h = (r.h * r.h / (r.h + overflow)).max(17.).min(r.h);
         let y = r.y + (r.h - h) * above / overflow;
         self.round(
-            Rect::new(r.right() - 5., y, 3., h),
-            1.5,
-            self.theme.ink(0.31),
+            Rect::new(r.right() - 3.5, y, 2., h),
+            1.,
+            self.theme.ink(0.34),
         );
     }
 
@@ -620,24 +624,30 @@ impl Paint<'_> {
     }
 
     /// Use the number's baseline for activity so the label never shifts.
-    /// Split the error mark so it remains distinct without color.
+    /// Split the marks for an error and a question so they remain distinct without
+    /// color.
     pub fn activity(&mut self, slot: Rect, mark: Mark) {
         if slot.h < 17. || mark == Mark::Quiet {
             return;
         }
-        let left = (slot.cx() - 7.).round();
+        let left = (slot.cx() - 5.).round();
         let top = (slot.cy() + 9.).min(slot.bottom() - 2.).round();
         match mark {
             Mark::Quiet => {}
             Mark::Running => self.round(
-                Rect::new(left, top, 14., 1.),
+                Rect::new(left, top, 10., 1.),
                 0.5,
                 self.theme.secondary(0.55),
             ),
-            Mark::Ready => self.round(Rect::new(left, top, 14., 2.), 1., self.theme.accent),
+            Mark::Ready => self.round(Rect::new(left, top, 10., 2.), 0., self.theme.accent),
             Mark::Failed => {
-                for dx in [0., 8.] {
-                    self.round(Rect::new(left + dx, top, 6., 2.), 1., self.theme.ansi[1]);
+                for dx in [0., 6.] {
+                    self.round(Rect::new(left + dx, top, 4., 2.), 0., self.theme.ansi[1]);
+                }
+            }
+            Mark::Waiting => {
+                for dx in [0., 4., 8.] {
+                    self.round(Rect::new(left + dx, top, 2., 2.), 0., self.theme.ansi[3]);
                 }
             }
         }

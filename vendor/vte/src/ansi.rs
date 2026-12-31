@@ -387,6 +387,14 @@ impl<T: Timeout> Processor<T> {
         }
     }
 
+    /// Whether everything received so far has reached the handler.
+    #[inline]
+    pub fn settled(&self) -> bool {
+        self.state.sync_state.buffer.is_empty()
+            && !self.state.sync_state.timeout.pending_timeout()
+            && self.parser.settled()
+    }
+
     /// Number of bytes in the synchronization buffer.
     #[inline]
     pub fn sync_bytes_count(&self) -> usize {
@@ -740,6 +748,9 @@ pub trait Handler {
     ///
     /// The exit code is only present for [`SemanticPrompt::OutputEnd`], if a valid one was reported.
     fn semantic_prompt(&mut self, _: SemanticPrompt, _exit_code: Option<i32>) {}
+
+    /// Handle the body of an `OSC 7501` program status report, or `?` for a support query.
+    fn program_status(&mut self, _body: &[u8], _terminator: &str) {}
 
     /// Set mouse cursor icon.
     fn set_mouse_cursor_icon(&mut self, _: CursorIcon) {}
@@ -1619,6 +1630,12 @@ where
                     _ => return,
                 };
                 self.handler.semantic_prompt(mark, exit_code);
+            },
+
+            // Program status. The body never contains a semicolon.
+            b"7501" => match params {
+                [_, body] => self.handler.program_status(body, terminator),
+                _ => unhandled(params),
             },
 
             // Reset foreground color.

@@ -2,7 +2,6 @@
 //! filesystem should stall the window, including while filtering a list.
 use super::*;
 use crate::{
-    blueprint::Blueprint,
     commands::{Command, filter},
     icons::Icon,
 };
@@ -45,7 +44,7 @@ impl Catalog {
             .enumerate()
             .map(|(i, name)| {
                 if sessions {
-                    let current = !desk.ephemeral && name == &desk.name;
+                    let current = !desk.ephemeral && name == desk.session_name();
                     Command::new(
                         Action::Session(i),
                         name,
@@ -85,12 +84,13 @@ impl View {
     ) {
         self.show_menu(menu, desk);
         let window = self.handle;
+        let files = desk.files();
         let task = cx.spawn(async move |_, cx| {
             let result = smol::unblock(move || {
                 if menu == Menu::Sessions {
-                    crate::launch::sessions().map_err(anyhow::Error::from)
+                    files.sessions()
                 } else {
-                    Blueprint::names()
+                    files.layouts()
                 }
             })
             .await;

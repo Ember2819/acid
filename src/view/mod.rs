@@ -7,16 +7,20 @@ mod drop_files;
 mod glide;
 mod grid_find;
 mod history;
+mod hub;
 mod ime;
 mod layout_preview;
 mod links;
 mod menu;
+mod parts;
 mod preferences;
 mod radius;
 mod reflow;
 mod restore;
+mod review;
 mod save;
 mod shortcuts;
+mod stats;
 mod tabs;
 mod trace;
 mod windows;
@@ -34,8 +38,7 @@ use gpui::{
     WindowKind, WindowOptions, canvas, div, prelude::*, px, size,
 };
 
-use gpui_platform_linux::PhysicalKey;
-
+use crate::keys::PhysicalKey;
 use crate::{
     commands::Action,
     layout::{Axis, Divider, Id, Rect},
@@ -91,6 +94,9 @@ enum Menu {
     Shortcuts,
     Record,
     Preferences,
+    Stats,
+    Hub,
+    Review,
     Sessions,
     SaveLayout,
     ReplaceLayout(crate::settings::Revision),
@@ -109,6 +115,9 @@ enum Menu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
     Agent(agents::Hit),
+    Stats(stats::Hit),
+    Hub(hub::Hit),
+    Review(review::Hit),
     Action(Action),
     PaneAction(Id, Action),
     Tab(Id),
@@ -288,6 +297,9 @@ struct View {
     ime: ime::Composition,
     choice: usize,
     history: history::Search,
+    stats: stats::Stats,
+    hub: hub::Hub,
+    review: review::Review,
     link: Option<(Id, crate::text_index::Link)>,
     link_press: Option<(f32, f32)>,
     menu_anchor: (f32, f32),
@@ -401,6 +413,9 @@ impl View {
             ime: ime::Composition::default(),
             choice: 0,
             history: history::Search::default(),
+            stats: stats::Stats::default(),
+            hub: Default::default(),
+            review: Default::default(),
             link: None,
             link_press: None,
             menu_anchor: (0., 0.),
@@ -633,6 +648,9 @@ impl Render for View {
             self.incoming = None;
         }
         self.schedule_search(cx);
+        self.schedule_stats(cx);
+        self.schedule_hub(cx);
+        self.schedule_review(cx);
         self.schedule_palette_preview(cx);
         self.refresh_link(window, cx);
         let cursor = self.cursor();

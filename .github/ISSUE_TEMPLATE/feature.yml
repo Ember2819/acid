@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest a change to a workflow
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What are you trying to do?
+      description: Describe the steps that slow you down today.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a good outcome look like?
+      description: Include an example interaction or command if it helps.
+    validations:
+      required: true

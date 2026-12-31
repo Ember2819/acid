@@ -2,7 +2,8 @@
 //! itself never moves focus. Paths arrive as one paste, without an Enter.
 use super::*;
 use crate::paste::Selection;
-use gpui::{DragMoveEvent, ExternalPaths, FontWeight as W};
+use backend::remote::link::Place;
+use gpui::{DragMoveEvent, ExternalPaths};
 
 pub(super) struct Incoming {
     target: Option<Id>,
@@ -96,6 +97,14 @@ impl View {
                 Mode::Tabs if self.single.is_none() => desk.focus(id),
                 _ => {}
             }
+            if let Some(Place::Ssh(host) | Place::Tailnet(host)) =
+                desk.far().map(|far| far.link.place())
+            {
+                desk.alert = Some(format!(
+                    "These files are not on {host} · Copy them there first"
+                ));
+                return cx.notify();
+            }
             desk.paste(id, Selection::Files, cx);
             window.activate_window();
         });
@@ -119,19 +128,16 @@ impl View {
         let t = p.theme;
         let outer = match self.mode {
             _ if self.single.is_some() => p.window_radius,
-            Mode::Lift(..) => radius::FLOAT,
-            Mode::Grid(_) => radius::TILE,
-            Mode::Tabs => radius::PANE,
+            Mode::Lift(..) => radius::SURFACE,
+            Mode::Grid(_) => radius::ITEM,
+            Mode::Tabs => 0.,
         };
         p.highlight(r, (outer - 2.).max(0.), t.accent, 0.065);
         if r.h >= 54. && r.w >= 115. {
             let label = "Insert file paths";
-            let w = (p.measure(label, 12., W::MEDIUM) + 26.)
-                .ceil()
-                .min(r.w - 16.);
-            let mark = Rect::new(r.cx() - w / 2., r.bottom() - 40., w, 28.).rounded();
-            p.popup(mark, radius::CONTROL, 7., 0.12);
-            p.centered(mark.inset(4.), label, 12., W::MEDIUM, t.text());
+            let w = p.bubble_width(label).min(r.w - 16.);
+            let mark = Rect::new(r.cx() - w / 2., r.bottom() - 38., w, 26.).rounded();
+            p.bubble(mark, label);
         }
     }
 }

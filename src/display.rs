@@ -4,6 +4,7 @@ use std::{cell::Cell, io::Write, process::ExitCode, rc::Rc, time::Duration};
 
 use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender};
+use backend::remote::link::Connected;
 use gpui::{App, Entity, GraphicalEnvironment, QuitMode, WindowingRequest};
 use gpui_platform_linux::Desktop;
 
@@ -13,7 +14,8 @@ use crate::{
     view,
 };
 
-pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
+/// `far` is the other side of a session that runs in another process.
+pub fn run(options: Options, instance: Instance, far: Option<Connected>) -> Result<ExitCode> {
     let mut display = GraphicalEnvironment::detect();
     // GPUI takes the activation token from the process when it starts.
     display.activation_token = launch::startup_token();
@@ -29,7 +31,7 @@ pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
             let startup = async {
                 result.context("Could not connect to the display")?;
                 let (workspace, initial) =
-                    cx.update(|cx| Workspace::prepare(options, command_result, cx))?;
+                    cx.update(|cx| Workspace::prepare(options, far, command_result, cx))?;
                 cx.update(|cx| view::open(workspace.clone(), Some(initial), cx))
                     .await?;
                 // Leave any concurrent launches queued on the kernel socket until

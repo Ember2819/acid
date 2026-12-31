@@ -2,4 +2,7 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
 cd "$root"
+if [ "$#" -eq 0 ]; then
+    set -- --workspace
+fi
 exec cargo build --locked --release --target-dir "${CARGO_TARGET_DIR:-target}" "$@"

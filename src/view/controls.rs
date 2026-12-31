@@ -4,6 +4,7 @@ use crate::{
     commands::shortcut,
     copy_mode::{Outcome, Press},
     input::{ModifierKeys, key_event, mouse_bytes},
+    keys::{modifiers, stroke},
     layout::{Edge, neighbor},
     paste::Selection,
     prompts::Output,
@@ -100,6 +101,10 @@ impl View {
             && matches!(
                 action,
                 New | Agents
+                    | Stats
+                    | Inbox
+                    | Machines
+                    | Review
                     | StartAgent(_)
                     | NewTeam
                     | CloseTab
@@ -159,6 +164,9 @@ impl View {
         }
         match action {
             Agents | NewTeam => self.open_launcher(action == NewTeam, desk),
+            Inbox | Machines => self.open_hub(action == Machines, desk),
+            Review => self.open_review(id, desk),
+            Stats => self.show_menu(Menu::Stats, desk),
             StartAgent(provider) => {
                 self.start_agent(crate::agents::Start::Interactive(provider), w, desk)
             }
@@ -314,7 +322,7 @@ impl View {
                 if let Some(name) = catalog.names.get(index).cloned() {
                     // Keep the selected row and its preview in place during startup.
                     self.catalog = catalog;
-                    self.open_layout(name, cx);
+                    self.open_layout(name, desk.files(), cx);
                 }
             }
             Switch => self.show_menu(Menu::Switch, desk),
@@ -428,10 +436,11 @@ impl View {
         let Some(tab) = desk.layout.tabs.iter().find(|tab| tab.id == tab_id) else {
             return;
         };
-        if tab.tree.ids().len() > 1 || desk.busy(tab.active) {
+        let (panes, active) = (tab.tree.ids().len(), tab.active);
+        if panes > 1 || desk.busy(active) {
             self.show_menu(Menu::ConfirmTab(tab_id), desk);
         } else {
-            desk.close(tab.active, cx);
+            desk.close(active, cx);
         }
     }
 
@@ -583,7 +592,7 @@ impl View {
                     .terms
                     .get_mut(&id)
                     .unwrap()
-                    .copy_key(k, press == Press::Repeat)
+                    .copy_key(&stroke(k), press == Press::Repeat)
                 {
                     Some(Outcome::Exit(text)) => {
                         self.repeats.mute();
@@ -749,8 +758,8 @@ impl View {
                 return;
             }
             self.key_recipient = Some(id);
-            let physical = gpui_platform_linux::current_key();
-            let bytes = key_event(k, physical, mode, event.is_held, false);
+            let physical = crate::keys::current();
+            let bytes = key_event(&stroke(k), physical, mode, event.is_held, false);
             if !bytes.is_empty() && mode.contains(TermMode::REPORT_EVENT_TYPES) {
                 self.pressed
                     .keys
@@ -778,7 +787,7 @@ impl View {
         if self.pressed.keys.is_empty() {
             return;
         }
-        let current = gpui_platform_linux::current_key();
+        let current = crate::keys::current();
         let Some((id, mut key, physical)) = self.pressed.keys.remove(&KeyId::of(k, current)) else {
             return;
         };
@@ -794,7 +803,7 @@ impl View {
             && !self.input_paused(self.workspace.read(cx))
             && let Some(t) = self.workspace.read(cx).terms.get(&id)
         {
-            t.write(key_event(&key, physical, t.mode(), false, true));
+            t.write(key_event(&stroke(&key), physical, t.mode(), false, true));
         }
     }
 
@@ -804,12 +813,16 @@ impl View {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(key) = gpui_platform_linux::current_key().filter(|k| k.modifier.is_some()) {
+        if let Some(key) = crate::keys::current().filter(|k| k.modifier.is_some()) {
             if let Some(id) = self.pty_focus
                 && !self.input_paused(self.workspace.read(cx))
                 && let Some(t) = self.workspace.read(cx).terms.get(&id)
             {
-                t.write(self.pressed.modifiers.event(key, event.modifiers, t.mode()));
+                t.write(
+                    self.pressed
+                        .modifiers
+                        .event(key, modifiers(event.modifiers), t.mode()),
+                );
             }
             return;
         }
@@ -944,7 +957,7 @@ impl View {
                         cell.0,
                         cell.1,
                         false,
-                        event.modifiers,
+                        modifiers(event.modifiers),
                     );
                     if bytes.is_empty() {
                         return;
@@ -1051,6 +1064,8 @@ impl View {
                     self.agent_click(hit, w, desk, cx);
                     if let agents::Hit::Compose(id) = hit {
                         self.place_agent_caret(id, x, y);
+                    } else if hit == agents::Hit::Write {
+                        self.place_map_caret(x, y);
                     }
                 }
                 Target::ScrollTabs(forward) => {
@@ -1131,7 +1146,8 @@ impl View {
                 Target::Divider(id) => {
                     if let Some(d) = self.dividers.iter().find(|d| d.id == id) {
                         if double {
-                            desk.layout.tabs[desk.layout.index].tree.set_ratio(id, 0.5);
+                            let layout = &mut desk.layout;
+                            layout.tabs[layout.index].tree.set_ratio(id, 0.5);
                         } else {
                             self.drag = Some(Drag::Divider(*d));
                         }
@@ -1174,6 +1190,9 @@ impl View {
                 }
                 Target::Dismiss | Target::Cancel => self.hide_menu(desk),
                 Target::Preference(i, step) => self.change_preference(i, step, desk, cx),
+                Target::Hub(hit) => self.hub_click(hit, desk, cx),
+                Target::Review(hit) => self.review_click(hit, desk),
+                Target::Stats(hit) => self.stats_click(hit),
                 Target::Option(i) => self.select_option(i, desk, cx),
                 Target::CloseOptions | Target::OptionsBack => self.close_options(),
                 Target::LayoutTab(forward) => self.browse_diagram(forward),
@@ -1282,7 +1301,14 @@ impl View {
                         return;
                     }
                     self.mouse_cell = cell;
-                    t.write(mouse_bytes(mode, 35, col, row, false, event.modifiers));
+                    t.write(mouse_bytes(
+                        mode,
+                        35,
+                        col,
+                        row,
+                        false,
+                        modifiers(event.modifiers),
+                    ));
                 }
             }
             return;
@@ -1341,7 +1367,8 @@ impl View {
                 });
             }
             Drag::Divider(d) => {
-                if let Some(tab) = desk.layout.tabs.get_mut(desk.layout.index) {
+                let layout = &mut desk.layout;
+                if let Some(tab) = layout.tabs.get_mut(layout.index) {
                     tab.tree.set_ratio(d.id, d.ratio(x, y));
                 }
             }
@@ -1381,7 +1408,7 @@ impl View {
         let (col, row) = r.cell;
         if let Some(t) = desk.terms.get(&r.id) {
             let code = button_code(r.button) + if motion { 32 } else { 0 };
-            t.write(mouse_bytes(t.mode(), code, col, row, !motion, m));
+            t.write(mouse_bytes(t.mode(), code, col, row, !motion, modifiers(m)));
         }
         self.mouse_cell = Some((r.id, col, row));
     }
@@ -1516,6 +1543,21 @@ impl View {
             cx.notify();
             return;
         }
+        if self.menu == Some(Menu::Agents) && self.agents.writes().is_some() {
+            self.scroll_talk(dominant);
+            cx.notify();
+            return;
+        }
+        if self.menu == Some(Menu::Review) {
+            self.scroll_review(-dominant);
+            cx.notify();
+            return;
+        }
+        if self.menu == Some(Menu::Stats) {
+            self.scroll_stats(-dominant);
+            cx.notify();
+            return;
+        }
         if self.menu.is_some() && !matches!(self.menu, Some(Menu::Message(_))) {
             self.menu_scroll.scroll(&mut self.choice, -dominant);
             cx.notify();
@@ -1599,7 +1641,7 @@ impl View {
                     col,
                     row,
                     false,
-                    m,
+                    modifiers(m),
                 );
                 t.write(bytes.repeat(lines.unsigned_abs() as usize));
             } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !m.shift {

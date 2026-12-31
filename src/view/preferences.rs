@@ -1,6 +1,7 @@
 //! Preferences slide over the right edge, leaving the user's own terminals
 //! visible as a live preview. Esc restores the precise pre-edit session state.
 mod choices;
+use super::parts::{BUTTON, GUTTER, NOTE, TEXT, Tone};
 use super::*;
 use crate::{
     contrast::Level,
@@ -43,6 +44,10 @@ pub(super) enum Field {
     Inherit,
     Follow,
 }
+
+/// From the edge of the sheet to a row, and from there to its text.
+const MARGIN: f32 = 6.;
+const LEAD: f32 = 12.;
 
 const FIELDS: &[Field] = &[
     Field::Theme,
@@ -353,45 +358,38 @@ impl View {
     pub(super) fn draw_preferences(&mut self, desk: &Workspace, p: &mut Paint) {
         let t = p.theme;
         let area = self.size;
-        let frame = area.inset(if area.w >= 460. && area.h > 440. {
-            12.
-        } else {
-            6.
-        });
-        let width = frame.w.min(410.);
-        let full = Rect::new(frame.right() - width, frame.y, width, frame.h);
+        let width = area.w.min(376.);
+        let full = Rect::new(area.right() - width, area.y, width, area.h);
         let entry = self.motion.animate(
             Key::Menu,
-            Pose::new(full.offset(35., 0.), 0., 1.),
+            Pose::new(full.offset(32., 0.), 0., 1.),
             Pose::new(full, 1., 1.),
-            210.,
+            190.,
         );
         let r = entry.rect.rounded();
         p.alpha = entry.alpha;
         self.hit(Target::Dismiss, area);
         self.hit(Target::Menu, r);
-        p.shadow(r, radius::FLOAT, 26., 0.34);
-        let base = mix(t.background, t.foreground, 0.024);
-        let rule = t.ink(0.125);
-        p.panel(r, radius::FLOAT, base, Some(t.ink(0.16)));
-        let header = if area.h > 365. { 60. } else { 40. };
-        let footer = if area.h > 365. { 66. } else { 48. };
+        // A part of the window, so only the side toward the terminals has an edge.
+        p.shadow(r, 0., 22., 0.3);
+        p.round(r, 0., t.panel());
+        if r.x > area.x {
+            p.round(Rect::new(r.x - 1., r.y, 1., r.h), 0., t.ink(0.17));
+        }
+        let pad = MARGIN + LEAD;
+        let header = if area.h > 365. { 48. } else { 38. };
+        let footer = if area.h > 365. { 52. } else { 44. };
         // Reserve any warning above Save before placing the list and picker.
         let message = self.save_error.as_deref().or_else(|| desk.message());
-        let lines = message.and_then(|text| p.wrap_once(text, r.w - 42., 12.5, W::MEDIUM));
+        let lines = message.and_then(|text| p.wrap_once(text, r.w - 2. * pad, NOTE, W::NORMAL));
         let note_height = match (message, lines) {
             (None, _) => 0.,
             (_, Some(_)) => 44.,
             _ => 28.,
         };
-        let content = Rect::new(
-            r.x + 1.,
-            r.y + header,
-            r.w - 2.,
-            r.h - header - footer - note_height,
-        );
-        let row = if area.h >= 740. { 40. } else { 36. };
-        let section = 31.;
+        let content = Rect::new(r.x, r.y + header, r.w, r.h - header - footer - note_height);
+        let row = if area.h >= 740. { 32. } else { 30. };
+        let section = 34.;
         let n = FIELDS.len();
         self.choice = self.choice.min(n - 1);
         let sections = [
@@ -421,15 +419,20 @@ impl View {
         let offset = state.offset.round();
         let slot = |i: usize| {
             Rect::new(
-                r.x + 10.,
+                r.x + MARGIN,
                 content.y + position(i) - offset,
-                r.w - 20.,
-                row - 2.,
+                r.w - 2. * MARGIN,
+                row,
             )
         };
         let selected = slot(self.choice);
         let below = selected.bottom() + 3.;
-        let options = Rect::new(r.x + 15., below, r.w - 30., content.bottom() - below - 6.);
+        let options = Rect::new(
+            r.x + MARGIN,
+            below,
+            r.w - 2. * MARGIN,
+            content.bottom() - below - 6.,
+        );
         if let Some(picker) = &state.picker
             && picker.needs_drawer(options.h)
         {
@@ -437,40 +440,25 @@ impl View {
             return self.draw_options(r, true, p);
         }
 
-        p.text(
-            Rect::new(r.x + 21., r.y, r.w - 42., header),
-            "Preferences",
-            16.,
-            W::SEMIBOLD,
-            t.text(),
-        );
+        let line = |y: f32, h: f32| Rect::new(r.x + pad, y, r.w - 2. * pad, h);
+        p.title(line(r.y, header), "Preferences", t.text());
         if let Some(text) = message {
-            let note = Rect::new(
-                r.x + 21.,
-                r.bottom() - footer - note_height + 9.,
-                r.w - 42.,
-                17.,
-            );
+            let note = line(r.bottom() - footer - note_height + 7., 17.);
             let color = mix(t.text(), t.ansi[1], 0.56);
             if let Some((first, second)) = lines {
-                p.text(note, first, 12.5, W::MEDIUM, color);
-                p.text(note.offset(0., 17.), second, 12.5, W::MEDIUM, color);
+                p.note(note, first, color);
+                p.note(note.offset(0., 17.), second, color);
             } else {
-                p.text(note, text, 12.5, W::MEDIUM, color);
+                p.note(note, text, color);
             }
         }
-        let highlight = self.motion.rect(Key::Choice, selected, selected, 110.);
+        let highlight = self.motion.rect(Key::Choice, selected, selected, 90.);
         p.clip(content, |p| {
-            p.round(highlight, radius::CONTROL, mix(base, t.accent, 0.09));
+            p.selected(highlight);
             for (i, label) in sections {
                 let a = slot(i);
-                let area = Rect::new(a.x + 11., a.y - section, a.w - 22., section);
-                let w = p.text(area, label, 12., W::SEMIBOLD, t.secondary(0.65));
-                p.round(
-                    Rect::new(area.x + w + 11., area.cy().round(), area.w - w - 11., 1.),
-                    0.,
-                    rule,
-                );
+                let heading = line(a.y - 25., 20.);
+                p.note(heading, label, t.dim(false));
             }
             for (i, &field) in FIELDS.iter().enumerate() {
                 let a = slot(i);
@@ -479,27 +467,15 @@ impl View {
                     continue;
                 }
                 let hot = matches!(self.hover,Some(Target::Preference(k,_)) if k==i);
-                if hot && i != self.choice {
-                    p.round(a, radius::CONTROL, t.raised());
+                let here = i == self.choice;
+                if hot && !here {
+                    p.hovered(a);
                 }
-                let active = i == self.choice || hot;
-                let style = if active { W::MEDIUM } else { W::NORMAL };
-                let label = if field == Field::Delay && !desk.settings.previews {
-                    t.ink(0.58)
-                } else if active {
-                    t.text()
-                } else {
-                    t.ink(0.91)
-                };
-                let label_w = p.text(
-                    Rect::new(a.x + 11., a.y, a.w * 0.48, a.h),
-                    field.title(),
-                    13.,
-                    style,
-                    label,
-                );
+                let off = field == Field::Delay && !desk.settings.previews;
+                let label = if off { t.dim(here) } else { t.text() };
+                let text = Rect::new(a.x + LEAD, a.y, a.w - 2. * LEAD, a.h);
+                let label_w = p.body(text, field.title(), label);
                 let value = field.display(desk);
-                let value_color = if active { t.text() } else { t.ink(0.82) };
                 let s = &desk.settings;
                 let toggle = match field {
                     Field::Numbers => Some(s.tab_numbers),
@@ -511,13 +487,13 @@ impl View {
                     _ => None,
                 };
                 if let Some(enabled) = toggle {
-                    let v = enabled as u8 as f32;
-                    let pose = Pose::new(Rect::default(), v, 1.);
-                    let t0 = self.motion.animate(Key::Toggle(i), pose, pose, 155.).alpha;
-                    let track = Rect::new(a.right() - 43., a.cy() - 9., 32., 18.);
-                    let knob = Rect::new(track.x + 3. + 14. * t0, track.y + 3., 12., 12.);
-                    p.round(track, 9., mix(t.ink(0.24), t.accent, t0));
-                    p.round(knob, 6., mix(t.text(), t.on_accent(), t0));
+                    let check = Rect::new(text.right() - 15., a.cy() - 7.5, 15., 15.).rounded();
+                    if enabled {
+                        p.round(check, 3., t.secondary(0.86));
+                        p.icon(Icon::Check, check, 11., t.panel());
+                    } else {
+                        p.panel(check, 3., t.panel(), Some(t.ink(0.4)));
+                    }
                     self.hit(Target::Preference(i, 1), visible);
                     continue;
                 }
@@ -528,148 +504,62 @@ impl View {
                     Field::Motion => &["Full", "Quick", "Off"],
                     _ => &[],
                 };
+                // The fill of a value keeps the distance of a row to its panel.
+                let end = a.right() - GUTTER;
                 if !options.is_empty() {
-                    let spare = (a.w - label_w - 39.).max(0.);
-                    let mut widths: Vec<_> = options
-                        .iter()
-                        .map(|s| (p.measure(s, 12., W::MEDIUM) + 23.).ceil().max(48.))
-                        .collect();
-                    let width: f32 = widths.iter().sum();
-                    if width > spare {
-                        for piece in &mut widths {
-                            *piece *= spare / width;
-                        }
-                    }
-                    let width = width.min(spare);
-                    let strip = Rect::new(a.right() - width - 15., a.cy() - 13., width + 4., 26.);
                     let index = options.iter().position(|v| *v == value).unwrap_or(0);
-                    let piece = |j: usize| {
-                        Rect::new(
-                            strip.x + 2. + widths[..j].iter().sum::<f32>(),
-                            strip.y + 2.,
-                            widths[j],
-                            strip.h - 4.,
-                        )
-                    };
-                    p.round(strip, radius::SMALL, mix(base, t.foreground, 0.065));
-                    let goal = piece(index);
-                    let marker = self.motion.rect(Key::Segment(i), goal, goal, 130.);
-                    p.panel(
-                        marker,
-                        radius::KEY,
-                        mix(base, t.foreground, 0.145),
-                        Some(t.ink(0.17)),
-                    );
+                    let items: Vec<_> = (0_i8..)
+                        .zip(options)
+                        .map(|(j, &label)| (label, Target::Preference(i, j - index as i8)))
+                        .collect();
+                    let spare = (end - text.x - label_w - 12.).max(0.);
+                    let width = p.values_width(&items).min(spare);
+                    let slot = Rect::new(end - width, a.y + GUTTER, width, a.h - 2. * GUTTER);
                     self.hit(Target::Preference(i, 1), visible);
-                    for (j, option) in options.iter().enumerate() {
-                        let b = piece(j);
-                        let step = j as i8 - index as i8;
-                        let selected =
-                            j == index || self.hover == Some(Target::Preference(i, step));
-                        p.centered(
-                            b,
-                            option,
-                            12.,
-                            W::MEDIUM,
-                            if selected {
-                                t.text()
-                            } else {
-                                t.secondary(0.72)
-                            },
-                        );
-                        self.hit(Target::Preference(i, step), b.intersect(content));
-                    }
+                    self.values(p, slot, &items, index, Key::Segment(i), content);
                     continue;
                 }
                 if matches!(field, Field::Font | Field::Theme) {
-                    let end = a.right() - 27.;
-                    let width = (p.measure(&value, 13., W::MEDIUM).ceil() + 2.)
-                        .min((end - a.x - label_w - 24.).max(8.));
-                    let rect = Rect::new(end - width, a.y, width, a.h);
-                    p.text(rect, &value, 13., W::MEDIUM, value_color);
-                    if field == Field::Theme && rect.x - a.x - label_w > 112. {
-                        for (j, &color) in t.ansi[1..=6].iter().enumerate() {
-                            p.round(
-                                Rect::new(rect.x - 85. + j as f32 * 12., a.cy() - 5., 10., 10.),
-                                5.,
-                                color,
-                            );
-                        }
-                    }
-                    p.icon(
-                        Icon::Down,
-                        Rect::new(end + 1., a.y, 22., a.h),
-                        14.,
-                        t.ink(0.69),
-                    );
+                    let width = (p.measure(&value, TEXT, W::NORMAL).ceil() + 1.)
+                        .min((text.w - label_w - 40.).max(8.));
+                    let end = text.right() - 20.;
+                    p.body(Rect::new(end - width, a.y, width, a.h), &value, t.text());
+                    let slot = Rect::new(end + 7., a.y, 13., a.h);
+                    p.icon(Icon::Down, slot, 13., t.dim(here));
                     self.hit(Target::Preference(i, 0), visible);
                 } else {
-                    let step = Rect::new(a.right() - 67., a.cy() - 12., 56., 24.);
-                    let label =
-                        Rect::new(a.x + label_w + 20., a.y, step.x - a.x - label_w - 30., a.h);
-                    let w = p.measure(&value, 13., W::MEDIUM).ceil() + 1.;
-                    p.text(
-                        Rect::new(label.right() - w, a.y, w, a.h),
-                        &value,
-                        13.,
-                        W::MEDIUM,
-                        value_color,
-                    );
-                    p.round(step, radius::SMALL, mix(base, t.foreground, 0.067));
-                    p.round(
-                        Rect::new(step.cx(), step.y + 5., 1., step.h - 10.),
-                        0.,
-                        t.ink(0.17),
-                    );
-                    for (delta, x) in [(-1, step.x), (1, step.cx())] {
-                        let b = Rect::new(x, step.y, 28., 24.);
+                    let side = a.h - 2. * GUTTER;
+                    let more = Rect::new(end - side, a.y + GUTTER, side, side);
+                    let less = more.offset(-side - 52., 0.);
+                    let label = Rect::new(less.right(), a.y, 52., a.h);
+                    p.centered(label, &value, TEXT, W::NORMAL, t.text());
+                    for (delta, b, icon) in [(-1, less, Icon::Minus), (1, more, Icon::Plus)] {
                         let target = Target::Preference(i, delta);
-                        if self.hover == Some(target) {
-                            p.round(b, radius::SMALL, mix(base, t.foreground, 0.14));
-                        }
-                        let color = t.ink(0.78);
-                        p.round(b.center(10., 1.4), 1., color);
-                        if delta > 0 {
-                            p.round(b.center(1.4, 10.), 1., color);
-                        }
+                        self.icon_face(p, b, icon, target);
                         self.hit(target, b.intersect(content));
                     }
                 }
             }
             if max_offset > 0. {
-                p.scroll_edges(content, base, offset, max_offset - offset);
+                p.scroll_edges(content, t.panel(), offset, max_offset - offset);
                 p.scroll_thumb(content, offset, max_offset - offset);
             }
         });
         let bottom = r.bottom() - footer;
-        p.round(
-            Rect::new(r.x + 21., bottom - note_height, r.w - 42., 1.),
-            0.,
-            rule,
+        p.rule(r.x, bottom - note_height, r.w);
+        let mut buttons = Rect::new(
+            r.x + pad,
+            bottom + (footer - BUTTON) * 0.5,
+            r.w - pad - MARGIN - GUTTER,
+            BUTTON,
         );
-        let save = Rect::new(r.right() - 113., bottom + footer * 0.5 - 16., 92., 32.);
-        let cancel = save.offset(-93., 0.);
         if self.saving_slowly() {
-            p.centered(save, "Saving…", 13., W::MEDIUM, t.ink(0.72));
+            p.note_end(buttons, "Saving…", t.dim(false));
             p.alpha = 1.;
             return;
         }
-        if self.hover == Some(Target::Cancel) {
-            p.round(cancel, radius::CONTROL, t.raised());
-        }
-        p.centered(cancel, "Cancel", 13., W::MEDIUM, t.text());
-        p.round(
-            save,
-            radius::CONTROL,
-            if self.hover == Some(Target::Confirm) {
-                mix(t.accent, t.text(), 0.11)
-            } else {
-                t.accent
-            },
-        );
-        p.centered(save, "Save", 13., W::SEMIBOLD, t.on_accent());
-        self.hit(Target::Cancel, cancel);
-        self.hit(Target::Confirm, save);
+        buttons.w = self.button(p, buttons, "Save", Target::Confirm, Tone::Main) - buttons.x;
+        self.button(p, buttons, "Cancel", Target::Cancel, Tone::Plain);
         self.draw_options(options, false, p);
         p.alpha = 1.;
     }

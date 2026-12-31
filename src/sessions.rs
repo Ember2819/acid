@@ -3,46 +3,42 @@
 use anyhow::{Context as _, Result};
 use gpui::Context;
 use std::{
-    collections::HashMap,
-    fs,
     os::unix::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
 };
 
-use crate::{
-    blueprint::Blueprint,
-    launch,
-    layout::{Id, Layout},
-    settings::{Revision, WriteOutcome},
-    terminal::Terminal,
-    viewport::Viewport,
-    workspace::Workspace,
-};
-
-/// An unpublished set of terminals. Cancelling or failing a restore drops
-/// the entire set, shutting down the staged PTYs.
-pub(crate) struct Restored {
-    layout: Layout,
-    terms: Vec<(Id, Terminal)>,
-    settings: crate::settings::Settings,
-}
+use crate::{launch, workspace::Workspace};
 
 impl Workspace {
     /// Returns whether another window was asked to take over.
     pub fn show_session(&self, name: String, create: bool, cx: &mut Context<Self>) -> bool {
-        if name == self.name && !self.ephemeral {
+        if name == self.session_name() && !self.ephemeral {
             return false;
         }
-        let executable = self.executable.clone();
+        let host = self.far().map(|far| match far.link.place() {
+            backend::remote::link::Place::Here => "local".to_string(),
+            backend::remote::link::Place::Ssh(host)
+            | backend::remote::link::Place::Tailnet(host) => host.clone(),
+        });
         let cwd = self
             .terms
             .get(&self.layout.focused())
             .map(|t| t.cwd.clone());
+        self.open_on(name, host, None, create, cwd, cx);
+        true
+    }
+
+    pub fn open_on(
+        &self,
+        name: String,
+        host: Option<String>,
+        pane: Option<u64>,
+        create: bool,
+        cwd: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let executable = self.executable.clone();
         let token = cx
             .global::<gpui_platform_linux::Desktop>()
             .activation_token("multi-term");
@@ -50,8 +46,16 @@ impl Workspace {
             let token = token.await;
             let request = cx
                 .background_executor()
-                .spawn(async move { open(&name, create, cwd, executable, token) })
+                .spawn(async move { open(&name, create, cwd, executable, token, host, pane) })
                 .await;
+            let request=match request {
+                Ok(Some(mut child))=>smol::unblock(move||->Result<()>{
+                    let status=child.wait()?;
+                    anyhow::ensure!(status.success(),"Session failed to open. Check Machines in the activity inbox for connection details.");
+                    Ok(())
+                }).await,
+                Ok(None)=>Ok(()), Err(e)=>Err(e),
+            };
             if let Err(error) = request {
                 let _ = weak.update(cx, |desk, cx| {
                     desk.alert = Some(error.to_string());
@@ -60,97 +64,6 @@ impl Workspace {
             }
         })
         .detach();
-        true
-    }
-
-    /// Sample process directories at the keystroke. Do path lookups,
-    /// serialization and the durable file write on a worker.
-    pub fn layout_writer(
-        &self,
-        name: String,
-        confirmed: Option<Revision>,
-    ) -> impl FnOnce() -> Result<WriteOutcome> + use<> {
-        let layout = self.layout.clone();
-        let candidates: HashMap<_, _> = self
-            .terms
-            .iter()
-            .map(|(&id, term)| (id, term.layout_directories()))
-            .collect();
-        move || {
-            Blueprint::capture(&layout, |id| {
-                let (foreground, shell) = &candidates[&id];
-                // A new shell cannot return to a deleted temporary folder. The
-                // parent shell is the next best choice, if it's available.
-                if let Some(parent) = shell
-                    && parent != foreground
-                    && fs::metadata(foreground.join(".")).is_err()
-                {
-                    return parent.clone();
-                }
-                foreground.clone()
-            })?
-            .save(&name, confirmed)
-        }
-    }
-
-    /// Reserve the pane IDs on the foreground thread. This is the only
-    /// mutation before we know that all the new shells could be started.
-    pub fn stage_layout(
-        &mut self,
-        saved: Blueprint,
-        viewport: Viewport,
-        stop: Arc<AtomicBool>,
-    ) -> impl FnOnce() -> Result<Restored> + use<> {
-        let theme = self.theme;
-        let settings = self.settings.clone();
-        let sender = self.sender.clone();
-        let count = saved.count();
-        let mut next = self.next_id;
-        self.next_id += count as Id;
-        move || {
-            crate::resources::batch(count)?;
-            let mut layout = Layout::default();
-            let mut directories = Vec::with_capacity(count);
-            saved.append(&mut layout, |directory| {
-                let id = next;
-                next += 1;
-                directories.push((id, directory.to_owned()));
-                Ok(id)
-            })?;
-            // Keep hidden panes small until selected. The visible tab uses
-            // its own split ratios, independent of the previous tab's size.
-            let sizes: HashMap<_, _> = viewport.panes(&layout.current().tree).collect();
-            let mut terms = Vec::with_capacity(count);
-            for (id, directory) in directories {
-                anyhow::ensure!(!stop.load(Ordering::Acquire), "Cancelled");
-                let size = sizes.get(&id).copied().unwrap_or_default();
-                let mut term = Terminal::spawn(id, directory, &[], size, theme, sender.clone())?;
-                term.configure(settings.terminal_options());
-                terms.push((id, term));
-            }
-            Ok(Restored {
-                layout,
-                terms,
-                settings,
-            })
-        }
-    }
-
-    pub fn append_layout(&mut self, restored: Restored) -> usize {
-        let count = restored.terms.len();
-        self.layout.index = self.layout.tabs.len() + restored.layout.index;
-        self.layout.tabs.extend(restored.layout.tabs);
-        for (id, mut term) in restored.terms {
-            if self.settings != restored.settings {
-                term.configure(self.settings.terminal_options());
-            }
-            term.set_theme(self.theme);
-            self.terms.insert(id, term);
-            // An early notification may have arrived before the pane was
-            // registered. Drain its mailbox even if that shell already exited.
-            let _ = self.sender.try_send(id);
-        }
-        count
     }
 }
 
@@ -160,12 +73,19 @@ fn open(
     cwd: Option<PathBuf>,
     executable: Option<PathBuf>,
     token: Option<String>,
-) -> Result<()> {
+    host: Option<String>,
+    pane: Option<u64>,
+) -> Result<Option<std::process::Child>> {
     launch::validate_name(name)?;
-    if launch::activate(name, token.as_deref())? {
-        return Ok(());
+    if host.is_none() {
+        if let Some(id) = pane {
+            backend::hub::focus(name, id)?;
+        }
+        if launch::activate(name, token.as_deref())? {
+            return Ok(None);
+        }
+        anyhow::ensure!(create, "Session {name} has ended");
     }
-    anyhow::ensure!(create, "Session {name} has ended");
     // An upgrade may have replaced the binary since this session started.
     let program = executable
         .filter(|path| path.is_file())
@@ -180,10 +100,37 @@ fn open(
     if let Some(token) = token {
         cmd.env("XDG_ACTIVATION_TOKEN", token);
     }
-    if let Some(cwd) = cwd.filter(|p| p.is_dir()) {
+    if let Some(host) = host {
+        cmd.arg("--host").arg(host);
+        if let Some(id) = pane {
+            cmd.arg("--focus-pane").arg(id.to_string());
+        }
+        if create && let Some(cwd) = cwd {
+            cmd.arg("--directory").arg(cwd);
+        }
+    } else if let Some(cwd) = cwd.filter(|p| p.is_dir()) {
         cmd.current_dir(cwd);
     }
-    let mut child = cmd.spawn().context("Unable to start the new session")?;
+    Ok(Some(
+        cmd.spawn().context("Unable to start the new session")?,
+    ))
+}
+
+/// Run setup in a local PTY so that SSH can ask about host trust or sign-in
+/// without passing a password to the current (possibly remote) session.
+pub fn setup(host: &str) -> Result<()> {
+    backend::hub::validate(host)?;
+    let exe = std::env::current_exe()?;
+    let mut child = Command::new(&exe)
+        .args(["--hold", "--"])
+        .arg(&exe)
+        .args(["machines", "setup", host])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+
     smol::spawn(async move {
         let _ = smol::unblock(move || child.wait()).await;
     })

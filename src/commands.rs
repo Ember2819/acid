@@ -12,6 +12,10 @@ pub enum Action {
     StartAgent(Provider),
     NewTeam,
     Manager,
+    Stats,
+    Inbox,
+    Machines,
+    Review,
     Overview,
     Split(Axis),
     Zoom,
@@ -179,6 +183,10 @@ pub fn commands(
         add(Agents, "Agents and teams", "Ctrl Shift L", Icon::Agents);
         add(NewTeam, "New agent team", "", Icon::Agents);
         add(Manager, "Go to manager", "", Icon::Agents);
+        add(Inbox, "Activity inbox", "Ctrl Shift N", Icon::Inbox);
+        add(Machines, "Connect to a machine", "", Icon::Sessions);
+        add(Review, "Review worker changes", "Ctrl Shift Z", Icon::Edit);
+        add(Stats, "Token usage", "Ctrl Shift U", Icon::Stats);
         for provider in Provider::ALL {
             add(
                 StartAgent(provider),
@@ -330,6 +338,9 @@ pub fn shortcut(k: &Keystroke) -> Option<Action> {
         Some(match key {
             "t" => New,
             "l" => Agents,
+            "u" => Stats,
+            "n" => Inbox,
+            "z" => Review,
             "y" => BreakOut,
             "j" => JoinNext,
             "i" => Balance,

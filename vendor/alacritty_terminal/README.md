@@ -54,7 +54,7 @@ directory once upstream passes the regression tests at the end of
 
 ## Prompt navigation
 
-The grid also keeps OSC 133 marks on their original rows across reflow. The patched parser lives in the adjacent vte directory. See the semantic prompt tests for the expected behavior.
+The grid also keeps OSC 133 marks on their original rows across reflow. The patched parser lives in the adjacent vte directory. See the semantic prompt tests for the expected behavior. The terminal also keeps the state that programs report with OSC 7501, revision 0.4 of the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status). Its tests are in `tests/program_status.rs`.
 
 `Term::command_status` numbers the commands between these marks and holds the exit code of the last one. It is state to read after a wakeup, so there is no event for it. See the command status tests.
 
@@ -79,3 +79,11 @@ socket and the normal polling loop.
 history and bracketed paste setting. It changes the emulator's state only.
 The shell or application is responsible for restoring its own termios
 settings.
+
+## Session mirrors
+
+With the serde feature, `Term::snapshot` and `Term::restore` transfer both
+grids, scrollback, cursor and parser-facing terminal state to a new viewer.
+The event loop reports parsed bytes and synchronized flushes while holding
+the terminal lock. A viewer begins at a sequence boundary and receives a
+new snapshot after PTY-dependent recovery. See `tests/snapshot.rs`.

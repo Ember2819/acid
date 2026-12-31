@@ -20,7 +20,11 @@ See the [docs] for more info.
 
 # Multi Term
 
-The parser in this directory comes from [vte 0.15.0](https://crates.io/crates/vte/0.15.0). Multi Term adds a handler for OSC 133 to the ANSI parser. It reports command boundaries and exit codes, and discards the optional command text. The CSI 16 t query also reports the current cell size in pixels. The parser recognizes the [color palette update protocol](https://contour-terminal.org/vt-extensions/color-palette-update-notifications/) (private mode 2031 and CSI ? 996 n). Only the library, tests and licenses are included.
+`Parser::settled` and `Processor::settled` let the session server take a
+terminal snapshot between complete sequences, including UTF-8 characters
+and synchronized updates.
+
+The parser in this directory comes from [vte 0.15.0](https://crates.io/crates/vte/0.15.0). Multi Term adds a handler for OSC 133 to the ANSI parser. It reports command boundaries and exit codes, and discards the optional command text. Another handler passes on OSC 7501 program status reports. The CSI 16 t query also reports the current cell size in pixels. The parser recognizes the [color palette update protocol](https://contour-terminal.org/vt-extensions/color-palette-update-notifications/) (private mode 2031 and CSI ? 996 n). Only the library, tests and licenses are included.
 
 The [xterm keyboard modifier controls](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html) include an explicit disable sequence. CSI > 4 n resets modifyOtherKeys alongside CSI > 4 m.
 

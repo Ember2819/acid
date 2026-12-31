@@ -1,8 +1,7 @@
 //! Stage shells on a worker while the picker stays open. No pending key or
 //! click can reach the wrong terminal between choosing a layout and opening it.
 use super::*;
-use crate::blueprint::Blueprint;
-use gpui::{FontWeight, Task};
+use gpui::Task;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -24,18 +23,25 @@ impl Drop for Pending {
 }
 
 impl View {
-    pub(super) fn open_layout(&mut self, name: String, cx: &mut Context<Workspace>) {
+    pub(super) fn open_layout(
+        &mut self,
+        name: String,
+        files: backend::session::Files,
+        cx: &mut Context<Workspace>,
+    ) {
         self.menu = Some(Menu::Layouts);
         self.repeats.mute();
         let window = self.handle;
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
         let open = cx.spawn(async move |_, cx| {
-            let result = match smol::unblock(move || Blueprint::load(&name)).await {
+            let result = match smol::unblock(move || files.layout(&name)).await {
                 Ok(saved) => {
                     let Ok(start) = window.update(cx, |view, w, cx| {
                         view.workspace.update(cx, |desk, _| {
-                            desk.stage_layout(saved, draw::viewport(desk, w), cancelled.clone())
+                            let sizes =
+                                crate::workspace::first_tab(&saved, draw::viewport(desk, w));
+                            desk.stage_layout(saved, sizes, cancelled.clone())
                         })
                     }) else {
                         return;
@@ -85,21 +91,9 @@ impl View {
 
     pub(super) fn draw_opening(&mut self, p: &mut Paint, field: Rect) {
         let t = p.theme;
-        let cancel = Rect::new(field.right() - 80., field.y + 3., 78., field.h - 6.);
-        let hot = self.hover == Some(Target::Cancel);
-        p.text(
-            Rect::new(field.x + 10., field.y, field.w - 96., field.h),
-            "Opening layout…",
-            14.,
-            FontWeight::MEDIUM,
-            t.text(),
-        );
-        p.round(
-            cancel,
-            radius::CONTROL,
-            t.ink(if hot { 0.16 } else { 0.09 }),
-        );
-        p.centered(cancel, "Cancel", 13., FontWeight::MEDIUM, t.text());
-        self.hit(Target::Cancel, cancel);
+        let space = Rect::new(field.x, field.y, field.w + 8., field.h);
+        let end = self.button(p, space, "Cancel", Target::Cancel, parts::Tone::Plain);
+        let text = Rect::new(field.x, field.y, end - field.x, field.h);
+        p.body(text, "Opening layout…", t.text());
     }
 }

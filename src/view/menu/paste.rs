@@ -44,6 +44,7 @@ impl View {
         }
         match self.menu? {
             Menu::Preferences => self.option_filter(),
+            Menu::Agents if self.agents.writes().is_some() => Some(&mut self.edit),
             Menu::Message(_)
             | Menu::Commands
             | Menu::Shortcuts
@@ -51,6 +52,7 @@ impl View {
             | Menu::Rename(_)
             | Menu::Layouts
             | Menu::Sessions
+            | Menu::Hub
             | Menu::SaveLayout
             | Menu::Find(_)
             | Menu::History => Some(&mut self.edit),

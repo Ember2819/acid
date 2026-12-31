@@ -53,7 +53,14 @@ impl Workspace {
             caption.detail = if self.managed_member(id).is_some() {
                 format!("{}  ·  {}", member.provider.label(), member.phase.label())
             } else if t.cli.is_some() {
-                member.provider.label().into()
+                // The icon says which agent it is, so the task can take its place.
+                let task = self.task(id);
+                let about = task.map_or(member.provider.label(), |task| &task.title);
+                let status = task
+                    .filter(|_| t.program.resting())
+                    .and_then(|task| task.stage.ended())
+                    .map_or_else(|| self.agent_status(id), str::to_owned);
+                format!("{about}  ·  {status}")
             } else {
                 t.process.clone()
             };

@@ -74,6 +74,12 @@ impl<T> Term<T> {
         self.command_status.running = false;
     }
 
+    /// Changes whenever the terminal did something that depends on the processes behind it. A
+    /// copy that only parses the same output needs a new snapshot then.
+    pub fn recoveries(&self) -> u64 {
+        self.recoveries
+    }
+
     /// Whether to look for more output before `finish_pty_read`.
     pub fn recovery_pending(&self) -> bool {
         self.recovery.pending
@@ -94,6 +100,7 @@ impl<T> Term<T> {
     /// The job is gone. Give the shell a clean alternate screen, so that all
     /// text and modes from here on are its own.
     fn start_scratch(&mut self) {
+        self.recoveries += 1;
         self.reset_modes();
         self.grid.cursor = Default::default();
         self.grid.reset_region(..);
@@ -113,6 +120,7 @@ impl<T: EventListener> Term<T> {
     }
 
     fn leave_interrupted_screen(&mut self) {
+        self.recoveries += 1;
         let title = self.recovery.title.take();
         self.title_stack.truncate(self.recovery.title_depth);
         self.swap_alt();

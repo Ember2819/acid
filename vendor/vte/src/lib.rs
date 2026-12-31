@@ -85,6 +85,12 @@ impl Parser {
 }
 
 impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
+    /// Whether the next byte starts something new.
+    #[inline]
+    pub fn settled(&self) -> bool {
+        self.state == State::Ground && self.partial_utf8_len == 0
+    }
+
     /// Create a new Parser with a custom size for the Operating System Command
     /// buffer.
     ///

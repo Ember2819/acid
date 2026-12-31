@@ -4,7 +4,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
 cd "$root"
 case "${1:-}" in
-    "") cargo test --locked --all-targets ;;
+    "") cargo test --locked --workspace --all-targets ;;
     --install) exec sh tests/install.sh ;;
     --shell) exec python3 tests/shell_integration.py ;;
     --terminal)
@@ -23,7 +23,7 @@ case "${1:-}" in
         exec bin/test-files "${CARGO_TARGET_DIR:-target}/release/multi-term"
         ;;
     --wayland)
-        cargo test --locked --all-targets
+        cargo test --locked --workspace --all-targets
         bin/build
         app=${CARGO_TARGET_DIR:-target}/release/multi-term
         bin/test-wayland "$app"

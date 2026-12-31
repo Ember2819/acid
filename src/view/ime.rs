@@ -235,8 +235,8 @@ impl View {
                     field.caret,
                     field.area,
                     p.fonts.ui.clone(),
-                    14.,
-                    theme.background,
+                    parts::TEXT,
+                    parts::field_face(theme.background, theme),
                     theme.text(),
                 )
             }
@@ -270,21 +270,19 @@ impl View {
             }
             Some(Owner::Menu(menu)) => {
                 let Some(field) = field else { return };
-                let bg = if matches!(
-                    menu,
+                let bg = match menu {
+                    Menu::Message(_) => parts::field_face(theme.background, theme),
                     Menu::Find(_)
-                        | Menu::Commands
-                        | Menu::Shortcuts
-                        | Menu::Sessions
-                        | Menu::Layouts
-                ) || (menu == Menu::Switch && !self.filtering())
-                {
-                    theme.panel()
-                } else {
-                    theme.background
+                        if self.single.is_some() || matches!(self.mode, Mode::Lift(..)) =>
+                    {
+                        parts::field_face(theme.background, theme)
+                    }
+                    Menu::Find(_) => parts::field_face(theme.base(), theme),
+                    _ if self.filtering() => parts::field_face(theme.base(), theme),
+                    _ => theme.panel(),
                 };
                 let font = p.fonts.ui.clone();
-                (field.caret, field.area, font, 14., bg, theme.text())
+                (field.caret, field.area, font, parts::TEXT, bg, theme.text())
             }
             None => return,
         };

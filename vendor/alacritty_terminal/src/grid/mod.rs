@@ -184,6 +184,17 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
+    /// A grid with empty lines in its history.
+    pub(crate) fn with_history(lines: usize, columns: usize, limit: usize, history: usize) -> Self {
+        let mut grid = Self::new(lines, columns, limit);
+        grid.raw.initialize(history, columns, lines + limit);
+        grid
+    }
+
+    pub(crate) fn scroll_limit(&self) -> usize {
+        self.max_scroll_limit
+    }
+
     /// Update the size of the scrollback history.
     pub fn update_history(&mut self, history_size: usize) {
         let current_history_size = self.history_size();

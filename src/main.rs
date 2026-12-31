@@ -1,30 +1,23 @@
-mod activity;
-mod agents;
 mod bindings;
-mod blueprint;
 mod commands;
-mod contrast;
-mod copy_mode;
 mod display;
 mod icons;
-mod input;
-mod launch;
-mod layout;
+mod keys;
 mod miniature;
 mod motion;
 mod paint;
 mod paste;
 mod previews;
-mod prompts;
-mod resources;
 mod sessions;
-mod settings;
-mod terminal;
-mod text_index;
-mod theme;
 mod view;
 mod viewport;
 mod workspace;
+
+// The names of the backend work as if its modules were here.
+pub(crate) use backend::{
+    activity, agents, blueprint, contrast, control, copy_mode, input, launch, layout, prompts,
+    resources, settings, terminal, text_index, theme, usage,
+};
 
 use anyhow::{Result, ensure};
 use launch::{Instance, Options};
@@ -32,13 +25,33 @@ use std::process::ExitCode;
 use workspace::Workspace;
 
 fn main() -> Result<ExitCode> {
+    if let Some(status) = backend::remote::command::run().or_else(control::client::run) {
+        return Ok(status);
+    }
     let Some(opts) = Options::parse()? else {
         return Ok(ExitCode::SUCCESS);
     };
+    if let Some(place) = opts.host.clone() {
+        needs_display()?;
+        // Before there is a window, because ssh may ask for something.
+        let far = backend::remote::link::connect(place, &opts.name, opts.directory.clone())?;
+        return display::run(opts, Instance::Standalone, Some(far));
+    }
     let instance = launch::acquire(&opts)?;
     if matches!(instance, Instance::Attached) {
         return Ok(ExitCode::SUCCESS);
     }
+    needs_display()?;
+    if matches!(instance, Instance::Owner(_)) {
+        // Closing the terminal that launched a session must not end it. Shells
+        // get the default action back when they are spawned.
+        // SAFETY: no handler is installed, and no other thread is running yet.
+        unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+    }
+    display::run(opts, instance, None)
+}
+
+fn needs_display() -> Result<()> {
     ensure!(
         std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some(),
         "Multi Term needs a Wayland or X11 display"
@@ -47,11 +60,5 @@ fn main() -> Result<ExitCode> {
         resources::window(),
         "Too few file descriptors for a display"
     );
-    if matches!(instance, Instance::Owner(_)) {
-        // Closing the terminal that launched a session must not end it. Shells
-        // get the default action back when they are spawned.
-        // SAFETY: no handler is installed, and no other thread is running yet.
-        unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
-    }
-    display::run(opts, instance)
+    Ok(())
 }

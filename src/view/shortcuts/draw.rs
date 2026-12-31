@@ -1,117 +1,39 @@
+use super::parts::{BUTTON, INSET, NOTE, Tone};
 use super::*;
 use crate::theme::mix;
 use gpui::FontWeight as W;
 
 impl View {
-    pub(in crate::view) fn draw_shortcut_hint(
-        &mut self,
-        items: &[Command],
-        p: &mut Paint,
-        strip: Rect,
-    ) {
-        let t = p.theme;
-        p.round(
-            Rect::new(strip.x + 7., strip.y, strip.w - 14., 1.),
-            0.,
-            t.ink(0.11),
-        );
-        let editing = self.menu == Some(Menu::Shortcuts);
-        if editing {
-            p.text(
-                Rect::new(strip.x + 16., strip.y, strip.w - 156., strip.h),
-                "Keyboard shortcuts",
-                12.,
-                W::MEDIUM,
-                t.ink(0.74),
-            );
-        }
-        let Some(item) = items.get(self.choice) else {
-            return;
-        };
-        let editable = target(item.action).is_some();
-        let (action, label, shortcut) = if editing {
-            (Target::EditShortcut(self.choice), "Edit", "Enter")
-        } else if editable {
-            let label = if item.shortcut.is_empty() {
-                "Set shortcut"
-            } else {
-                "Edit shortcut"
-            };
-            (Target::EditShortcut(self.choice), label, "Ctrl K")
-        } else {
-            (Target::MenuItem(self.choice), "Open", "Enter")
-        };
-        let color = if self.hover == Some(action) {
-            t.accent
-        } else {
-            t.ink(0.71)
-        };
-        let key = Rect::new(strip.right() - 59., strip.cy() - 10., 43., 20.);
-        p.round(key, radius::KEY, mix(t.panel(), t.foreground, 0.075));
-        p.centered(key, shortcut, 11., W::MEDIUM, color);
-        let w = p.measure(label, 12., W::NORMAL).ceil() + 1.;
-        p.text(
-            Rect::new(key.x - w - 8., strip.y, w, strip.h),
-            label,
-            12.,
-            W::NORMAL,
-            color,
-        );
-        self.hit(
-            action,
-            Rect::new(key.x - w - 14., strip.y, w + 68., strip.h),
-        );
-    }
-
     pub(in crate::view) fn draw_recorder(&mut self, p: &mut Paint, r: Rect) {
         let Some(record) = &self.recorder else { return };
         let t = p.theme;
-        let tight = r.w < 355.;
-        let margin = if tight { 12. } else { 18. };
-        let x = r.x + margin;
-        let width = r.w - 2. * margin;
+        let line = |y: f32, h: f32| Rect::new(r.x + INSET, r.y + y, r.w - 2. * INSET, h);
         let change = record.change.as_ref();
         let ready = change.is_some();
         let label = if record.conflict { "Reassign" } else { "Save" };
-        let title = Rect::new(x, r.y + 10., width, 25.);
-        p.text(title, &record.title, 15.5, W::SEMIBOLD, t.text());
+        let head = line(12., 20.);
+        let used = p.title(head, &record.title, t.text()) + 16.;
         let current = if record.before.is_empty() {
             "Unassigned".to_string()
         } else {
-            format!("Current    {}", labels(&record.before))
+            labels(&record.before)
         };
-        p.text(
-            Rect::new(x, r.y + 33., width, 19.),
-            &current,
-            12.,
-            W::NORMAL,
-            t.ink(0.72),
-        );
+        let rest = Rect::new(head.x + used, head.y, head.w - used, head.h);
+        p.note_end(rest, &current, t.dim(false));
 
-        let field = Rect::new(x, r.y + 61., width, (r.h - 148.).max(32.));
-        p.panel(
-            field,
-            radius::CONTROL,
-            t.background,
-            Some(if ready {
-                mix(t.panel(), t.accent, 0.68)
-            } else {
-                t.ink(0.22)
-            }),
-        );
-        let font = if ready { W::SEMIBOLD } else { W::MEDIUM };
-        let size = if ready && p.measure(&record.display, 18., font) < width - 24. {
+        let field = line(42., (r.h - 132.).max(32.));
+        p.field(field);
+        let size = if ready && p.measure(&record.display, 18., W::MEDIUM) < field.w - 24. {
             18.
         } else {
-            14.
+            13.
         };
-        p.centered(
-            field.inset(7.),
-            &record.display,
-            size,
-            font,
-            if ready { t.text() } else { t.ink(0.69) },
-        );
+        let (weight, color) = if ready {
+            (W::MEDIUM, t.text())
+        } else {
+            (W::NORMAL, t.dim(true))
+        };
+        p.centered(field.inset(7.), &record.display, size, weight, color);
 
         let detail = self.save_error.as_deref().unwrap_or(&record.detail);
         let color = if self.save_error.is_some() {
@@ -119,80 +41,52 @@ impl View {
         } else if record.conflict {
             mix(t.text(), t.ansi[3], 0.67)
         } else {
-            t.ink(0.76)
+            t.dim(false)
         };
-        let note = Rect::new(x, field.bottom() + 4., width, 32.);
-        if let Some((first, second)) = p.wrap_once(detail, width, 12., W::NORMAL) {
-            p.text(
-                Rect::new(x, note.y, width, 16.),
-                first,
-                12.,
-                W::NORMAL,
-                color,
-            );
-            p.text(
-                Rect::new(x, note.cy(), width, 16.),
-                second,
-                12.,
-                W::NORMAL,
-                color,
-            );
+        let note = line(field.bottom() - r.y + 5., 32.);
+        if let Some((first, second)) = p.wrap_once(detail, note.w, NOTE, W::NORMAL) {
+            p.note(Rect { h: 16., ..note }, first, color);
+            p.note(Rect::new(note.x, note.cy(), note.w, 16.), second, color);
         } else {
-            p.text(note, detail, 12., W::NORMAL, color);
+            p.note(Rect { h: 22., ..note }, detail, color);
         }
 
-        let save_width = if tight { 77. } else { 92. };
-        let save = Rect::new(
-            r.right() - margin - save_width,
-            r.bottom() - 44.,
-            save_width,
-            31.,
-        );
+        let mut buttons = line(r.h - 12. - BUTTON, BUTTON);
         if self.saving_slowly() {
-            p.centered(save, "Saving…", 13., W::MEDIUM, t.ink(0.72));
+            p.note_end(buttons, "Saving…", t.dim(false));
             return;
         }
-        let small = if tight { 0. } else { 8. };
-        let clear = Rect::new(x - 4., save.y, 49. + small, save.h);
-        let default = Rect::new(clear.right() + 1., save.y, 60. + small, save.h);
-        let cancel = Rect::new(save.x - 67. - small, save.y, 63. + small, save.h);
         let can_clear = !record.before.is_empty();
         let chosen = match change {
             Some(Change::Restore(_)) => Some(Target::ResetShortcut),
             Some(Change::Clear) => Some(Target::ClearShortcut),
             _ => None,
         };
-        for (button, text, action, enabled) in [
-            (clear, "Clear", Target::ClearShortcut, can_clear),
-            (default, "Default", Target::ResetShortcut, true),
-            (cancel, "Cancel", Target::Cancel, true),
-        ] {
-            if enabled && (self.hover == Some(action) || chosen == Some(action)) {
-                p.round(button, radius::CONTROL, t.raised());
-            }
-            p.centered(
-                button,
-                text,
-                12.5,
-                W::MEDIUM,
-                if enabled { t.text() } else { t.ink(0.42) },
-            );
-            if enabled {
-                self.hit(action, button);
-            }
+        let left = buttons.x;
+        // Keep its place until there is something to save.
+        let (alpha, hits) = (p.alpha, self.hits.len());
+        p.alpha *= if ready { 1. } else { 0.4 };
+        buttons.w = self.button(p, buttons, label, Target::Confirm, Tone::Main) - left;
+        p.alpha = alpha;
+        if !ready {
+            self.hits.truncate(hits);
         }
-        let (bg, fg) = if ready {
-            let bg = if self.hover == Some(Target::Confirm) {
-                mix(t.accent, t.text(), 0.11)
-            } else {
-                t.accent
-            };
-            self.hit(Target::Confirm, save);
-            (bg, t.on_accent())
-        } else {
-            (t.raised(), t.ink(0.55))
-        };
-        p.round(save, radius::CONTROL, bg);
-        p.centered(save, label, 12.5, W::SEMIBOLD, fg);
+        buttons.w = self.button(p, buttons, "Cancel", Target::Cancel, Tone::Plain) - left;
+        let mut x = r.x + INSET - 12.;
+        for (text, action, enabled) in [
+            ("Clear", Target::ClearShortcut, can_clear),
+            ("Default", Target::ResetShortcut, true),
+        ] {
+            let width = p.measure(text, 13., W::MEDIUM).ceil() + 25.;
+            let slot = Rect::new(x, buttons.y, width, buttons.h);
+            if !enabled || slot.right() > left + buttons.w {
+                continue;
+            }
+            if chosen == Some(action) {
+                p.selected(slot);
+            }
+            self.button(p, slot, text, action, Tone::Plain);
+            x = slot.right() + 4.;
+        }
     }
 }

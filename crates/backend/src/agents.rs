@@ -1,0 +1,433 @@
+//! Local agent sessions. Interactive tabs run the unmodified CLI in a PTY.
+//! Managed threads use typed CLI events, never another terminal's input,
+//! selection, screen, or scrollback.
+pub mod mail;
+mod provider;
+mod workflow;
+
+use crate::layout::Id;
+use anyhow::{Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    str::FromStr,
+    time::Instant,
+};
+
+pub use workflow::{Event, Job, Phase, Tone, run};
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Codex,
+    Claude,
+    OpenCode,
+    Copilot,
+    Pi,
+    Antigravity,
+}
+
+impl Provider {
+    pub const ALL: [Self; 6] = [
+        Self::Codex,
+        Self::Claude,
+        Self::OpenCode,
+        Self::Copilot,
+        Self::Pi,
+        Self::Antigravity,
+    ];
+
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::OpenCode => "opencode",
+            Self::Copilot => "copilot",
+            Self::Pi => "pi",
+            Self::Antigravity => "agy",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+            Self::OpenCode => "OpenCode",
+            Self::Copilot => "Copilot",
+            Self::Pi => "Pi",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+
+    /// By the name of its process or the one it reports to the terminal.
+    pub fn from_app(name: &str) -> Option<Self> {
+        match name {
+            "claude-code" => Some(Self::Claude),
+            "antigravity" => Some(Self::Antigravity),
+            _ => Self::ALL.into_iter().find(|p| p.command() == name),
+        }
+    }
+
+    pub fn managed(self) -> bool {
+        matches!(self, Self::Codex | Self::Claude)
+    }
+
+    // Resolve from the app's PATH, including the user's account wrappers.
+    // Never discover an executable by looking in a project's working directory.
+    pub fn executable(self) -> Option<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(self.command()))
+            .find(|p| {
+                p.metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+    }
+
+    /// Those that can be started on this computer.
+    pub fn installed() -> Vec<Self> {
+        let mut found = Self::ALL.to_vec();
+        found.retain(|provider| provider.executable().is_some());
+        found
+    }
+
+    pub fn require(self) -> Result<PathBuf> {
+        self.executable().ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} is unavailable · install {} on PATH",
+                self.label(),
+                self.command()
+            )
+        })
+    }
+}
+
+impl FromStr for Provider {
+    type Err = anyhow::Error;
+    fn from_str(value: &str) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|p| p.command().eq_ignore_ascii_case(value))
+            .ok_or_else(|| anyhow::anyhow!("Choose codex, claude, opencode, copilot, pi or agy"))
+    }
+}
+
+pub const MAX_WORKERS: usize = 4;
+pub const MESSAGE_LIMIT: usize = 16_384;
+
+/// A manager and its workers. Each one can use a different CLI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Setup {
+    pub manager: Provider,
+    /// Only the first `count` take part. The rest remember an earlier choice.
+    crew: [Provider; MAX_WORKERS],
+    count: usize,
+    pub automated: bool,
+    pub edits: bool,
+    pub worktrees: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self::new(Provider::Codex, &[Provider::Codex; 2])
+    }
+}
+
+impl Setup {
+    /// More than `MAX_WORKERS` workers do not fit and are left out.
+    pub fn new(manager: Provider, workers: &[Provider]) -> Self {
+        let last = workers.last().copied().unwrap_or(manager);
+        Self {
+            manager,
+            crew: std::array::from_fn(|i| workers.get(i).copied().unwrap_or(last)),
+            count: workers.len().clamp(1, MAX_WORKERS),
+            automated: false,
+            edits: false,
+            worktrees: false,
+        }
+    }
+
+    pub fn workers(&self) -> &[Provider] {
+        &self.crew[..self.count]
+    }
+
+    /// The manager is number 0.
+    pub fn member(&self, number: usize) -> Provider {
+        match number {
+            0 => self.manager,
+            n => self.crew[n - 1],
+        }
+    }
+
+    pub fn assign(&mut self, number: usize, provider: Provider) {
+        match number {
+            0 => self.manager = provider,
+            n => self.crew[n - 1] = provider,
+        }
+        self.settle();
+    }
+
+    /// A new worker uses the same CLI as the one before it.
+    pub fn add_worker(&mut self) -> bool {
+        if self.count == MAX_WORKERS {
+            return false;
+        }
+        self.crew[self.count] = self.crew[self.count - 1];
+        self.count += 1;
+        true
+    }
+
+    /// The first worker always stays.
+    pub fn remove_worker(&mut self, number: usize) -> bool {
+        if self.count == 1 || !(1..=self.count).contains(&number) {
+            return false;
+        }
+        self.crew[number - 1..].rotate_left(1);
+        self.count -= 1;
+        self.settle();
+        true
+    }
+
+    pub fn members(&self) -> impl ExactSizeIterator<Item = Provider> {
+        (0..self.count + 1).map(|n| self.member(n))
+    }
+
+    /// The task runner reads the output of these two.
+    pub fn can_automate(&self) -> bool {
+        self.members().all(Provider::managed)
+    }
+
+    fn settle(&mut self) {
+        if !self.can_automate() {
+            self.automated = false;
+            self.edits = false;
+        }
+    }
+
+    pub fn validate(self) -> Result<()> {
+        ensure!(
+            (1..=MAX_WORKERS).contains(&self.count),
+            "Invalid worker count"
+        );
+        ensure!(
+            !self.edits || self.automated,
+            "Editing policy only applies to automated teams"
+        );
+        ensure!(
+            !self.automated || self.can_automate(),
+            "Automated teams support codex and claude"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Start {
+    Interactive(Provider),
+    Team(Setup),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Member {
+    pub pane: Id,
+    pub number: usize,
+    pub provider: Provider,
+    pub title: String,
+    pub session: Option<String>,
+    pub phase: Phase,
+    pub detail: String,
+    pub checkout: Option<crate::worktree::Checkout>,
+    pub report: String,
+}
+
+impl Member {
+    pub fn new(pane: Id, number: usize, provider: Provider) -> Self {
+        Self {
+            pane,
+            number,
+            provider,
+            title: match number {
+                0 => "Manager".into(),
+                n => format!("Worker {n}"),
+            },
+            phase: Phase::Idle,
+            session: None,
+            detail: String::new(),
+            checkout: None,
+            report: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Transfer {
+    pub to: Id,
+    #[serde(with = "crate::remote::moment")]
+    pub at: Instant,
+}
+
+/// The task runner of a team at work. `None` if that is in another process.
+pub struct Run(Option<smol::Task<()>>);
+
+impl Run {
+    pub fn here(task: smol::Task<()>) -> Self {
+        Self(Some(task))
+    }
+
+    pub async fn cancel(self) {
+        if let Some(task) = self.0 {
+            task.cancel().await;
+        }
+    }
+}
+
+/// Only whether there is one.
+mod running {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(run: &Option<Run>, out: S) -> Result<S::Ok, S::Error> {
+        run.is_some().serialize(out)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Run>, D::Error> {
+        Ok(bool::deserialize(input)?.then_some(Run(None)))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Team {
+    pub setup: Setup,
+    #[serde(with = "crate::remote::path")]
+    pub directory: PathBuf,
+    pub members: Vec<Member>,
+    pub transfers: Vec<Transfer>,
+    #[serde(with = "running")]
+    pub running: Option<Run>,
+    pub generation: u64,
+    #[serde(skip)]
+    pub(crate) retry: Option<workflow::Retry>,
+}
+
+impl Team {
+    pub fn new(setup: Setup, directory: &Path, first: Id) -> Result<Self> {
+        setup.validate()?;
+        for provider in setup.members() {
+            provider.require()?;
+        }
+        ensure!(directory.is_dir(), "The project directory is unavailable");
+        let members = setup
+            .members()
+            .enumerate()
+            .map(|(number, provider)| Member::new(first + number as Id, number, provider))
+            .collect();
+        Ok(Self {
+            setup,
+            directory: directory.to_owned(),
+            members,
+            running: None,
+            transfers: vec![],
+            generation: 0,
+            retry: None,
+        })
+    }
+
+    /// A copy for a window in another process.
+    pub fn shown(&self) -> Self {
+        Self {
+            setup: self.setup,
+            directory: self.directory.clone(),
+            members: self.members.clone(),
+            transfers: self.transfers.clone(),
+            running: self.running.is_some().then_some(Run(None)),
+            generation: self.generation,
+            retry: None,
+        }
+    }
+
+    pub fn manager(&self) -> Id {
+        self.members[0].pane
+    }
+
+    pub fn member(&self, pane: Id) -> Option<&Member> {
+        self.members.iter().find(|node| node.pane == pane)
+    }
+
+    pub fn job(&mut self, pane: Id, input: &str) -> Result<Job> {
+        ensure!(
+            self.setup.automated,
+            "Type directly into the agent terminal"
+        );
+        ensure!(
+            self.running.is_none(),
+            "The team is working · stop it or wait for its reply"
+        );
+        ensure!(!input.trim().is_empty(), "Enter a message");
+        if self.member(pane).is_none() {
+            bail!("That thread has ended");
+        }
+        let retry = if pane == self.manager() && input.split_whitespace().next() == Some("/retry") {
+            Some(
+                self.retry
+                    .take()
+                    .ok_or_else(|| anyhow::anyhow!("No unfinished assignments to retry"))?,
+            )
+        } else {
+            if pane == self.manager() {
+                self.retry = None
+            }
+            None
+        };
+        self.generation += 1;
+        self.transfers.clear();
+        Ok(Job {
+            retry,
+            directory: self.directory.clone(),
+            members: self.members.clone(),
+            edits: self.setup.edits,
+            to: pane,
+            input: input.trim().to_owned(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Provider::{Claude, Codex, OpenCode, Pi};
+
+    #[test]
+    fn every_member_can_use_its_own_cli() {
+        let mut team = Setup::new(OpenCode, &[Codex, Claude]);
+        assert_eq!(
+            team.members().collect::<Vec<_>>(),
+            [OpenCode, Codex, Claude]
+        );
+        assert!(team.add_worker());
+        team.assign(3, Pi);
+        assert_eq!(team.workers(), [Codex, Claude, Pi]);
+        assert!(team.remove_worker(1));
+        assert_eq!(team.workers(), [Claude, Pi]);
+        assert!(team.remove_worker(2) && !team.remove_worker(1));
+        assert_eq!(team.workers(), [Claude]);
+        for _ in 1..MAX_WORKERS {
+            assert!(team.add_worker());
+        }
+        assert!(!team.add_worker());
+    }
+
+    #[test]
+    fn the_task_runner_is_only_offered_to_clis_it_understands() {
+        let mut team = Setup {
+            automated: true,
+            edits: true,
+            ..Setup::default()
+        };
+        assert!(team.validate().is_ok());
+        team.assign(1, OpenCode);
+        assert!(!team.automated && !team.edits);
+        team.automated = true;
+        assert!(team.validate().is_err());
+    }
+}

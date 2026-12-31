@@ -155,7 +155,13 @@ where
             };
             if unprocessed == 0 {
                 if (processed != 0 || confirming) && state.parser.sync_bytes_count() == 0 {
-                    terminal.get_or_insert_with(|| self.terminal.lock_unfair()).finish_pty_read();
+                    let terminal = terminal.get_or_insert_with(|| self.terminal.lock_unfair());
+                    let before = terminal.recoveries();
+                    terminal.finish_pty_read();
+                    if terminal.recoveries() != before {
+                        self.event_proxy
+                            .parsed(terminal, &[], state.parser.settled());
+                    }
                 }
                 break;
             }
@@ -177,6 +183,8 @@ where
 
             // Parse the incoming bytes.
             state.parser.advance(&mut **terminal, &buf[..unprocessed]);
+            self.event_proxy
+                .parsed(terminal, &buf[..unprocessed], state.parser.settled());
 
             processed += unprocessed;
             unprocessed = 0;
@@ -291,6 +299,8 @@ where
                 if !state.confirm_recovery {
                     let mut terminal = self.terminal.lock();
                     state.parser.stop_sync(&mut *terminal);
+                    self.event_proxy
+                        .parsed(&mut terminal, &[], state.parser.settled());
                     state.confirm_recovery = terminal.recovery_pending();
                 }
                 if state.confirm_recovery {

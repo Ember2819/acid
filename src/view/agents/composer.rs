@@ -2,6 +2,8 @@ use super::*;
 use gpui::{TextAlign, TextRun, WrappedLine, point};
 
 const LINE: f32 = 20.;
+/// The line about the team above the field.
+const BAR: f32 = 34.;
 
 /// A cached layout of a thread's draft. Positioning, vertical cursor motion
 /// and IME candidate placement share the same shaped lines as the renderer.
@@ -15,7 +17,7 @@ pub(in crate::view) struct Text {
 }
 
 impl Text {
-    fn new(source: &str, width: f32, p: &Paint) -> Self {
+    pub(super) fn new(source: &str, width: f32, p: &Paint) -> Self {
         let color = p.theme.text();
         let style = TextRun {
             len: source.len(),
@@ -28,7 +30,7 @@ impl Text {
             .text_system()
             .shape_text(
                 source.to_owned().into(),
-                px(14.),
+                px(TEXT),
                 &[style],
                 Some(px(width.max(1.))),
                 None,
@@ -47,6 +49,20 @@ impl Text {
             height,
             origin: (0., 0.),
         }
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        self.height
+    }
+
+    /// Whether this is still the layout of a draft.
+    pub(super) fn fits(&self, source: &str, width: f32, p: &Paint) -> bool {
+        self.source == source && self.width == width && self.color == p.theme.text()
+    }
+
+    /// The place in the draft under the pointer.
+    pub(super) fn hit(&self, source: &str, x: f32, y: f32) -> Option<usize> {
+        (self.source == source).then(|| self.index(x - self.origin.0, y - self.origin.1))
     }
 
     fn position(&self, index: usize) -> (f32, f32) {
@@ -85,11 +101,17 @@ impl Text {
         self.source.len()
     }
 
-    fn draw(&mut self, p: &mut Paint, area: Rect, edit: &menu::Editor, active: bool) -> ime::Field {
+    pub(super) fn draw(
+        &mut self,
+        p: &mut Paint,
+        area: Rect,
+        edit: &menu::Editor,
+        active: bool,
+    ) -> ime::Field {
         let (x, y) = self.position(edit.caret());
         let offset = (y + LINE - area.h).max(0.);
         self.origin = (area.x, area.y - offset);
-        let caret = Rect::new(area.x + x, area.y + y - offset + 1., 1.5, 18.);
+        let caret = Rect::new(area.x + x, area.y + y - offset + 2., 1.5, 16.);
         p.clip(area, |p| {
             let mut top = area.y - offset;
             for line in &self.lines {
@@ -101,8 +123,8 @@ impl Text {
                     if active && edit.selected_all() {
                         p.round(
                             Rect::new(area.x, top, area.w.min(line.width().into()), h),
-                            3.,
-                            p.theme.ink(0.22),
+                            2.,
+                            p.theme.ink(0.24),
                         );
                     }
                     let _ = line.paint(
@@ -117,7 +139,7 @@ impl Text {
                 top += h;
             }
             if active && !edit.selected_all() {
-                p.round(caret, 0.75, p.theme.accent);
+                p.round(caret, 0., p.theme.accent);
             }
         });
         if self.height > area.h {
@@ -135,10 +157,9 @@ impl View {
     pub(in crate::view) fn place_agent_caret(&mut self, id: Id, x: f32, y: f32) {
         if self.menu == Some(Menu::Message(id))
             && let Some(text) = self.agents.layouts.get(&id)
-            && self.edit.value() == text.source
+            && let Some(at) = text.hit(self.edit.value(), x, y)
         {
-            self.edit
-                .place(text.index(x - text.origin.0, y - text.origin.1));
+            self.edit.place(at);
         }
     }
 
@@ -209,9 +230,12 @@ impl View {
         let available = width - 2. * padding(width) - 64.;
         if source.is_empty() {
             self.agents.layouts.remove(&id);
-        } else if self.agents.layouts.get(&id).is_none_or(|layout| {
-            layout.source != source || layout.width != available || layout.color != p.theme.text()
-        }) {
+        } else if self
+            .agents
+            .layouts
+            .get(&id)
+            .is_none_or(|layout| !layout.fits(source, available, p))
+        {
             self.agents
                 .layouts
                 .insert(id, Text::new(source, available, p));
@@ -224,9 +248,9 @@ impl View {
                 .get(&id)
                 .map_or(LINE, |l| l.height)
                 .clamp(LINE, rows * LINE);
-            76. + text_h
+            BAR + 20. + 12. + text_h
         } else {
-            56.
+            52.
         }
     }
 
@@ -247,27 +271,21 @@ impl View {
         let t = p.theme;
         let pad = padding(r.w);
         let busy = team.running.is_some();
-        let full = r.h >= 95.;
-        let inset = if full { 40. } else { 0. };
+        let full = r.h >= 82.;
+        let inset = if full { BAR } else { 0. };
         let box_ = Rect::new(r.x + pad, r.y + inset, r.w - pad * 2., r.h - inset - 12.);
+        p.rule(r.x, r.y, r.w);
         if full {
-            let bar = Rect::new(box_.x, r.y, box_.w, 36.);
-            self.draw_thread_bar(bar, member, team, desk.reduced_motion, p);
+            let bar = Rect::new(box_.x, r.y + 1., box_.w, BAR - 1.);
+            self.draw_thread_bar(bar, member, team, desk, p);
         }
 
         let focus = active && self.menu == Some(Menu::Message(id));
         let write = Target::Agent(Hit::Compose(id));
-        let edge = if focus {
-            mix(t.ink(0.2), t.accent, 0.67)
-        } else if self.hover == Some(write) {
-            t.ink(0.34)
-        } else {
-            t.ink(0.17)
-        };
-        p.panel(box_, radius::TILE, t.raised(), Some(edge));
+        p.field(box_);
         self.hit(write, box_);
-        let button = Rect::new(box_.right() - 37., box_.bottom() - 37., 30., 30.);
-        let input = Rect::new(box_.x + 14., box_.y + 12., box_.w - 62., box_.h - 24.);
+        let button = Rect::new(box_.right() - 32., box_.bottom() - 34., 28., 28.);
+        let input = Rect::new(box_.x + 12., box_.y + 10., box_.w - 64., box_.h - 20.);
         let edit = if focus {
             Some(&self.edit)
         } else {
@@ -286,43 +304,21 @@ impl View {
             } else {
                 "Message this worker…"
             };
-            p.text(
-                input.offset(3., 0.),
-                hint,
-                14.,
-                W::NORMAL,
-                t.secondary(0.59),
-            );
-            let caret = Rect::new(input.x, input.cy() - 9., 1.5, 18.);
+            p.body(input.offset(3., 0.), hint, t.dim(true));
+            let caret = Rect::new(input.x, input.cy() - 8., 1.5, 16.);
             if editing {
-                p.round(caret, 0.75, t.accent);
+                p.round(caret, 0., t.accent);
             }
             ime::Field { caret, area: input }
         };
         if active && (focus || self.menu.is_none()) {
             self.ime.field = Some(field);
         }
-        let hit = if busy { Hit::Stop(id) } else { Hit::Submit(id) };
-        let hot = self.hover == Some(Target::Agent(hit));
-        let lit = busy || filled;
-        let face = if lit {
-            if hot { t.text() } else { t.ink(0.91) }
-        } else {
-            t.ink(if hot { 0.22 } else { 0.13 })
-        };
-        p.round(button, radius::CONTROL, face);
-        if busy {
-            p.round(button.center(10., 10.), 2.5, t.background);
-        } else {
-            p.icon(
-                Icon::Send,
-                button,
-                17.,
-                if lit { t.background } else { t.secondary(0.62) },
-            );
-        }
+        // Without a message there is nothing to press.
         if busy || filled {
-            self.hit(Target::Agent(hit), button);
+            let hit = Target::Agent(if busy { Hit::Stop(id) } else { Hit::Submit(id) });
+            p.selected(button);
+            self.icon_button(p, button, if busy { Icon::Stop } else { Icon::Send }, hit);
         }
     }
 
@@ -331,58 +327,42 @@ impl View {
         bar: Rect,
         member: &Member,
         team: &Team,
-        reduced: bool,
+        desk: &Workspace,
         p: &mut Paint,
     ) {
         let t = p.theme;
-        let here = member.pane;
         let can_focus = self.single.is_none();
-        let compact = bar.w < 400.;
-        let map = Rect::new(bar.x, bar.y, if compact { 66. } else { 139. }, bar.h);
-        if can_focus {
-            let hit = Target::Agent(Hit::Map(here));
-            if self.hover == Some(hit) {
-                p.round(map, radius::CONTROL, t.raised());
+        let link = |view: &mut Self, p: &mut Paint, x: f32, icon, label, hit| {
+            let width = p.measure(label, NOTE, W::NORMAL).ceil();
+            let slot = Rect::new(x, bar.cy() - 12., width + 38., 24.).rounded();
+            let hit = Target::Agent(hit);
+            if can_focus {
+                if view.hover == Some(hit) {
+                    p.hovered(slot);
+                }
+                view.hit(hit, slot);
             }
-            self.hit(hit, map);
-        }
-        graph::miniature(
+            let sign = Rect::new(slot.x + 8., bar.y, 14., bar.h);
+            p.icon(icon, sign, 14., t.dim(false));
+            let text = Rect::new(sign.right() + 8., bar.y, width + 2., bar.h);
+            p.note(text, label, t.secondary(0.86));
+            slot
+        };
+        let label = if can_focus { "Team map" } else { "Team" };
+        let map = link(
+            self,
             p,
-            Rect::new(map.x + 5., map.y + 3., 57., 30.),
-            team,
-            reduced,
+            bar.x - 8.,
+            Icon::Agents,
+            label,
+            Hit::Map(member.pane),
         );
-        if !compact {
-            p.text(
-                Rect::new(map.x + 66., map.y, 72., map.h),
-                if can_focus { "Team map" } else { "Team" },
-                12.,
-                W::MEDIUM,
-                t.secondary(0.82),
-            );
-        }
         let mut end = bar.right();
         if member.number != 0 && can_focus && bar.w >= 295. {
-            let manager = Rect::new(end - 102., bar.y, 102., bar.h);
-            let hit = Target::Agent(Hit::Focus(team.manager()));
-            if self.hover == Some(hit) {
-                p.round(manager, radius::CONTROL, t.raised());
-            }
-            p.icon(
-                Icon::Back,
-                Rect::new(manager.x, bar.y, 30., bar.h),
-                15.,
-                t.secondary(0.82),
-            );
-            p.text(
-                Rect::new(manager.x + 31., bar.y, 68., bar.h),
-                "Manager",
-                12.,
-                W::MEDIUM,
-                t.secondary(0.82),
-            );
-            self.hit(hit, manager);
-            end = manager.x - 6.;
+            let width = p.measure("Manager", NOTE, W::NORMAL).ceil() + 30.;
+            let hit = Hit::Focus(team.manager());
+            link(self, p, end - width, Icon::Up, "Manager", hit);
+            end -= width + 14.;
         } else if bar.w > 510. {
             let workers = team.members.len() - 1;
             let access = if team.setup.edits {
@@ -395,31 +375,13 @@ impl View {
                 workers,
                 if workers == 1 { "worker" } else { "workers" }
             );
-            let width = p.measure(&label, 12., W::NORMAL) + 3.;
-            p.text(
-                Rect::new(end - width, bar.y, width, bar.h),
-                &label,
-                12.,
-                W::NORMAL,
-                t.secondary(0.66),
-            );
-            end -= width + 12.;
+            end = bar.x + p.note_end(bar, &label, t.dim(false));
         }
-        let from = map.right() + 10.;
-        let text = if member.detail.is_empty() || member.phase == Phase::Failed {
-            member.phase.label()
-        } else {
-            &member.detail
-        };
+        let from = map.right() + 8.;
+        let (doing, text) = activity(desk, member);
         if end - from > 32. {
-            p.round(Rect::new(from, bar.cy() - 7., 1., 14.), 0., t.ink(0.22));
-            p.text(
-                Rect::new(from + 13., bar.y, end - from - 13., bar.h),
-                text,
-                12.,
-                W::MEDIUM,
-                status(member, t),
-            );
+            let slot = Rect::new(from, bar.y, end - from, bar.h);
+            p.note(slot, &text, status_color(doing, t, false));
         }
     }
 }

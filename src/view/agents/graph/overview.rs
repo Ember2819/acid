@@ -1,241 +1,273 @@
-//! Routes in the actual terminal overview. They own no hit areas and never
-//! change which pane has focus, the tab order, or a shell's PTY dimensions.
+//! Terminals that work together share a frame in the overview. Its manager
+//! comes first, so nothing has to be drawn between the tiles.
 use super::*;
-use std::collections::HashSet;
+use std::time::Duration;
 
-impl View {
-    pub(in crate::view) fn visible_connections(desk: &Workspace, ids: &[Id]) -> Vec<(Id, Id)> {
-        if desk.teams.is_empty() && desk.agent_parents.is_empty() {
-            return vec![];
-        }
-        let visible: HashSet<_> = ids.iter().copied().collect();
-        let teams = desk.teams.iter().flat_map(|team| {
-            team.members
-                .iter()
-                .skip(1)
-                .map(|m| (team.manager(), m.pane))
-        });
-        let launches = desk.agent_parents.iter().filter_map(|(&child, &parent)| {
-            let running = |id| desk.terms.get(&id).is_some_and(|t| t.cli.is_some());
-            (running(child) && (running(parent) || desk.member(parent).is_some()))
-                .then_some((parent, child))
-        });
-        teams
-            .chain(launches)
-            .filter(|(a, b)| visible.contains(a) && visible.contains(b))
-            .collect()
-    }
+/// Between the edge of a frame and its tiles, and the line of text above them.
+const PAD: f32 = 12.;
+const HEAD: f32 = 30.;
+/// How long a tile shows that it got a message.
+const ARRIVAL: f32 = 1.4;
 
-    /// A single team gets facing columns. With three or four workers, put the
-    /// manager between the two pairs. Retain tab order for keyboard traversal.
-    pub(in crate::view) fn team_tiles(
-        area: Rect,
-        ids: &[Id],
-        links: &[(Id, Id)],
-    ) -> Option<Vec<Rect>> {
-        let &(manager, _) = links.first()?;
-        debug_assert!(ids.contains(&manager));
-        if links.iter().any(|&(a, _)| a != manager)
-            || links.len() > 4
-            || ids.len() > links.len() + 2
-        {
-            return None;
-        }
-        let cols = if links.len() > 2 { 3 } else { 2 };
-        let center = cols - 2;
-        let mut columns = [vec![], vec![], vec![]];
-        let mut workers = 0;
-        for (i, &id) in ids.iter().enumerate() {
-            let col = if links.iter().any(|&(_, child)| child == id) {
-                workers += 1;
-                if workers <= 2 { cols - 1 } else { 0 }
-            } else {
-                center
-            };
-            columns[col].push(i);
-        }
-        let rows = columns.iter().map(Vec::len).max()? as f32;
-        let gap = (area.w * if cols == 2 { 0.115 } else { 0.074 }).clamp(36., 160.);
-        let step = (area.h * 0.034).clamp(10., 26.);
-        let w = ((area.w + gap) / cols as f32 - gap).min(area.h * 1.9);
-        let h = ((area.h + step) / rows - step).min(w * 0.61 + 32.);
-        if w < 144. || h < 88. || w > h * 2.9 {
-            return None;
-        }
-        let left = area.cx() - ((w + gap) * cols as f32 - gap) * 0.5;
-        let mut cells = vec![Rect::default(); ids.len()];
-        for (col, panes) in columns.iter().enumerate() {
-            let top = area.cy() - ((h + step) * panes.len() as f32 - step) * 0.5;
-            for (row, &i) in panes.iter().enumerate() {
-                cells[i] = Rect::new(
-                    left + col as f32 * (w + gap),
-                    top + row as f32 * (h + step),
-                    w,
-                    h,
-                )
-                .rounded();
-            }
-        }
-        Some(cells)
-    }
+/// What the overview places as one block.
+struct Block {
+    /// The agent that leads the others, or nothing for the remaining terminals.
+    lead: Option<Id>,
+    /// Places in the list of all tiles.
+    tiles: Vec<usize>,
+}
 
-    pub(in crate::view) fn draw_connections(
-        &mut self,
-        desk: &Workspace,
-        links: &[(Id, Id)],
-        tiles: impl Iterator<Item = (Id, Pose)>,
-        p: &mut Paint,
-    ) {
-        let poses: HashMap<_, _> = tiles.collect();
-        let focus = match self.hover {
-            Some(Target::Thumbnail(id) | Target::PaneAction(id, _)) => id,
-            _ => self.selected(desk),
-        };
-        let alpha = p.alpha;
-        let t = p.theme;
-        let gutter =
-            (self.size.w.min(self.size.h) / (poses.len() as f32).sqrt() * 0.048).clamp(3., 18.);
-        for &(a, b) in links {
-            let (Some(start), Some(end)) = (poses.get(&a), poses.get(&b)) else {
-                continue;
-            };
-            let active = focus == a || focus == b;
-            let emphasis = self
-                .motion
-                .follow(Key::RouteFocus(a, b), active as u8 as f32, 165.);
-            let progress = self.motion.value(Key::Route(a, b), 1., 600.);
-            let route = route(start.rect, end.rect, gutter);
-            p.alpha = alpha
-                * start.alpha.min(end.alpha)
-                * (1. - start.detail.max(end.detail)).clamp(0., 1.);
-            let color = mix(t.ink(0.36), t.accent, 0.24 + emphasis * 0.53);
-            for (i, curve) in route.iter().enumerate() {
-                let amount = progress * route.len() as f32 - i as f32;
-                if amount > 0.001 {
-                    curve
-                        .prefix(amount.min(1.))
-                        .line(p, color, 1.4 + emphasis * 0.35);
-                }
-            }
-            let at = |fraction: f32| {
-                let pos = fraction * route.len() as f32;
-                let index = (pos as usize).min(route.len() - 1);
-                route[index].at(pos - index as f32)
-            };
-            let dot = 4. + emphasis;
-            p.round(at(0.).dot(dot), 3., color);
-            p.round(at(progress).dot(dot), 3., color);
-            // A live handoff has direction. Interactive CLI tabs show their
-            // relationship without inventing message traffic or idle redraws.
-            if !desk.reduced_motion
-                && let Some(team) = desk.team(a)
-            {
-                for event in &team.transfers {
-                    if (event.from, event.to) != (a, b) && (event.from, event.to) != (b, a) {
-                        continue;
-                    }
-                    let age = self
-                        .motion
-                        .now
-                        .saturating_duration_since(event.at)
-                        .as_secs_f32()
-                        / 0.84;
-                    if age < 1. {
-                        let f = age * age * (3. - 2. * age);
-                        let pos = at(if event.from == a { f } else { 1. - f });
-                        p.round(pos.dot(6.), 3., mix(t.accent, t.text(), 0.4));
-                        p.window.request_animation_frame();
-                    }
-                }
-            }
+impl Block {
+    fn size(&self, cols: usize, tile: (f32, f32), gap: f32) -> (f32, f32) {
+        let count = self.tiles.len();
+        let cols = cols.min(count);
+        let across = |n: usize, side: f32| n as f32 * (side + gap) - gap;
+        let (w, h) = (across(cols, tile.0), across(count.div_ceil(cols), tile.1));
+        match self.lead {
+            Some(_) => (w + 2. * PAD, h + HEAD + PAD),
+            None => (w, h),
         }
-        p.alpha = alpha;
     }
 }
 
-// In larger, mixed workspaces travel along the gutters. Adjacent columns
-// share a single cubic, with horizontal tangents where it meets the terminal.
-fn route(a: Rect, b: Rect, gutter: f32) -> Vec<Curve> {
-    let y = |r: Rect| r.cy() + (r.h * 0.16).min(16.);
-    let dx = b.cx() - a.cx();
-    let padding = (gutter * 0.22).min(3.);
-    if dx.abs() < a.w.min(b.w) * 0.5 {
-        return vec![Curve::side(
-            Point(a.right() + padding, y(a)),
-            Point(b.right() + padding, y(b)),
-            gutter * 0.78,
-        )];
-    }
-    let sign = dx.signum();
-    let port = |r: Rect, side: f32| Point(r.cx() + side * (r.w * 0.5 + padding), y(r));
-    let start = port(a, sign);
-    let end = port(b, -sign);
-    if (end.0 - start.0).abs() <= a.w.min(b.w) * 0.82 {
-        return vec![Curve::between(start, end)];
-    }
-    let lane = if b.cy() < a.cy() {
-        a.y - gutter * 0.5
-    } else {
-        a.bottom() + gutter * 0.5
+/// Blocks in the order of their first tab. Empty if nothing belongs together.
+fn blocks(ids: &[Id], lead: impl Fn(Id) -> Option<Id>) -> Vec<Block> {
+    let mut blocks: Vec<Block> = vec![];
+    let mut place = |lead: Option<Id>, tile| match blocks.iter_mut().find(|b| b.lead == lead) {
+        Some(block) => block.tiles.push(tile),
+        None => blocks.push(Block {
+            lead,
+            tiles: vec![tile],
+        }),
     };
-    let bend = sign * gutter * 0.63;
-    let x = Point(start.0 + bend, lane);
-    let z = Point(end.0 - bend, lane);
-    vec![
-        Curve::between(start, x),
-        Curve::between(x, z),
-        Curve::between(z, end),
-    ]
+    let leads: Vec<_> = ids.iter().map(|&id| lead(id)).collect();
+    for (i, &lead) in leads.iter().enumerate() {
+        // A search can leave one member. A frame around it says nothing.
+        let together = leads.iter().filter(|l| **l == lead).count() > 1;
+        place(lead.filter(|_| together), i);
+    }
+    if blocks.iter().all(|b| b.lead.is_none()) {
+        return vec![];
+    }
+    for block in &mut blocks {
+        // Workers keep the order of their tabs behind the manager.
+        block.tiles.sort_by_key(|&i| Some(ids[i]) != block.lead);
+    }
+    blocks
+}
+
+/// The tiles in the order they were asked for, and a frame for everyone who
+/// leads others.
+pub(in crate::view) struct Placed {
+    pub tiles: Vec<Rect>,
+    pub frames: Vec<(Id, Rect)>,
+}
+
+struct Fit {
+    width: f32,
+    cols: usize,
+    places: Vec<(f32, f32)>,
+    /// What all blocks take together.
+    size: (f32, f32),
+}
+
+/// Tiles of one size, as large as they can be with every block in one piece.
+fn arrange(area: Rect, count: usize, blocks: &[Block]) -> Option<Placed> {
+    let gap = (area.w.min(area.h) / (count as f32).sqrt() * 0.06).clamp(10., 22.);
+    let space = gap + 6.;
+    let height = |w: f32| w * 0.61 + (w * 0.12).min(32.);
+    let most = blocks.iter().map(|b| b.tiles.len()).max()?;
+    let mut best: Option<Fit> = None;
+    for cols in 1..=most {
+        let mut w = area.w.min(area.h * 1.64);
+        let floor = best.as_ref().map_or(90., |b| b.width + 1.);
+        while w >= floor {
+            // Fill a row with blocks, then start the next one.
+            let (mut x, mut y, mut row) = (0_f32, 0_f32, 0_f32);
+            let mut wide = 0_f32;
+            let mut places = vec![];
+            for block in blocks {
+                let (bw, bh) = block.size(cols, (w, height(w)), gap);
+                if x > 0. && x + bw > area.w {
+                    (x, y, row) = (0., y + row + space, 0.);
+                }
+                places.push((x, y));
+                wide = wide.max(x + bw);
+                x += bw + space;
+                row = row.max(bh);
+            }
+            if wide <= area.w && y + row <= area.h {
+                best = Some(Fit {
+                    width: w,
+                    cols,
+                    places,
+                    size: (wide, y + row),
+                });
+                break;
+            }
+            w -= (w * 0.02).max(1.);
+        }
+    }
+    let fit = best?;
+    let tile = (fit.width, height(fit.width));
+    let left = area.cx() - fit.size.0 * 0.5;
+    let top = area.cy() - fit.size.1 * 0.5;
+    let mut tiles = vec![Rect::default(); count];
+    let mut frames = vec![];
+    for (block, (x, y)) in blocks.iter().zip(fit.places) {
+        let mut inner = (left + x, top + y);
+        if let Some(lead) = block.lead {
+            let (w, h) = block.size(fit.cols, tile, gap);
+            frames.push((lead, Rect::new(inner.0, inner.1, w, h).rounded()));
+            inner = (inner.0 + PAD, inner.1 + HEAD);
+        }
+        let cols = fit.cols.min(block.tiles.len());
+        for (n, &i) in block.tiles.iter().enumerate() {
+            let x = inner.0 + (n % cols) as f32 * (tile.0 + gap);
+            let y = inner.1 + (n / cols) as f32 * (tile.1 + gap);
+            tiles[i] = Rect::new(x, y, tile.0, tile.1).rounded();
+        }
+    }
+    Some(Placed { tiles, frames })
+}
+
+impl View {
+    /// Nothing without a team, or without the space for its frame.
+    pub(in crate::view) fn team_tiles(area: Rect, ids: &[Id], desk: &Workspace) -> Option<Placed> {
+        if desk.teams.is_empty() && desk.agent_parents.is_empty() {
+            return None;
+        }
+        arrange(area, ids.len(), &blocks(ids, |id| desk.lead(id)))
+    }
+
+    pub(in crate::view) fn draw_frame(
+        &mut self,
+        lead: Id,
+        frame: Rect,
+        desk: &Workspace,
+        p: &mut Paint,
+    ) {
+        let t = p.theme;
+        let r = self.motion.rect(Key::Frame(lead), frame, frame, 295.);
+        let r = r.rounded();
+        p.panel(
+            r,
+            radius::SURFACE,
+            mix(t.base(), t.foreground, 0.035),
+            Some(t.ink(parts::EDGE)),
+        );
+        let head = Rect::new(r.x + PAD + 2., r.y + 1., r.w - 2. * PAD - 4., HEAD - 2.);
+        let Some(team) = desk.team(lead) else {
+            p.note(head, "Linked agents", t.dim(false));
+            return;
+        };
+        let hit = Target::Agent(Hit::Map(lead));
+        let hot = self.hover == Some(hit);
+        let manager = &team.members[0];
+        let (_, _, about) = standing(desk, manager);
+        // Before the first task, that only repeats which CLI it is.
+        let about = if desk.tasks_from(lead).is_empty() {
+            ""
+        } else {
+            &about
+        };
+        let left = p.note_end(head, about, t.dim(false));
+        let name = format!("Team of {}", team.members.len());
+        let color = if hot { t.text() } else { t.dim(true) };
+        let w = p.note(Rect { w: left, ..head }, &name, color);
+        self.hit(hit, Rect::new(r.x, r.y, w + PAD + 14., HEAD));
+    }
+
+    /// Real messages only. Nothing repaints between them.
+    pub(in crate::view) fn draw_arrival(
+        &self,
+        id: Id,
+        r: Rect,
+        corner: f32,
+        desk: &Workspace,
+        p: &mut Paint,
+    ) {
+        if desk.reduced_motion {
+            return;
+        }
+        let now = self.motion.now;
+        let age = desk
+            .arrivals(id)
+            .map(|at| now.saturating_duration_since(at))
+            .min();
+        let Some(age) = age.filter(|age| *age < Duration::from_secs_f32(ARRIVAL)) else {
+            return;
+        };
+        let left = 1. - age.as_secs_f32() / ARRIVAL;
+        let alpha = p.alpha;
+        p.alpha *= left * left * 0.45;
+        p.round(r, corner, p.theme.accent);
+        p.alpha = alpha;
+        p.window.request_animation_frame();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn team_columns_stay_in_bounds_and_preserve_the_id_order() {
-        for workers in 1..=4 {
-            let links = (1..=workers).map(|id| (0, id)).collect::<Vec<_>>();
-            let area = Rect::new(40., 60., 1000., 600.);
-            let mut ids = (0..=workers).rev().collect::<Vec<_>>();
-            for extra in [false, true] {
-                if extra {
-                    ids.push(99);
-                }
-                let cells = View::team_tiles(area, &ids, &links).unwrap();
-                for (i, &cell) in cells.iter().enumerate() {
-                    assert_eq!(cell.intersect(area), cell);
-                    for &other in &cells[..i] {
-                        let overlap = other.intersect(cell);
-                        assert!(overlap.w == 0. || overlap.h == 0.);
-                    }
-                }
-                for child in &cells[..workers as usize] {
-                    assert!((cells[workers as usize].cx() - child.cx()).abs() > child.w);
-                }
-            }
-        }
-        assert!(View::team_tiles(Rect::default(), &[1, 2], &[(1, 2)]).is_none());
+    fn overlap(a: Rect, b: Rect) -> bool {
+        let shared = a.intersect(b);
+        shared.w > 0.5 && shared.h > 0.5
     }
 
     #[test]
-    fn long_routes_bypass_other_terminals_in_either_direction() {
-        let cells = crate::layout::grid(Rect::new(0., 0., 1200., 700.), 12);
-        for &a in &cells {
-            for &b in &cells {
-                if a == b {
-                    continue;
-                }
-                for arc in route(a, b, 10.) {
-                    for i in 0..=40 {
-                        let t = i as f32 / 40.;
-                        let Point(x, y) = arc.at(t);
-                        let end = arc.prefix(t).at(1.);
-                        assert!((x - end.0).abs() + (y - end.1).abs() < 0.001);
-                        assert!(cells.iter().all(|r| !r.contains(x, y)));
-                    }
+    fn a_frame_holds_its_team_and_nobody_else() {
+        // Who leads whom, in the order of the tabs. 0 is on its own.
+        for (window, leads) in [
+            ((1340., 800.), &[0, 2, 2, 2, 2][..]),
+            ((1340., 800.), &[1, 1, 0]),
+            ((1340., 800.), &[0, 2, 2, 2, 0, 6, 6, 0, 0]),
+            ((700., 900.), &[1, 1, 1, 1, 1]),
+            ((900., 420.), &[1, 1, 3, 3, 3]),
+            ((2500., 1300.), &[1, 1, 1, 1, 1, 6, 6, 6, 0, 0, 0, 0]),
+        ] {
+            let area = Rect::new(30., 60., window.0, window.1);
+            let ids: Vec<Id> = (1..=leads.len() as Id).collect();
+            let lead = |id: Id| Some(leads[id as usize - 1]).filter(|&lead| lead > 0);
+            let blocks = blocks(&ids, lead);
+            let Placed { tiles, frames } = arrange(area, ids.len(), &blocks).unwrap();
+            assert_eq!(tiles.len(), ids.len());
+            for (i, &tile) in tiles.iter().enumerate() {
+                let inside = area.inset(-1.);
+                assert_eq!(tile.intersect(inside), tile, "{leads:?} {tile:?}");
+                assert!(tile.w >= 90. && !tiles[..i].iter().any(|&t| overlap(t, tile)));
+                for &(owner, frame) in &frames {
+                    let member = lead(ids[i]) == Some(owner);
+                    assert_eq!(overlap(frame, tile), member, "{leads:?} {i}");
+                    assert!(!member || frame.inset(PAD - 2.).intersect(tile) == tile);
                 }
             }
+            for (i, a) in frames.iter().enumerate() {
+                assert!(!frames[..i].iter().any(|b| overlap(a.1, b.1)));
+                // The manager is where reading starts.
+                let first = tiles[ids.iter().position(|&id| id == a.0).unwrap()];
+                assert!(first.x - a.1.x < PAD + 2. && first.y - a.1.y < HEAD + 2.);
+            }
         }
+    }
+
+    #[test]
+    fn terminals_without_a_team_keep_the_plain_grid() {
+        assert!(blocks(&[1, 2, 3], |_| None).is_empty());
+        // Only one member matches a search.
+        assert!(blocks(&[1, 2, 3], |id| (id == 2).then_some(9)).is_empty());
+        assert!(arrange(Rect::new(0., 0., 900., 700.), 3, &[]).is_none());
+        // No space for frames at all.
+        let team = blocks(&[1, 2, 3, 4, 5], |_| Some(1));
+        assert!(arrange(Rect::new(0., 0., 120., 90.), 5, &team).is_none());
+    }
+
+    #[test]
+    fn a_manager_comes_first_even_if_its_tab_does_not() {
+        let team = blocks(&[4, 7, 5, 9], |id| (id != 9).then_some(5));
+        assert_eq!(team.len(), 2);
+        assert_eq!(team[0].tiles, [2, 0, 1]);
+        assert_eq!((team[1].lead, &team[1].tiles[..]), (None, &[3][..]));
     }
 }

@@ -2,143 +2,60 @@
 
 # Multi Term
 
-A native Linux terminal multiplexer built with Rust, GPUI and Alacritty's terminal engine. Keep an editor in one tab, tests in another and logs in a split. Pull back to see every running terminal, enlarge one in place or move it into its own window. Each view uses the same live shell.
+A Linux terminal multiplexer for working with coding agents. Run a team in separate Git worktrees, see who needs an answer, and review each worker’s patch before applying it. Or use it as a keyboard-driven terminal with live previews, splits and detachable sessions.
 
-[Watch the 9-second demo](docs/multi-term.mp4) · [Enlarged terminal](docs/enlarged.png) · [Floating window](docs/floating.png)
+[User guide](docs/guide.md) · [Server setup](docs/server.md) · [9-second demo](docs/multi-term.mp4) · [Releases](https://github.com/Ember2819/multi-term/releases) · [Contribute](CONTRIBUTING.md)
 
-![The Graphite theme on Hyprland, with six live terminals in the overview](docs/overview.png)
+![Six live terminals in the overview on Hyprland](docs/overview.png)
 
-## First run
+## Install the desktop
 
-Open **Multi Term** from the launcher or run `multi-term`. To explore without changing your main session, open six fresh shells in an independent window.
-
-```sh
-multi-term --ephemeral -t 6 -o
-```
-
-Use the **arrow keys** to choose a terminal. Press **Space** to enlarge it and type directly into it. **Ctrl+Shift+Space** returns to the grid, including from a full-screen editor that needs Escape. **Enter** in the grid opens the selected tab. Type a name to filter the grid.
-
-Use **Ctrl+Alt+Enter** or **Shift+click** on a tile to give the terminal its own native window. Press **Ctrl+Alt+Enter** again there to dock it. If the compositor prevents a focus change, focus the main window to complete the move. Placement and floating behavior follow the window manager.
-
-## AI agents
-
-Press **Ctrl+Shift+L** or right-click **+**. In **Open CLI**, choose Codex, Claude Code, OpenCode, Copilot, Pi or Gemini CLI. Multi Term starts your usual shell in the project directory and runs the CLI command. Exiting the CLI returns you to the same shell. Installed tools use your existing sign-ins and their own permission settings.
-
-Choose **New team** to open a manager and one to four workers. Pick Codex or Claude Code for each role, leave **CLI tabs** selected and press **Ctrl+Enter**. Each terminal takes its own input. In **Ctrl+Shift+O** overview, curves connect the manager to its workers. Opening an additional CLI from an agent tab also links the two. These links show how you opened the tabs. They don't forward keystrokes, screen contents or clipboard data.
+Build on Linux with stable Rust, a C toolchain, Make and pkg-config. The native GPUI desktop uses Wayland or X11, XKB, fontconfig and a Vulkan-capable driver.
 
 ```sh
-multi-term --agent claude
-multi-term --team codex --worker claude --workers 2 -s review
-multi-term -s review
+git clone https://github.com/Ember2819/multi-term.git
+cd multi-term
+make install
+~/.local/bin/multi-term
 ```
 
-### Optional automated teams
+Try `multi-term --ephemeral -t 6 -o` to explore a fresh window. Use the arrow keys to choose a terminal, **Space** to enlarge it and **Enter** to open its tab. [Build options and uninstall](docs/guide.md#build-and-install).
 
-Choose **Automated** in **New team**, or run `multi-term --team codex --worker claude --managed -s plan`, to send one task to a manager that can delegate it. In this mode each tab shows a transcript. Press **Enter** to send, **Shift+Enter** for another line and **Ctrl+Shift+L** to open **Team map**. Select a worker for a direct follow-up. **Ctrl+C** or the stop button interrupts the current round.
+## Install a remote server
 
-Automated teams start read-only. **Edit files** or `--allow-edits` enables the automated runner with worker write access in the same project. The manager stays read-only. Use trusted projects and CLI configurations. A submitted brief can use up to two CLI turns per worker and two manager turns, including one exchange of peer notes and a final summary. Each turn has a 30-minute limit. Provider charges may apply.
+On a Linux x86-64 or ARM64 machine with [GitHub CLI](https://cli.github.com/) signed in to this repository, run one command.
 
-**Ctrl+Shift+B** detaches a named session. Reconnect with `multi-term -s NAME` to keep the same threads and work in progress. The default session for `--agent claude` is `claude`, and for `--team codex` it is `team-codex`. An existing session always reopens as it was. Use another name or the in-app launcher for a new team. Ending the session or rebooting clears the in-memory team. Each CLI may keep its own history.
+```sh
+gh release download -R Ember2819/multi-term -p install-server.sh -O - | sh
+```
 
-## Everyday controls
+**Without a GitHub login**, choose **Ctrl+Shift+N → Machines → Copy install command** on a desktop sharing the [release bundles](docs/server.md#install-over-your-tailnet). Paste the command on your other machine. The installer verifies its download, installs under `~/.local` and starts a user service when Tailscale and systemd are available. No root access, SSH or port forwarding required.
 
-Hover over a top tab to [preview the visible terminals](docs/previews.png). Click a preview to switch to it. You can adjust the delay or turn previews off in Preferences.
+Select **Pair** on the desktop, compare the code and approve on the host. Approval grants shell access as your account. See [server setup](docs/server.md) for requirements, offline installation, upgrades and revocation.
 
-Hover over a tab and click **×**, middle-click it or choose **Close tab** from its right-click menu. Multi Term asks before closing a busy tab or a group of split panes. **Ctrl+Shift+W** ends just the focused terminal.
+## Work with agents
 
-Press **F1** to search commands and see the current shortcuts. Open **Keyboard shortcuts** there to change bindings.
+Open **Ctrl+Shift+L** in a project to start Codex, Claude Code, OpenCode, Copilot, Pi or Antigravity. Install and sign in to the CLIs you want on the machine running the session. A regular terminal session needs no provider account.
 
-| Action | Default shortcut |
+```sh
+multi-term --team codex --worker claude --worker codex --worktrees -s review
+```
+
+This starts linked CLI terminals in a Git repository with at least one commit. Each worker gets a separate checkout. Give the manager a goal and follow the conversation in **Team map**. The optional [task runner](docs/guide.md#automated-task-runner) supports dependencies, parallel assignments and selective retries with Codex and Claude Code.
+
+| Shortcut | What opens |
 | --- | --- |
-| Show all terminals | Ctrl+Shift+O |
-| Agent launcher · Team map | Ctrl+Shift+L |
-| Jump to a terminal | Ctrl+Shift+K |
-| New tab · Rename tab | Ctrl+Shift+T · Ctrl+Shift+R |
-| Next tab · Previous tab | Ctrl+Tab · Ctrl+Shift+Tab |
-| Go to tabs 1–9 | Alt+1 through Alt+9 |
-| Switch between top tabs and sidebar | Ctrl+Shift+S |
-| Split right · Split down | Ctrl+Shift+D · Ctrl+Shift+E |
-| Zoom a split · Balance splits | Ctrl+Shift+Enter · Ctrl+Shift+I |
-| Find in one terminal · Search all terminals | Ctrl+Shift+F · Ctrl+Shift+H |
-| Copy · Paste · Keyboard copy mode | Ctrl+Shift+C · Ctrl+Shift+V · Ctrl+Shift+M |
-| Preferences | Ctrl+, |
-| Switch sessions · Detach | Ctrl+Shift+G · Ctrl+Shift+B |
-| End terminal · End session | Ctrl+Shift+W · Ctrl+Shift+Q |
+| **Ctrl+Shift+O** | [Live overview](docs/team-overview.png) of tabs and teams |
+| **Ctrl+Shift+L** | [Agent launcher and team map](docs/team-map.png) |
+| **Ctrl+Shift+N** | [Activity inbox](docs/activity-inbox.png) across local and remote projects |
+| **Ctrl+Shift+Z** | [Worker report and Git diff](docs/worker-review.png) |
+| **Ctrl+Shift+U** | [Token usage by agent, model and project](docs/token-usage.png) |
+| **Ctrl+Shift+P** | Command palette |
 
-If a crashed editor leaves the shell in an unusual input mode, use **F1 → Reset terminal input**. If input pauses after a terminal exits unexpectedly, press **Esc** or click the intended terminal before continuing.
+[Agent skill and CLI](docs/guide.md#agent-skill-and-commands) · [Session recovery](docs/guide.md#recover-after-a-restart) · [Event rules](docs/guide.md#event-rules) · [Theme and keys](docs/guide.md#appearance-and-input)
 
-## Sessions and layouts
+## Project
 
-```sh
-multi-term -s work -d "$HOME" -t 3    # Start work or reconnect to it
-multi-term --list-sessions
-multi-term -s work                     # Return after detaching
-multi-term --list-layouts
-multi-term --layout studio             # Open a layout saved as studio
-multi-term --hold -- cargo test        # Keep this command's output open
-```
+Multi Term is written in Rust with GPUI and Alacritty’s terminal engine. The [headless backend](docs/backend.md) owns sessions, agent jobs and terminal state. The desktop can embed it or attach from another machine. Use matching desktop and server releases while the protocol evolves.
 
-Closing the main window of a regular session detaches it. The app keeps the shells and their scrollback in memory. Reopen the same session on the same display to reconnect. Startup options such as `-t` and `-d` apply when creating a session. A running session continues to use the version that started it.
-
-Use **F1 → Save current layout** for a workspace you can reopen after restarting Linux. **Open saved layout** restores tab names, directories, split ratios and focus with fresh shells. Layouts live under `~/.local/state/multi-term/layouts/` by default. They contain no command history or terminal output. Live processes end when the session process exits or the machine restarts.
-
-## Appearance and input
-
-**Ctrl+,** opens [Preferences](docs/preferences.png). The System theme follows the current Omarchy palette when available. Choose **Graphite** for the look in the demo. You can also edit `~/.config/multi-term/config.toml` while the app runs.
-
-```toml
-theme = "graphite"
-contrast = "auto"     # original, auto, high
-motion = "full"       # full, quick, off
-font_size = 15
-line_height = 1.4
-padding = 16
-cursor = "block"      # block, beam, underline
-vertical_tabs = false
-scrollback = 10000
-```
-
-For custom colors, set `theme = "studio.toml"` and save the following next to the configuration file. Add `color0` through `color15` to override individual ANSI colors.
-
-```toml
-background = "#191a1c"
-foreground = "#e0dfdb"
-accent = "#d4c6ac"
-selection_background = "#494740"
-```
-
-Shortcut overrides live in `~/.config/multi-term/keys.toml`. An omitted shortcut keeps its default action. See the [full list of actions](src/bindings.rs).
-
-```toml
-ctrl-shift-n = "new-tab"
-f1 = "passthrough"   # Let the running program handle F1
-```
-
-For optional prompt navigation, source the matching file at the end of your shell startup file. Installation leaves your shell configuration alone.
-
-```sh
-# Bash, in ~/.bashrc
-source "$HOME/.local/share/multi-term/shell-integration/multi-term.bash"
-
-# Zsh, in ~/.zshrc
-source "$HOME/.local/share/multi-term/shell-integration/multi-term.zsh"
-```
-
-With prompt marks enabled, **Ctrl+Shift+Up/Down** walks between prompts and **Ctrl+Shift+X** selects command output.
-
-## Build and install
-
-Use a current stable Rust toolchain, a C toolchain, Make and pkg-config. The Linux backend uses Wayland or X11, XKB, fontconfig and a GPU driver with Vulkan support. The patched [Linux platform](vendor/gpui_platform_linux/README.md), [terminal](vendor/alacritty_terminal/README.md) and [parser](vendor/vte/README.md) are included.
-
-```sh
-bin/build                 # Locked release build
-target/release/multi-term --help
-make install              # Installs under ~/.local by default
-make uninstall            # Removes installed files, preserves preferences and layouts
-```
-
-Use `PREFIX` for another install location. The configuration and state directories respect `XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
-
-## Tests
-
-Run `bin/test` for the application tests. The `--terminal`, `--platform`, `--shell` and `--install` groups check the terminal engine, Linux backend, prompt integration and installer. `bin/test --wayland` exercises the release build inside a private headless Sway session. It includes window, keyboard, pointer and text-input tests. See [the test harness](tests/wayland/harness.py) for the isolation checks and dependencies. Use `bin/test-endurance --help` for longer session tests.
+Read the [contributing guide](CONTRIBUTING.md), [security policy](SECURITY.md) and [changelog](CHANGELOG.md). Multi Term’s own code is [MIT licensed](LICENSE). [Third-party components](THIRD_PARTY.md) retain their original licenses.

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Store only release artifacts. The listener never serves a general directory.
+set -eu
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/backend/Cargo.toml)
+files=${CARGO_TARGET_DIR:-target}/dist
+dest=${XDG_DATA_HOME:-$HOME/.local/share}/multi-term/servers/$version
+(cd "$files" && sha256sum -c SHA256SUMS)
+mkdir -p "$dest"
+for asset in multi-term-server-linux-x86_64.tar.gz multi-term-server-linux-aarch64.tar.gz install-server.sh; do
+    tmp=$(mktemp "$dest/.release.XXXXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    install -m 600 "$files/$asset" "$tmp"
+    mv -fT -- "$tmp" "$dest/$asset"
+    trap - EXIT
+done

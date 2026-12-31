@@ -27,6 +27,14 @@ impl Marks {
         self == Self::default()
     }
 
+    pub(crate) fn raw(self) -> [u16; 3] {
+        self.0
+    }
+
+    pub(crate) fn from_raw(marks: [u16; 3]) -> Self {
+        Self(marks)
+    }
+
     /// Column of the latest mark of this kind.
     #[inline]
     pub fn get(self, kind: SemanticPrompt) -> Option<Column> {

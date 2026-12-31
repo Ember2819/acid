@@ -95,7 +95,7 @@ impl View {
         // Give the host priority over the path. In a narrow window the end
         // of a long domain is more informative than its first subdomain.
         let room = (self.size.w - 48.).clamp(1., 720.);
-        let host = p.fit_suffix(&link.origin, room, 12., W::SEMIBOLD);
+        let host = p.fit_suffix(&link.origin, room, 12., W::MEDIUM);
         let tail = link.tail();
         let tail: std::borrow::Cow<'_, str> = if host != link.origin {
             "".into()
@@ -104,21 +104,21 @@ impl View {
         } else {
             tail.into()
         };
-        let host_w = p.measure(&host, 12., W::SEMIBOLD).ceil();
-        let width = (host_w + p.measure(&tail, 12., W::MEDIUM)).ceil().min(room) + 24.;
+        let host_w = p.measure(&host, 12., W::MEDIUM).ceil();
+        let width = (host_w + p.measure(&tail, 12., W::NORMAL)).ceil().min(room) + 24.;
         let at_bottom = f32::from(p.window.mouse_position().y) > self.size.bottom() - 54.;
         let y = if at_bottom {
-            self.size.y + 10.
+            self.size.y + 6.
         } else {
-            self.size.bottom() - 40.
+            self.size.bottom() - 32.
         };
-        let box_ = Rect::new(self.size.x + 12., y, width, 30.);
-        p.popup(box_, radius::CONTROL, 10., 0.25);
-        let mut label = box_.inset(10.);
-        p.text(label, &host, 12., W::SEMIBOLD, p.theme.text());
+        let box_ = Rect::new(self.size.x + 6., y, width, 26.);
+        p.surface(box_);
+        let mut label = Rect::new(box_.x + 12., box_.y, box_.w - 24., box_.h);
+        p.text(label, &host, 12., W::MEDIUM, p.theme.text());
         label.x += host_w;
         label.w -= host_w;
-        p.text(label, &tail, 12., W::MEDIUM, p.theme.secondary(0.78));
+        p.note(label, &tail, p.theme.dim(false));
     }
 }
 

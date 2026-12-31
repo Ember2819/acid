@@ -3,7 +3,9 @@
 mod composer;
 mod graph;
 mod launcher;
+mod map;
 
+use super::parts::{BUTTON, FIELD, GUTTER, INSET, NOTE, ROW, TEXT, Tone};
 use super::*;
 use crate::{
     agents::{MAX_WORKERS, Member, Phase, Provider, Setup, Start, Team},
@@ -11,8 +13,11 @@ use crate::{
     motion::Pose,
     theme::{Theme, mix},
 };
+use alacritty_terminal::term::State;
 use gpui::FontWeight as W;
 use std::{collections::HashMap, path::PathBuf};
+
+pub(super) use graph::{sign, tint};
 
 #[derive(Default, Clone, Copy, Eq, PartialEq, Debug)]
 pub(super) enum Page {
@@ -26,16 +31,56 @@ pub(super) enum Page {
 pub(super) enum Hit {
     Page(Page),
     Open(Provider),
-    Provider(bool, Provider),
-    Count(usize),
+    /// A row in the builder for a new team. The manager is number 0.
+    Member(usize),
+    /// Teach every agent on this computer the `multi-term` command.
+    Skill,
+    /// The CLI of the selected member.
+    Assign(Provider),
+    AddWorker,
+    RemoveWorker(usize),
     Automated(bool),
     Edits(bool),
+    Worktrees(bool),
     Create,
     Focus(Id),
     Compose(Id),
     Submit(Id),
     Stop(Id),
     Map(Id),
+    /// The field on the map, and what sends it.
+    Write,
+    Tell,
+    Retry(Id),
+    /// One more worker for the team on the map.
+    Hire(Provider),
+}
+
+/// The controls of the team builder in the order of the arrow keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spot {
+    Member(usize),
+    Add,
+    Mode,
+    Access,
+    Worktrees,
+    Create,
+}
+
+fn spots(setup: &Setup) -> Vec<Spot> {
+    let mut spots: Vec<_> = (0..setup.members().len()).map(Spot::Member).collect();
+    if setup.workers().len() < MAX_WORKERS {
+        spots.push(Spot::Add);
+    }
+    if setup.can_automate() {
+        spots.push(Spot::Mode);
+    }
+    if setup.automated {
+        spots.push(Spot::Access);
+    }
+    spots.push(Spot::Worktrees);
+    spots.push(Spot::Create);
+    spots
 }
 
 #[derive(Default)]
@@ -46,7 +91,23 @@ pub(super) struct Ui {
     project: PathBuf,
     available: Vec<Provider>,
     setup: Setup,
+    /// The member that the list of CLIs changes.
+    member: usize,
+    /// Start from the last team instead of the defaults.
+    created: bool,
     team: Option<Id>,
+    map: map::Map,
+    skill: Skill,
+}
+
+/// Whether agents outside of a team know the `multi-term` command.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Skill {
+    #[default]
+    Known,
+    Offered,
+    /// The launcher confirms it until it closes.
+    Added,
 }
 
 impl Ui {
@@ -56,45 +117,41 @@ impl Ui {
             .chain(self.team.map(Page::Map))
     }
 
+    /// The manager of the team on the map, which has a field for messages.
+    pub(super) fn writes(&self) -> Option<Id> {
+        match self.page {
+            Page::Map(manager) => Some(manager),
+            _ => None,
+        }
+    }
+
     fn missing(&self) -> Option<Provider> {
-        [self.setup.manager, self.setup.worker]
-            .into_iter()
-            .find(|p| !self.available.contains(p))
+        let mut members = self.setup.members();
+        members.find(|p| !self.available.contains(p))
     }
 }
 
 impl View {
     pub(super) fn open_launcher(&mut self, setup: bool, desk: &mut Workspace) {
         let selected = self.selected(desk);
-        let manager = desk
-            .team(selected)
-            .filter(|t| t.setup.automated)
-            .map(Team::manager);
-        self.agents.team = manager.or_else(|| {
-            desk.teams
-                .iter()
-                .rev()
-                .find(|t| t.setup.automated)
-                .map(Team::manager)
-        });
+        let manager = desk.team(selected).map(Team::manager);
+        self.agents.team = manager.or_else(|| desk.teams.last().map(Team::manager));
         self.agents.project = desk.new_directory();
-        self.agents.available = Provider::ALL
-            .into_iter()
-            .filter(|p| p.executable().is_some())
-            .collect();
-        let preferred = if self.agents.available.contains(&Provider::Codex) {
-            Provider::Codex
-        } else if self.agents.available.contains(&Provider::Claude) {
-            Provider::Claude
+        self.agents.available = desk.providers();
+        if !self.agents.created || self.agents.missing().is_some() {
+            let first = self.agents.available.first().copied();
+            let first = first.unwrap_or(Provider::Codex);
+            self.agents.setup = Setup::new(first, &[first; 2]);
+        }
+        self.agents.member = 0;
+        self.agents.skill = if self.agents.available.is_empty() || desk.has_skill() {
+            Skill::Known
         } else {
-            Provider::Codex
-        };
-        self.agents.setup = Setup {
-            manager: preferred,
-            worker: preferred,
-            ..Default::default()
+            Skill::Offered
         };
         self.show_menu(Menu::Agents, desk);
+        // Whatever was written there is saved by now.
+        self.agents.page = Page::Open;
         self.agent_page(
             if setup {
                 Page::Setup
@@ -106,7 +163,16 @@ impl View {
     }
 
     fn agent_page(&mut self, page: Page, desk: &Workspace) {
+        self.save_draft();
         self.agents.page = page;
+        self.edit = match page {
+            Page::Map(manager) => {
+                self.reset_map();
+                let draft = self.agents.drafts.remove(&manager);
+                draft.unwrap_or_else(menu::Editor::message)
+            }
+            _ => menu::Editor::default(),
+        };
         self.hover = None;
         self.menu_scroll = Default::default();
         self.choice = match page {
@@ -133,11 +199,9 @@ impl View {
         let link = matches!(start, Start::Interactive(_))
             && (desk.terms[&source].cli.is_some() || desk.member(source).is_some());
         self.hide_menu(desk);
-        match desk.start_agent(start, dir, draw::viewport(desk, w)) {
+        let parent = link.then_some(source);
+        match desk.start_agent(start, parent, dir, draw::viewport(desk, w)) {
             Ok(new) => {
-                if link {
-                    desk.agent_parents.insert(new, source);
-                }
                 self.change_tab(new, desk);
                 self.zoomed = false;
                 self.reveal_tab = true;
@@ -180,31 +244,48 @@ impl View {
         match hit {
             Hit::Page(page) => self.agent_page(page, desk),
             Hit::Open(p) => self.start_agent(Start::Interactive(p), w, desk),
-            Hit::Provider(manager, provider) => {
-                if manager {
-                    self.agents.setup.manager = provider;
-                } else {
-                    self.agents.setup.worker = provider;
+            Hit::Skill => match desk.install_skill() {
+                Ok(()) => self.agents.skill = Skill::Added,
+                Err(error) => {
+                    desk.alert = Some(error.to_string());
+                    self.hide_menu(desk);
                 }
-                self.choice = usize::from(!manager);
+            },
+            Hit::Member(number) => self.select_spot(Spot::Member(number)),
+            Hit::Assign(provider) => {
+                let member = self.agents.member;
+                self.agents.setup.assign(member, provider);
+                self.select_spot(Spot::Member(member));
             }
-            Hit::Count(n) => {
-                self.agents.setup.count = n.clamp(1, MAX_WORKERS);
-                self.choice = 2;
+            Hit::AddWorker => {
+                if self.agents.setup.add_worker() {
+                    self.select_spot(Spot::Member(self.agents.setup.workers().len()));
+                }
+            }
+            Hit::RemoveWorker(number) => {
+                if self.agents.setup.remove_worker(number) {
+                    let last = self.agents.setup.workers().len();
+                    self.select_spot(Spot::Member(number.min(last)));
+                }
             }
             Hit::Automated(value) => {
                 self.agents.setup.automated = value;
                 self.agents.setup.edits = false;
-                self.choice = 3;
+                self.select_spot(Spot::Mode);
             }
             Hit::Edits(value) => {
                 self.agents.setup.edits = value;
-                self.choice = 4;
+                self.select_spot(Spot::Access);
+            }
+            Hit::Worktrees(value) => {
+                self.agents.setup.worktrees = value;
+                self.select_spot(Spot::Worktrees);
             }
             Hit::Create => {
                 if let Some(missing) = self.agents.missing() {
                     self.flash(format!("Install {} on PATH first", missing.command()), cx);
                 } else {
+                    self.agents.created = true;
                     self.start_agent(Start::Team(self.agents.setup), w, desk);
                 }
             }
@@ -232,6 +313,14 @@ impl View {
                 }
             }
             Hit::Stop(id) => desk.stop_team(id, cx),
+            Hit::Write => {}
+            Hit::Retry(id) => {
+                if let Err(e) = desk.send_message(id, "/retry", cx) {
+                    self.flash(e.to_string(), cx);
+                }
+            }
+            Hit::Tell => self.tell_member(desk, cx),
+            Hit::Hire(provider) => self.hire(provider, desk, cx),
             Hit::Map(id) => {
                 if self.single.is_some() {
                     return;
@@ -246,6 +335,52 @@ impl View {
         cx.notify();
     }
 
+    fn select_spot(&mut self, spot: Spot) {
+        let spots = spots(&self.agents.setup);
+        self.choice = spots.iter().position(|&s| s == spot).unwrap_or(0);
+        if let Spot::Member(number) = spot {
+            self.agents.member = number;
+        }
+    }
+
+    /// The next CLI on this computer for the selected member.
+    fn next_provider(&self, back: bool) -> Option<Provider> {
+        let now = self.agents.setup.member(self.agents.member);
+        self.other_provider(Some(now), back)
+    }
+
+    fn other_provider(&self, now: Option<Provider>, back: bool) -> Option<Provider> {
+        let list = &self.agents.available;
+        let at = list.iter().position(|&p| Some(p) == now);
+        let step = if back { list.len().checked_sub(1)? } else { 1 };
+        list.get(at.map_or(0, |i| (i + step) % list.len())).copied()
+    }
+
+    /// Enter opens the team from anywhere but the row that adds a worker.
+    fn setup_key(&self, k: &Keystroke) -> Option<Hit> {
+        let setup = self.agents.setup;
+        let spot = *spots(&setup).get(self.choice)?;
+        match (k.key.as_str(), spot) {
+            ("enter", Spot::Add) if !k.modifiers.control => Some(Hit::AddWorker),
+            ("enter", _) => Some(Hit::Create),
+            ("left" | "right" | "space", Spot::Member(_)) => {
+                self.next_provider(k.key == "left").map(Hit::Assign)
+            }
+            ("right" | "space", Spot::Add) => Some(Hit::AddWorker),
+            ("left" | "right" | "space", Spot::Mode) => Some(Hit::Automated(!setup.automated)),
+            ("left" | "right" | "space", Spot::Access) => Some(Hit::Edits(!setup.edits)),
+            ("w", _) | ("left" | "right" | "space", Spot::Worktrees) => {
+                Some(Hit::Worktrees(!setup.worktrees))
+            }
+            ("space", Spot::Create) => Some(Hit::Create),
+            ("backspace" | "delete", Spot::Member(number)) if number > 0 => {
+                Some(Hit::RemoveWorker(number))
+            }
+            ("+" | "=", _) => Some(Hit::AddWorker),
+            _ => None,
+        }
+    }
+
     pub(super) fn launcher_key(
         &mut self,
         k: &Keystroke,
@@ -254,6 +389,9 @@ impl View {
         cx: &mut Context<Workspace>,
     ) {
         let key = k.key.as_str();
+        if self.agents.writes().is_some() && self.map_key(k, w, desk, cx) {
+            return;
+        }
         if key == "escape" || (key == "g" && k.modifiers.control) {
             self.hide_menu(desk);
             return;
@@ -275,58 +413,110 @@ impl View {
         let team = self.agents.team.and_then(|id| desk.team(id));
         let count = match self.agents.page {
             Page::Open => self.agents.available.len(),
-            Page::Setup => 5 + usize::from(self.agents.setup.automated),
-            Page::Map(_) => team.map_or(0, |t| t.members.len()),
+            Page::Setup => spots(&self.agents.setup).len(),
+            Page::Map(manager) => team.map_or(0, |t| {
+                t.members.len() + usize::from(desk.hiring(manager).is_some())
+            }),
         };
         if count == 0 {
             return;
         }
         match key {
+            "up" | "down" if self.agents.writes().is_some() => {
+                let step = if key == "up" { count - 1 } else { 1 };
+                self.choice = (self.choice + step) % count;
+                self.scroll_talk(f32::MIN);
+            }
             "up" => self.choice = (self.choice + count - 1) % count,
             "down" => self.choice = (self.choice + 1) % count,
             "home" => self.choice = 0,
             "end" => self.choice = count - 1,
-            "enter" | "space" | "left" | "right" => {
-                let setup = self.agents.setup;
+            _ => {
+                let open = matches!(key, "enter" | "space");
                 let action = match self.agents.page {
-                    Page::Open => self
-                        .agents
-                        .available
-                        .get(self.choice)
-                        .copied()
-                        .map(Hit::Open),
-                    Page::Setup if key == "enter" && k.modifiers.control => Some(Hit::Create),
-                    Page::Setup => match self.choice {
-                        0 => Some(Hit::Provider(true, setup.manager.other())),
-                        1 => Some(Hit::Provider(false, setup.worker.other())),
-                        2 => Some(Hit::Count(if key == "left" {
-                            (setup.count + MAX_WORKERS - 2) % MAX_WORKERS + 1
-                        } else {
-                            setup.count % MAX_WORKERS + 1
-                        })),
-                        3 => Some(Hit::Automated(!setup.automated)),
-                        4 if setup.automated => Some(Hit::Edits(!setup.edits)),
-                        _ if key == "enter" || key == "space" => Some(Hit::Create),
-                        _ => None,
-                    },
-                    Page::Map(_) => team
-                        .and_then(|t| t.members.get(self.choice))
-                        .map(|n| Hit::Focus(n.pane)),
+                    Page::Setup => self.setup_key(k),
+                    Page::Open if key == "s" && self.agents.skill == Skill::Offered => {
+                        Some(Hit::Skill)
+                    }
+                    Page::Open if open => {
+                        let provider = self.agents.available.get(self.choice);
+                        provider.copied().map(Hit::Open)
+                    }
+                    _ => None,
                 };
                 if let Some(action) = action {
                     self.agent_click(action, w, desk, cx);
                 }
             }
-            _ => {}
+        }
+        if self.agents.page == Page::Setup
+            && let Some(&Spot::Member(number)) = spots(&self.agents.setup).get(self.choice)
+        {
+            self.agents.member = number;
         }
     }
 }
 
-fn status(node: &Member, t: Theme) -> u32 {
-    match node.phase {
-        Phase::Failed => mix(t.text(), t.ansi[1], 0.7),
-        Phase::Done => mix(t.text(), t.ansi[2], 0.74),
-        phase if phase.active() => t.accent,
-        _ => t.secondary(0.56),
+/// What an agent is doing, whichever way it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Doing {
+    Absent,
+    Ready,
+    Done,
+    Working,
+    Failed,
+    /// Only the user can continue this.
+    Waiting,
+}
+
+fn doing(desk: &Workspace, id: Id) -> Doing {
+    if let Some(member) = desk.managed_member(id) {
+        return match member.phase {
+            Phase::Done => Doing::Done,
+            Phase::Blocked => Doing::Waiting,
+            Phase::Failed | Phase::Skipped | Phase::Incomplete => Doing::Failed,
+            phase if phase.active() => Doing::Working,
+            _ => Doing::Ready,
+        };
+    }
+    let Some(term) = desk.terms.get(&id).filter(|t| t.cli.is_some()) else {
+        return Doing::Absent;
+    };
+    if term.refuses() {
+        return Doing::Waiting;
+    }
+    match term.program.state {
+        Some(State::Blocked) => Doing::Waiting,
+        Some(State::Working) => Doing::Working,
+        Some(State::Done) => Doing::Done,
+        Some(State::Error) => Doing::Failed,
+        _ => Doing::Ready,
+    }
+}
+
+/// The same with words.
+fn activity(desk: &Workspace, member: &Member) -> (Doing, String) {
+    let doing = doing(desk, member.pane);
+    let text = if desk.managed_member(member.pane).is_some() {
+        if member.detail.is_empty() || !member.phase.active() {
+            member.phase.label().into()
+        } else {
+            member.detail.clone()
+        }
+    } else if doing == Doing::Absent {
+        "Not running".into()
+    } else {
+        desk.agent_status(member.pane)
+    };
+    (doing, text)
+}
+
+fn status_color(doing: Doing, t: Theme, selected: bool) -> u32 {
+    match doing {
+        Doing::Absent | Doing::Ready => t.dim(selected),
+        Doing::Done => mix(t.text(), t.ansi[2], 0.74),
+        Doing::Working => t.accent,
+        Doing::Failed => mix(t.text(), t.ansi[1], 0.7),
+        Doing::Waiting => mix(t.text(), t.ansi[3], 0.8),
     }
 }

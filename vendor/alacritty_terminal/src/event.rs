@@ -54,6 +54,9 @@ pub enum Event {
     /// Terminal bell ring.
     Bell,
 
+    /// A program reported its status, or an earlier report no longer applies.
+    ProgramStatus,
+
     /// Shutdown request.
     Exit,
 
@@ -76,6 +79,7 @@ impl Debug for Event {
             Event::ResetTitle => write!(f, "ResetTitle"),
             Event::Wakeup => write!(f, "Wakeup"),
             Event::Bell => write!(f, "Bell"),
+            Event::ProgramStatus => write!(f, "ProgramStatus"),
             Event::Exit => write!(f, "Exit"),
             Event::ChildExit(status) => write!(f, "ChildExit({status:?})"),
         }
@@ -105,6 +109,16 @@ pub trait OnResize {
 
 /// Event Loop for notifying the renderer about terminal events.
 pub trait EventListener {
+    /// The terminal has parsed output of the PTY. It is still locked, so nothing can come in
+    /// between. `settled` is false in the middle of a sequence or a synchronized update. Without
+    /// any bytes, such an update has timed out.
+    #[inline]
+    fn parsed(&self, _term: &mut crate::Term<Self>, _bytes: &[u8], _settled: bool)
+    where
+        Self: Sized,
+    {
+    }
+
     fn send_event(&self, _event: Event) {}
 
     /// Is the original interactive shell in control of the terminal?

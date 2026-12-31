@@ -1,350 +1,400 @@
-use super::*;
+use super::{
+    graph::{SIGN, Tree, draw_sign},
+    *,
+};
+
+const BAR: f32 = FIELD;
+/// The words above the two lists of the builder.
+const HEAD: f32 = 24.;
 
 impl View {
     pub(in crate::view) fn draw_launcher(&mut self, desk: &Workspace, p: &mut Paint) {
-        let area = self.size.inset(9.);
-        let t = p.theme;
+        let area = self.size.inset(6.);
         let page = self.agents.page;
-        let (width, height) = match page {
-            Page::Open => (414., 140. + self.agents.available.len().max(2) as f32 * 41.),
-            Page::Setup => (
-                450.,
-                if self.agents.setup.automated {
-                    410.
-                } else {
-                    366.
-                },
-            ),
-            Page::Map(manager) => {
-                let n = desk.team(manager).map_or(0, |team| team.members.len());
-                (624., 164. + 72. * (n.saturating_sub(1).max(2) as f32))
-            }
+        let team = match page {
+            Page::Map(manager) => desk.team(manager),
+            _ => None,
         };
-        let target = area.center(width, height).clamp_inside(area);
+        let count = self.agents.available.len();
+        let top = BAR + 1. + GUTTER;
+        let offered = page == Page::Open && self.agents.skill != Skill::Known;
+        let foot = if offered { BAR } else { 0. };
+        let (width, height) = match page {
+            Page::Open => (440., count.max(2) as f32 * ROW + GUTTER + foot),
+            Page::Setup => (
+                560.,
+                HEAD + self.builder_rows() as f32 * ROW + 10. + 2. * BAR,
+            ),
+            Page::Map(_) => (680., team.map_or(80., |team| self.map_height(team, desk))),
+        };
+        let mut target = area.center(width, top + height);
+        // The upper edge stays in place while the pages change below it.
+        target.y = self.drop(area);
+        let target = target.clamp_inside(area);
         let pop = self.motion.animate(
             Key::Menu,
-            Pose::new(target.offset(0., 7.), 0., 0.),
+            Pose::new(target.offset(0., -6.), 0., 0.),
             Pose::new(target, 1., 1.),
-            175.,
+            155.,
         );
         let r = pop.rect.rounded();
         self.hit(Target::Dismiss, self.size);
         self.hit(Target::Menu, r);
-        p.alpha = pop.alpha * 0.30;
-        p.round(self.size, p.window_radius, 0x030409);
         p.alpha = pop.alpha;
-        p.popup(r, radius::PANEL, 28., 0.34);
-        let small = r.h < 280.;
-        let pad = if small { 8. } else { 13. };
-        let top = Rect::new(
-            r.x + pad,
-            r.y + pad,
-            r.w - 2. * pad,
-            if small { 28. } else { 34. },
-        );
-        let pages = self.agents.pages().collect::<Vec<_>>();
-        // A single traveling selection keeps each page in the same place
-        // while the surrounding panel grows into the full connection map.
-        let segment = |i: usize| {
-            let width = (top.w - 4.) / pages.len() as f32;
-            Rect::new(top.x + 2. + width * i as f32, top.y + 2., width, top.h - 4.)
-        };
-        p.round(
-            Rect::new(top.x + 3., top.bottom() - 1., top.w - 6., 1.),
-            0.,
-            t.ink(0.16),
-        );
-        let chosen = segment(pages.iter().position(|v| *v == page).unwrap_or(0));
-        let thumb = Rect::new(chosen.x + 5., top.bottom() - 2., chosen.w - 10., 2.);
-        let thumb = self.motion.rect(Key::Segment(100), thumb, thumb, 170.);
-        p.round(thumb, 1., t.text());
-        for (i, &choice) in pages.iter().enumerate() {
-            let hit = Target::Agent(Hit::Page(choice));
-            let label = match choice {
-                Page::Open => "Open CLI",
-                Page::Setup => "New team",
-                Page::Map(_) => "Team map",
-            };
-            let color = if page == choice || self.hover == Some(hit) {
-                t.text()
-            } else {
-                t.secondary(0.72)
-            };
-            self.hit(hit, segment(i));
-            p.centered(
-                segment(i),
-                label,
-                if small { 12. } else { 13. },
-                W::MEDIUM,
-                color,
-            );
-        }
-        let title_h = if small { 0. } else { 48. };
-        let hint_h = if r.h >= 320. || (matches!(page, Page::Map(_)) && !small) {
-            34.
-        } else {
-            0.
-        };
-        let x = r.x + pad;
-        let y = top.bottom() + title_h + if small { 5. } else { 0. };
-        let body = Rect::new(
-            x,
-            y,
-            r.w - 2. * pad,
-            (r.bottom() - pad - hint_h - y).max(0.),
-        );
-        if !small {
-            let title = Rect::new(x + 6., top.bottom() + 2., body.w - 12., title_h - 2.);
-            let (label, folder) = match page {
-                Page::Open => ("Open in", &self.agents.project),
-                Page::Setup => ("Team in", &self.agents.project),
-                Page::Map(id) => (
-                    "Team in",
-                    desk.team(id)
-                        .map_or(&self.agents.project, |team| &team.directory),
-                ),
-            };
-            let name = crate::terminal::short_path(folder);
-            let w = p.text(title, label, 13., W::NORMAL, t.secondary(0.69)) + 6.;
-            p.identifier(
-                Rect::new(title.x + w, title.y, title.w - w, title.h),
-                &name,
-                13.,
-                W::MEDIUM,
-                t.text(),
-            );
-        }
-        let mut hint = match page {
-            Page::Open if self.agents.available.is_empty() => "",
-            Page::Open => "↑ ↓   Choose        Enter   Open        Tab   New team",
-            Page::Setup if !self.agents.setup.automated => "Each tab runs its CLI in your shell.",
-            Page::Setup if self.agents.setup.edits => {
-                "Workers may change files in this shared directory."
-            }
-            Page::Setup => "The manager assigns work and collects replies.",
-            Page::Map(_) => "Choose a thread to view its conversation.",
-        };
-        match page {
-            Page::Open => self.draw_agent_list(body, p),
-            Page::Setup => self.draw_team_setup(body, p),
-            Page::Map(manager) => {
-                if let Some(team) = desk.team(manager) {
-                    self.draw_team_graph(body, team, desk.reduced_motion, p);
-                    hint = if team.setup.edits {
-                        "Workers can edit    ·    Select a thread to open it"
-                    } else {
-                        "Read only    ·    Select a thread to open it"
-                    };
-                } else {
-                    p.centered(
-                        body,
-                        "This team has ended",
-                        14.,
-                        W::MEDIUM,
-                        t.secondary(0.72),
-                    );
+        p.surface(r);
+        let folder = team.map_or(&self.agents.project, |team| &team.directory);
+        let bar = Rect::new(r.x, r.y, r.w, BAR);
+        self.draw_pages(bar, &crate::terminal::short_path(folder), p);
+        p.rule(r.x + 1., r.y + BAR, r.w - 2.);
+        let body = Rect::new(r.x, r.y + top, r.w, (r.h - top).max(0.));
+        p.clip(r, |p| match page {
+            Page::Open => {
+                let list = Rect::new(
+                    r.x + GUTTER,
+                    body.y,
+                    r.w - 2. * GUTTER,
+                    (body.h - GUTTER - foot).max(0.),
+                );
+                self.draw_agent_list(list, p);
+                if offered {
+                    let line = Rect::new(r.x, r.bottom() - BAR, r.w, BAR);
+                    self.draw_skill(line, p);
                 }
             }
-        }
-        if hint_h > 0. {
-            let footer = Rect::new(body.x + 6., body.bottom() + 5., body.w - 12., hint_h - 2.);
-            p.text(footer, hint, 12., W::NORMAL, t.secondary(0.68));
-        }
+            Page::Setup => self.draw_builder(body, p),
+            Page::Map(_) => match team {
+                Some(team) => self.draw_map_page(body, team, desk, p),
+                None => {
+                    let line = Rect::new(r.x + INSET, body.y, r.w - 2. * INSET, ROW);
+                    p.body(line, "This team has ended", p.theme.dim(false));
+                }
+            },
+        });
         p.alpha = 1.;
+    }
+
+    /// Below the agents, for those that run outside of a team.
+    fn draw_skill(&mut self, r: Rect, p: &mut Paint) {
+        let t = p.theme;
+        p.rule(r.x + 1., r.y, r.w - 2.);
+        let row = Rect::new(
+            r.x + GUTTER,
+            r.y + 1. + GUTTER,
+            r.w - 2. * GUTTER,
+            r.h - 1. - 2. * GUTTER,
+        );
+        let line = Rect::new(r.x + INSET, row.y, r.w - 2. * INSET, row.h);
+        if self.agents.skill == Skill::Added {
+            let check = Rect::new(line.x, line.y, SIGN, line.h);
+            p.icon(Icon::Check, check, 14., t.dim(false));
+            let text = Rect::new(line.x + SIGN + 9., line.y, line.w - SIGN - 9., line.h);
+            p.body(text, "Skill installed", t.dim(false));
+            return;
+        }
+        let hit = Target::Agent(Hit::Skill);
+        self.hit(hit, row);
+        if self.hover == Some(hit) {
+            p.hovered(row);
+        }
+        let left = p.note_end(line, "S", t.dim(false));
+        p.body(Rect { w: left, ..line }, "Install agent skill", t.text());
+    }
+
+    /// The pages by name, with the folder beside them.
+    fn draw_pages(&mut self, r: Rect, folder: &str, p: &mut Paint) {
+        let t = p.theme;
+        let pages: Vec<_> = self.agents.pages().collect();
+        let label = |page: &Page| match page {
+            Page::Open => "Open agent",
+            Page::Setup => "New team",
+            Page::Map(_) => "Team map",
+        };
+        let pad = INSET - 6.;
+        let widths = pages.iter().map(|page| {
+            let text = p.measure(label(page), TEXT, W::NORMAL).ceil() + 1.;
+            text + 2. * pad
+        });
+        let widths: Vec<_> = widths.collect();
+        let scale = ((r.w - 12.) / widths.iter().sum::<f32>()).min(1.);
+        let mut x = r.x + 6.;
+        let mut slots = vec![];
+        for width in widths {
+            slots.push(Rect::new(x, r.y + 7., width * scale, r.h - 14.));
+            x += width * scale + 2.;
+        }
+        let at = pages.iter().position(|page| *page == self.agents.page);
+        // Relative, since the whole panel moves and grows as well.
+        let chosen = slots[at.unwrap_or(0)].offset(-r.x, -r.y);
+        let thumb = self.motion.rect(Key::Segment(100), chosen, chosen, 130.);
+        p.selected(thumb.offset(r.x, r.y).rounded());
+        for (page, slot) in pages.iter().zip(slots) {
+            let hit = Target::Agent(Hit::Page(*page));
+            self.hit(hit, slot);
+            let lit = self.agents.page == *page || self.hover == Some(hit);
+            let color = if lit { t.text() } else { t.dim(false) };
+            p.centered(slot, label(page), TEXT, W::NORMAL, color);
+        }
+        let space = r.right() - INSET - x - 16.;
+        if space > 60. {
+            let width = (p.measure(folder, NOTE, W::NORMAL).ceil() + 1.).min(space);
+            let slot = Rect::new(r.right() - INSET - width, r.y, width, r.h);
+            p.identifier(slot, folder, NOTE, W::NORMAL, t.dim(false));
+        }
     }
 
     fn draw_agent_list(&mut self, r: Rect, p: &mut Paint) {
         let count = self.agents.available.len();
+        let t = p.theme;
         if count == 0 {
-            p.centered(
-                r.offset(0., -12.),
-                "No agent CLI found on PATH",
-                14.,
-                W::MEDIUM,
-                p.theme.text(),
-            );
-            p.centered(
-                r.offset(0., 13.),
-                "Install Codex or Claude Code to get started.",
-                12.,
-                W::NORMAL,
-                p.theme.secondary(0.76),
-            );
+            let line = Rect::new(r.x + INSET - GUTTER, r.y, r.w - 2. * INSET, ROW);
+            p.body(line, "No agent CLI found on PATH", t.text());
+            let hint = "Install Codex, Claude Code or OpenCode to get started.";
+            p.note(line.offset(0., 22.), hint, t.dim(false));
             return;
         }
-        let rows = ((r.h / 28.).floor() as usize).clamp(1, count);
-        let row = r.h / rows as f32;
+        let rows = ((r.h / ROW).round() as usize).clamp(1, count);
         self.choice = self.choice.min(count - 1);
         let first = self.menu_scroll.reveal(self.choice, count, rows);
-        let t = p.theme;
-        let line = |i: usize| Rect::new(r.x, r.y + i as f32 * row, r.w, row);
-        let selection = line(self.choice - first);
-        let target = Pose::new(selection, 1., 0.);
-        let focus = self.motion.animate(Key::Choice, target, target, 110.).rect;
-        p.round(focus, radius::CONTROL, t.ink(0.135));
+        let line = |i: usize| Rect::new(r.x, r.y + i as f32 * ROW, r.w, ROW);
+        let target = line(self.choice - first).offset(-r.x, -r.y);
+        let focus = self.motion.rect(Key::Choice, target, target, 90.);
+        p.selected(focus.offset(r.x, r.y));
         for i in 0..rows {
             let provider = self.agents.available[first + i];
             let frame = line(i);
             let here = i + first == self.choice;
             let hit = Target::Agent(Hit::Open(provider));
-            let hot = self.hover == Some(hit);
             self.hit(hit, frame);
-            if hot && !here {
-                p.round(frame, radius::CONTROL, t.ink(0.105));
+            if self.hover == Some(hit) && !here {
+                p.hovered(frame);
             }
-            let color = if here || hot { t.text() } else { t.ink(0.88) };
-            let reserve = if frame.w >= 248. { 132. } else { 52. };
-            let name = Rect::new(frame.x + 12., frame.y, frame.w - reserve, frame.h);
-            p.text(
-                name,
-                provider.label(),
-                14.,
-                if here { W::SEMIBOLD } else { W::MEDIUM },
-                color,
-            );
-            if here || hot {
-                if frame.w >= 248. {
-                    let label = provider.command();
-                    let w = p.measure(label, 12., W::NORMAL).ceil() + 2.;
-                    p.text(
-                        Rect::new(frame.right() - 40. - w, frame.y, w, frame.h),
-                        label,
-                        12.,
-                        W::NORMAL,
-                        t.secondary(0.73),
-                    );
-                }
-                p.icon(
-                    Icon::Return,
-                    Rect::new(frame.right() - 38., frame.y, 34., frame.h),
-                    16.,
-                    t.secondary(0.84),
-                );
-            }
+            let sign = Rect::new(frame.x + INSET - GUTTER, frame.y, SIGN, frame.h);
+            draw_sign(p, sign, provider);
+            let x = sign.right() + 9.;
+            let text = Rect::new(x, frame.y, frame.right() - INSET + GUTTER - x, frame.h);
+            let left = p.note_end(text, provider.command(), t.dim(here));
+            p.body(Rect { w: left, ..text }, provider.label(), t.text());
         }
-        self.menu_scroll.draw_thumb(p, r, row);
+        self.menu_scroll.draw_thumb(p, r, ROW);
     }
 
-    fn draw_team_setup(&mut self, r: Rect, p: &mut Paint) {
+    /// Both lists of the builder keep their place while the team grows.
+    fn builder_rows(&self) -> usize {
+        (MAX_WORKERS + 1).max(self.agents.available.len())
+    }
+
+    /// The new team looks the way its map will, next to the CLIs for whoever
+    /// is selected in it.
+    fn draw_builder(&mut self, r: Rect, p: &mut Paint) {
         let t = p.theme;
         let setup = self.agents.setup;
-        let gap = if r.h < 190. { 3. } else { 7. };
-        let fields = if setup.automated { 5 } else { 4 };
-        let height = ((r.h - fields as f32 * gap) / (fields + 1) as f32).max(1.);
-        let row = |i| Rect::new(r.x, r.y + i as f32 * (height + gap), r.w, height);
-        let small = r.w < 345. || height < 30.;
-        let font = if small { 12. } else { 13. };
-        let edge = if small { 80. } else { 126. };
-        for (i, label) in ["Manager", "Workers", "Count", "Mode", "Access"]
-            .into_iter()
-            .take(fields)
-            .enumerate()
-        {
-            let box_ = row(i);
-            let control = Rect::new(box_.x + edge, box_.y, box_.w - edge - 2., box_.h);
-            let fg = if self.choice == i {
-                t.text()
-            } else {
-                t.secondary(0.75)
-            };
-            p.text(
-                Rect::new(box_.x + 6., box_.y, edge - 6., box_.h),
-                label,
-                font,
-                W::MEDIUM,
-                fg,
-            );
-            if i == self.choice {
-                p.round(
-                    Rect::new(box_.x - 3., box_.cy() - 6., 2., 12.),
-                    1.,
-                    t.accent,
-                );
+        let spots = spots(&setup);
+        self.choice = self.choice.min(spots.len() - 1);
+        let spot = spots[self.choice];
+        let foot = Rect::new(r.x, r.bottom() - BAR, r.w, BAR);
+        let lists = Rect::new(
+            r.x + GUTTER,
+            r.y + HEAD,
+            r.w - 2. * GUTTER,
+            (foot.y - BAR - r.y - HEAD - 4.).max(0.),
+        );
+        let middle = (lists.x + lists.w * 0.56).round();
+        let left = Rect {
+            w: middle - GUTTER - lists.x,
+            ..lists
+        };
+        let right = Rect::new(
+            middle + 1. + GUTTER,
+            lists.y,
+            lists.right() - middle - 1. - GUTTER,
+            lists.h,
+        );
+        let role = |number| match number {
+            0 => "Manager".into(),
+            n => format!("Worker {n}"),
+        };
+        let head = |r: Rect| Rect::new(r.x + INSET - GUTTER, r.y - HEAD, r.w - 20., HEAD - 4.);
+        p.note(head(left), "Team", t.dim(false));
+        let whose = format!("{} runs", role(self.agents.member));
+        p.note(head(right), &whose, t.dim(false));
+        let rule = Rect::new(middle, r.y - GUTTER, 1., foot.y - r.y + GUTTER);
+        p.tint(rule, 0., parts::EDGE);
+
+        let workers = setup.workers().len();
+        let full = workers == MAX_WORKERS;
+        let tree = Tree::new(left, workers + 1 + usize::from(!full));
+        let member = tree.rows[self.agents.member];
+        let place = match spot {
+            Spot::Add => tree.rows[workers + 1],
+            _ => member,
+        };
+        let place = place.offset(-r.x, -r.y);
+        let focus = self.motion.rect(Key::Choice, place, place, 90.);
+        if matches!(spot, Spot::Member(_) | Spot::Add) {
+            p.selected(focus.offset(r.x, r.y));
+        } else {
+            p.hovered(member);
+        }
+        let names = p.measure("Worker 4", TEXT, W::NORMAL).ceil() + 14.;
+        for number in 0..=workers {
+            let row = tree.rows[number];
+            let hit = Target::Agent(Hit::Member(number));
+            let remove = Target::Agent(Hit::RemoveWorker(number));
+            let here = number == self.agents.member;
+            let hot = self.hover == Some(hit) || self.hover == Some(remove);
+            self.hit(hit, row);
+            if hot && !here {
+                p.hovered(row);
             }
-            let count = if i == 2 { MAX_WORKERS } else { 2 };
-            let piece = (control.w - 4.) / count as f32;
-            for n in 0..count {
-                let segment = Rect::new(
-                    control.x + 2. + piece * n as f32,
-                    control.y + 2.,
-                    piece,
-                    control.h - 4.,
-                );
-                let provider = [Provider::Codex, Provider::Claude][n.min(1)];
-                let (item, selected, hit) = match i {
-                    0 | 1 => (
-                        ["Codex", "Claude"][n].to_owned(),
-                        (if i == 0 { setup.manager } else { setup.worker }) == provider,
-                        Hit::Provider(i == 0, provider),
-                    ),
-                    2 => ((n + 1).to_string(), n + 1 == setup.count, Hit::Count(n + 1)),
-                    3 => (
-                        ["CLI tabs", "Automated"][n].to_owned(),
-                        setup.automated == (n == 1),
-                        Hit::Automated(n == 1),
-                    ),
-                    _ => (
-                        ["Read only", "Edit files"][n].to_owned(),
-                        setup.edits == (n == 1),
-                        Hit::Edits(n == 1),
-                    ),
-                };
-                let hit = Target::Agent(hit);
-                self.hit(hit, segment);
-                if selected {
-                    let pose = Pose::new(segment, 1., 0.);
-                    let mark = self
-                        .motion
-                        .animate(Key::Segment(101 + i), pose, pose, 145.)
-                        .rect;
-                    p.round(mark, radius::SMALL, t.ink(0.165));
-                } else if self.hover == Some(hit) {
-                    p.round(segment, radius::SMALL, t.ink(0.08));
-                }
-                let color = if selected {
-                    t.text()
-                } else {
-                    t.secondary(0.68)
-                };
-                p.centered(segment, &item, font, W::MEDIUM, color);
+            let provider = setup.member(number);
+            let sign = tree.sign(number);
+            draw_sign(p, sign, provider);
+            let mut text = Rect::new(sign.right() + 9., row.y, names, row.h);
+            p.body(text, &role(number), t.text());
+            // In one column below each other, although the manager is further left.
+            text.x = tree.sign(1).right() + 9. + names;
+            text.w = row.right() - 30. - text.x;
+            p.body(text, provider.label(), t.dim(here));
+            if number > 0 && workers > 1 && (hot || here) {
+                let slot = Rect::new(row.right() - 24., row.cy() - 10., 20., 20.).rounded();
+                self.icon_button(p, slot, Icon::Remove, remove);
             }
         }
-        let button = row(fields);
-        let hit = Target::Agent(Hit::Create);
-        if let Some(missing) = self.agents.missing() {
-            p.round(button, radius::CONTROL, t.ink(0.12));
-            p.centered(
-                button,
-                &format!("Install {} to continue", missing.command()),
-                font,
-                W::MEDIUM,
-                t.secondary(0.73),
-            );
-        } else {
-            let hover = self.hover == Some(hit) || self.choice == fields;
-            let bg = if hover { t.text() } else { t.ink(0.91) };
-            p.round(button, radius::CONTROL, bg);
-            p.centered(
-                button,
-                if setup.automated {
-                    "Create automated team"
-                } else {
-                    "Open terminals"
-                },
-                font,
-                W::SEMIBOLD,
-                t.background,
-            );
-            if button.w > 310. {
-                p.text(
-                    Rect::new(button.right() - 62., button.y, 56., button.h),
-                    "Ctrl ↵",
-                    12.,
-                    W::MEDIUM,
-                    mix(t.background, bg, 0.26),
-                );
+        if !full {
+            let row = tree.rows[workers + 1];
+            let hit = Target::Agent(Hit::AddWorker);
+            let hot = self.hover == Some(hit);
+            self.hit(hit, row);
+            if hot && spot != Spot::Add {
+                p.hovered(row);
             }
-            self.hit(hit, button);
+            let sign = tree.sign(workers + 1);
+            let lit = hot || spot == Spot::Add;
+            let color = if lit { t.text() } else { t.dim(false) };
+            p.icon(Icon::Plus, sign, 13., color);
+            let x = sign.right() + 9.;
+            let text = Rect::new(x, row.y, row.right() - x - 8., row.h);
+            p.body(text, "Add worker", color);
+        }
+        self.draw_providers(right, p);
+        p.rule(r.x + 1., foot.y, r.w - 2.);
+        let row = foot.offset(0., -BAR);
+        p.rule(r.x + 1., row.y, r.w - 2.);
+        let items = [
+            ("Shared folder", Target::Agent(Hit::Worktrees(false))),
+            ("Git worktrees", Target::Agent(Hit::Worktrees(true))),
+        ];
+        let width = p.values_width(&items).min(row.w - 12.);
+        let slot = Rect::new(row.x + 6., row.y + 7., width, 26.);
+        if spot == Spot::Worktrees {
+            p.hovered(slot.inset(-2.));
+        }
+        self.values(
+            p,
+            slot,
+            &items,
+            usize::from(setup.worktrees),
+            Key::Segment(104),
+            row,
+        );
+        p.note_end(
+            Rect::new(
+                slot.right() + 8.,
+                row.y,
+                row.right() - slot.right() - 22.,
+                row.h,
+            ),
+            if setup.worktrees {
+                "One branch per worker from HEAD"
+            } else {
+                "All workers use the same files"
+            },
+            t.dim(false),
+        );
+        self.draw_create(foot, spot, p);
+    }
+
+    /// The CLIs on this computer, with a check at the one the member uses.
+    fn draw_providers(&mut self, r: Rect, p: &mut Paint) {
+        let t = p.theme;
+        let current = self.agents.setup.member(self.agents.member);
+        let list = self.agents.available.clone();
+        if list.is_empty() {
+            let line = Rect::new(r.x + INSET - GUTTER, r.y, r.w - 20., ROW);
+            p.body(line, "No agent CLI found on PATH", t.dim(false));
+            return;
+        }
+        let row = (r.h / list.len() as f32).min(ROW);
+        for (i, provider) in list.into_iter().enumerate() {
+            let frame = Rect::new(r.x, r.y + i as f32 * row, r.w, row);
+            let hit = Target::Agent(Hit::Assign(provider));
+            let hot = self.hover == Some(hit);
+            self.hit(hit, frame);
+            if hot {
+                p.hovered(frame);
+            }
+            let sign = Rect::new(frame.x + INSET - GUTTER, frame.y, SIGN, frame.h);
+            draw_sign(p, sign, provider);
+            let x = sign.right() + 9.;
+            let end = frame.right() - INSET + GUTTER;
+            let text = Rect::new(x, frame.y, end - 22. - x, frame.h);
+            let lit = provider == current || hot;
+            let color = if lit { t.text() } else { t.dim(false) };
+            p.body(text, provider.label(), color);
+            if provider == current {
+                let check = Rect::new(end - 14., frame.y, 14., frame.h);
+                p.icon(Icon::Check, check, 14., t.text());
+            }
+        }
+    }
+
+    fn draw_create(&mut self, r: Rect, spot: Spot, p: &mut Paint) {
+        let t = p.theme;
+        let setup = self.agents.setup;
+        let line = Rect::new(r.x + INSET, r.y, r.w - INSET - 6., r.h);
+        let end = if let Some(missing) = self.agents.missing() {
+            let label = format!("Install {} to continue", missing.command());
+            line.x + p.note_end(line, &label, t.dim(false))
+        } else {
+            let hit = Target::Agent(Hit::Create);
+            let end = self.button(p, line, "Open team", hit, Tone::Main);
+            if spot == Spot::Create {
+                let button = Rect::new(end + 4., line.cy() - BUTTON * 0.5, 0., BUTTON);
+                let width = line.right() - button.x;
+                p.hovered(Rect { w: width, ..button }.rounded());
+            }
+            end
+        };
+        let mut x = r.x + INSET - 8.;
+        let mut choice =
+            |view: &mut Self, p: &mut Paint, key, here, items: [(&str, Hit); 2], at| {
+                let items = items.map(|(label, hit)| (label, Target::Agent(hit)));
+                let width = p.values_width(&items);
+                let slot = Rect::new(x, r.cy() - 12., width, 24.).rounded();
+                if slot.right() > end - 8. {
+                    return;
+                }
+                if here {
+                    p.hovered(slot.inset(-2.));
+                }
+                view.values(p, slot, &items, at, key, slot);
+                x = slot.right() + 12.;
+            };
+        if setup.can_automate() {
+            let items = [
+                ("Live terminals", Hit::Automated(false)),
+                ("Task runner", Hit::Automated(true)),
+            ];
+            let at = usize::from(setup.automated);
+            choice(self, p, Key::Segment(101), spot == Spot::Mode, items, at);
+        }
+        if setup.automated {
+            let items = [
+                ("Read only", Hit::Edits(false)),
+                ("Edit files", Hit::Edits(true)),
+            ];
+            let at = usize::from(setup.edits);
+            choice(self, p, Key::Segment(102), spot == Spot::Access, items, at);
         }
     }
 }

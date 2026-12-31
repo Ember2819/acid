@@ -62,8 +62,14 @@ class Files:
                     return node
                 todo.extend(node["nodes"] + node["floating_nodes"])
 
+        def small():
+            """Until GTK has drawn the new size, its window still covers the app and takes the clicks."""
+            desk.swaymsg(f"[pid={self.process.pid}] floating enable, resize set width 180 px height 120 px, move position 16 70")
+            window = find_window()
+            return all((window[r]["width"], window[r]["height"]) == (180, 120) for r in ("rect", "geometry"))
+
         desk.until("the file manager", find_window)
-        desk.swaymsg(f"[pid={self.process.pid}] floating enable, resize set width 180 px height 120 px, move position 16 70")
+        desk.until("the file manager to become small", small)
         pointer.settle(desk)
         self.focus()
 
@@ -82,14 +88,23 @@ class Files:
 
         n = count("began")
         m = self.mouse
-        m.move(78, 120)
-        time.sleep(0.06)
-        m.press()
-        time.sleep(0.05)
-        m.move(130, 125)
-        time.sleep(0.06)
-        m.move(155, 135)
-        self.desk.until("the file drag to begin", lambda: count("began") > n)
+        # Right after another drag GTK sometimes ignores this gesture, although it gets every event.
+        for _ in range(3):
+            m.move(78, 120)
+            time.sleep(0.06)
+            m.press()
+            time.sleep(0.05)
+            m.move(130, 125)
+            time.sleep(0.06)
+            m.move(155, 135)
+            end = time.monotonic() + 2
+            while count("began") == n and time.monotonic() < end:
+                time.sleep(0.02)
+            if count("began") > n:
+                break
+            m.release()
+            pointer.settle(self.desk)
+        check(count("began") > n, "GTK never began to drag the files")
         time.sleep(0.08)
         if pause:
             self.process.send_signal(signal.SIGSTOP)

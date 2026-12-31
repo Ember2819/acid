@@ -17,6 +17,7 @@ fn scope(text: &str, tab: usize, pane: Option<usize>, mark: Mark) -> bool {
         "" => true,
         "alert" => mark.is_alert(),
         "failed" => mark == Mark::Failed,
+        "waiting" => mark == Mark::Waiting,
         "ready" => mark == Mark::Ready,
         "running" => mark == Mark::Running,
         number => address(number, tab, pane),
@@ -221,32 +222,27 @@ impl View {
             .as_ref()
             .map_or_else(|| self.positions.len(), |filter| filter.visible.len());
         let label = format!("{count} / {}", desk.terms.len());
-        let label_w = p.measure(&label, 12., W::MEDIUM);
+        let label_w = p.measure(&label, 12., W::NORMAL);
         let progress = self.motion.value(Key::GridFilter, 1., 190.);
         let width = (bar.w - 4.).clamp(1., 398.);
-        let area = Rect::new(bar.right() - width, bar.y, width, bar.h).rounded();
+        let area = Rect::new(bar.right() - width, bar.cy() - 14., width, parts::BUTTON).rounded();
         let room = area.x - bar.x - 24.;
         if room > 54. {
-            p.text(
-                Rect::new(bar.x, bar.y, room.min(230.), bar.h),
-                &desk.name,
-                15.,
-                W::SEMIBOLD,
-                t.text(),
-            );
+            let name = Rect::new(bar.x, bar.y, room.min(230.), bar.h);
+            p.title(name, &desk.name, t.text());
         }
         // Keep the caret and count fixed while the field fades in around them.
         let opacity = p.alpha;
         p.alpha *= progress;
-        p.panel(area, radius::CONTROL, t.background, Some(t.ink(0.16)));
+        p.field(area);
         p.alpha = opacity;
         p.icon(
             Icon::Search,
-            Rect::new(area.x + 9., bar.y, 20., bar.h),
-            16.,
-            t.secondary(0.70),
+            Rect::new(area.x + 9., bar.y, 15., bar.h),
+            15.,
+            t.dim(false),
         );
-        let x = area.x + 35.;
+        let x = area.x + 33.;
         let input = Rect::new(x, bar.y, area.right() - x - label_w - 24., bar.h);
         let hint = if input.w > 244. {
             "Filter by title, folder or number"
@@ -259,20 +255,15 @@ impl View {
             self.ime.field = Some(self.edit.draw(p, input, hint));
             self.hit(Target::Menu, area);
         }
-        p.text(
-            Rect::new(area.right() - label_w - 12., bar.y, label_w + 2., bar.h),
-            &label,
-            12.,
-            W::MEDIUM,
-            t.secondary(0.74),
-        );
+        let slot = Rect::new(area.right() - label_w - 12., bar.y, label_w + 2., bar.h);
+        p.note(slot, &label, t.dim(false));
         if count == 0 {
             p.centered(
                 self.size.center((self.size.w - 24.).min(400.), 40.),
                 "No matching terminals",
-                15.,
-                W::MEDIUM,
-                t.secondary(0.7),
+                13.,
+                W::NORMAL,
+                t.dim(false),
             );
         }
     }
@@ -306,6 +297,8 @@ mod tests {
         assert!(!address("1", 12, None));
         assert!(scope("alert", 1, None, Mark::Failed));
         assert!(scope("alert", 2, Some(2), Mark::Ready));
+        assert!(scope("alert", 2, None, Mark::Waiting));
+        assert!(scope("waiting", 2, None, Mark::Waiting));
         assert!(!scope("alert", 3, None, Mark::Running));
         assert!(scope("running", 3, None, Mark::Running));
         assert!(!scope("failed", 3, None, Mark::Ready));

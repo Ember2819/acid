@@ -1,5 +1,6 @@
 //! Inspect one saved workspace at a time. Reading a diagram never opens a
 //! terminal. Browsing its tabs doesn't change the focus saved in the file.
+use super::parts::{GUTTER, INSET};
 use super::*;
 use crate::{
     blueprint::Blueprint,
@@ -35,8 +36,8 @@ struct Diagram {
 }
 
 impl Diagram {
-    fn read(name: &str) -> anyhow::Result<Self> {
-        let (layout, paths) = Blueprint::load(name)?.preview()?;
+    fn read(saved: Blueprint) -> anyhow::Result<Self> {
+        let (layout, paths) = saved.preview()?;
         let total = paths.len();
         let count = layout.tabs.len();
         let summary = format!(
@@ -106,7 +107,12 @@ impl Reader {
         let (requests, rx) = async_channel::bounded::<(usize, String)>(1);
         let task = cx.spawn(async move |weak, cx| {
             while let Ok((index, name)) = rx.recv().await {
-                let diagram = smol::unblock(move || Diagram::read(&name).map_err(|_| ())).await;
+                let Ok(files) = weak.read_with(cx, |view, cx| view.workspace.read(cx).files())
+                else {
+                    break;
+                };
+                let read = move || files.layout(&name).and_then(Diagram::read);
+                let diagram = smol::unblock(move || read().map_err(|_| ())).await;
                 if weak
                     .update(cx, |view, cx| {
                         let preview = &mut view.catalog.preview;
@@ -226,7 +232,7 @@ impl View {
                 (
                     list,
                     bounds,
-                    Rect::new(bounds.x, bounds.y + 4., 1., bounds.h - 9.),
+                    Rect::new(bounds.x, r.y + head - GUTTER, 1., r.h - head + GUTTER - 1.),
                 )
             }
             Position::Below => {
@@ -243,12 +249,12 @@ impl View {
                 (
                     list,
                     bounds,
-                    Rect::new(r.x + 14., list.bottom(), r.w - 28., 1.),
+                    Rect::new(r.x + 1., list.bottom(), r.w - 2., 1.),
                 )
             }
         };
         if bounds.h >= 106. {
-            p.round(rule, 0., p.theme.ink(0.105));
+            p.tint(rule, 0., parts::EDGE);
             self.paint_diagram(p, bounds);
         }
         list
@@ -256,7 +262,7 @@ impl View {
 
     fn paint_diagram(&mut self, p: &mut Paint, bounds: Rect) {
         let t = p.theme;
-        let area = Rect::new(bounds.x + 18., bounds.y, bounds.w - 36., bounds.h);
+        let area = Rect::new(bounds.x + INSET, bounds.y, bounds.w - 2. * INSET, bounds.h);
         let Some(result) = &self.catalog.preview.diagram else {
             return;
         };
@@ -266,7 +272,7 @@ impl View {
                 "Can’t preview this layout",
                 13.,
                 W::NORMAL,
-                t.ink(0.68),
+                t.dim(false),
             );
             return;
         };
@@ -276,24 +282,23 @@ impl View {
         let mut title = header;
         if count > 1 {
             let label = format!("{} / {count}", diagram.tab + 1);
-            let w = p.measure(&label, 12., W::MEDIUM).ceil().max(45.);
+            let w = p.measure(&label, 12., W::NORMAL).ceil().max(45.);
             let page = Rect::new(header.right() - w - 20., header.y, w, header.h);
-            p.centered(page, &label, 12., W::MEDIUM, t.ink(0.8));
+            p.centered(page, &label, 12., W::NORMAL, t.dim(false));
             for (forward, x, icon) in [
                 (false, page.x - 23., Icon::Left),
                 (true, page.right() + 1., Icon::Right),
             ] {
                 let b = Rect::new(x, header.cy() - 11., 22., 22.);
-                let target = Target::LayoutTab(forward);
-                if self.hover == Some(target) {
-                    p.round(b, radius::KEY, t.ink(0.13));
-                }
-                p.icon(icon, b, 14., t.ink(0.75));
-                self.hits.push(Hit { target, bounds: b });
+                self.icon_face(p, b, icon, Target::LayoutTab(forward));
+                self.hits.push(Hit {
+                    target: Target::LayoutTab(forward),
+                    bounds: b,
+                });
             }
             title.w = page.x - header.x - 28.;
         }
-        p.text(title, &diagram.summary, 12.5, W::MEDIUM, t.ink(0.8));
+        p.note(title, &diagram.summary, t.dim(false));
         let h = (area.h - 66.).min(area.w * 0.63);
         let image = Rect::new(area.x, area.cy() - h * 0.5 - 1., area.w, h);
         let mut path = "";
@@ -315,26 +320,22 @@ impl View {
                 let target = Target::LayoutFolder(i);
                 let hot = self.hover == Some(target);
                 let (bg, border, fg) = if pane.active {
-                    (
-                        mix(t.background, t.accent, 0.09),
-                        mix(t.background, t.accent, 0.72),
-                        t.text(),
-                    )
+                    (mix(t.background, t.foreground, 0.1), t.ink(0.34), t.text())
                 } else {
                     (
                         t.background,
-                        t.ink(if hot { 0.38 } else { 0.14 }),
-                        t.ink(if hot { 0.95 } else { 0.7 }),
+                        t.ink(if hot { 0.34 } else { 0.16 }),
+                        if hot { t.text() } else { t.dim(false) },
                     )
                 };
                 p.panel(
                     tile,
-                    radius::SMALL.min(tile.w.min(tile.h) * 0.24),
+                    radius::ITEM.min(tile.w.min(tile.h) * 0.24),
                     bg,
                     Some(border),
                 );
                 if tile.w > 34. && tile.h > 23. {
-                    p.centered(tile.inset(5.), &pane.folder, 12., W::MEDIUM, fg);
+                    p.centered(tile.inset(5.), &pane.folder, 12., W::NORMAL, fg);
                 }
                 self.hits.push(Hit {
                     target,
@@ -350,12 +351,12 @@ impl View {
                     w: footer.w * 0.48,
                     ..footer
                 };
-                let offset = p.text(name, &tab.title, 12.5, W::MEDIUM, t.text()) + 9.;
+                let offset = p.note(name, &tab.title, t.text()) + 9.;
                 footer.x += offset;
                 footer.w -= offset;
             }
             let path = p.fit_suffix(path, footer.w, 12., W::NORMAL);
-            p.text(footer, &path, 12., W::NORMAL, t.ink(0.7));
+            p.note(footer, &path, t.dim(false));
         });
     }
 }

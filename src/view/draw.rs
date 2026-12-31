@@ -1,15 +1,20 @@
-use super::*;
+use super::{
+    parts::{BUTTON, INSET},
+    *,
+};
 use crate::{
+    activity::Mark,
     icons::Icon,
     layout::{HEADER, overview_grid, successor},
     motion::Pose,
+    terminal::Hold as Held,
     theme::{dark, mix, rgb24},
     viewport::{Viewport, content, split_padding},
 };
 use alacritty_terminal::vte::ansi::NamedColor;
 use gpui::FontWeight as W;
 
-pub(super) const BAR: f32 = 44.;
+pub(super) const BAR: f32 = 36.;
 const SIDEBAR: f32 = 218.;
 
 pub(super) fn sidebar_width(area: Rect) -> f32 {
@@ -128,9 +133,7 @@ impl View {
         {
             self.hide_menu(desk);
         }
-        self.agents
-            .drafts
-            .retain(|id, _| desk.managed_member(*id).is_some());
+        self.agents.drafts.retain(|id, _| desk.team(*id).is_some());
         self.agents
             .layouts
             .retain(|id, _| desk.managed_member(*id).is_some());
@@ -216,25 +219,27 @@ impl View {
         {
             let r = area.center((area.w - 28.).min(540.), 40.);
             let r = Rect::new(r.x, area.bottom() - 60., r.w, r.h);
-            p.panel(r, radius::TILE, p.theme.panel(), Some(p.theme.ansi[1]));
-            p.centered(r.inset(6.), message, 13., W::MEDIUM, p.theme.text());
+            p.surface(r);
+            let color = mix(p.theme.text(), p.theme.ansi[1], 0.6);
+            p.centered(r.inset(6.), message, 13., W::NORMAL, color);
             self.hit(Target::Alert, r);
         }
         if let Some((message, since)) = self.toast.as_ref() {
             let elapsed = since.elapsed().as_secs_f32();
             if elapsed < 1.4 {
-                let w = (p.measure(message, 13., W::MEDIUM) + 32.).min(area.w - 24.);
-                let r = Rect::new(area.cx() - w / 2., area.bottom() - 64., w, 34.);
+                let w = p.bubble_width(message).min(area.w - 24.);
+                let r = Rect::new(area.cx() - w / 2., area.bottom() - 52., w, BUTTON).rounded();
                 let t = self.motion.value(Key::Alerts, 1., 180.);
                 let r = r.offset(0., (1. - t) * 8.);
                 p.alpha = t;
-                p.popup(r, r.h * 0.5, 9., 0.22);
-                p.centered(r, message, 13., W::MEDIUM, p.theme.text());
+                p.bubble(r, message);
                 p.alpha = 1.;
             } else {
                 self.toast = None;
             }
         }
+        // The keys and clicks that led to this frame may have changed the layout.
+        desk.sync();
         if let Some(trace) = &mut self.trace {
             trace.finish(p.window, self.motion.now, self.mode, self.motion.running);
         }
@@ -256,7 +261,7 @@ impl View {
             (width + keys + 52., 38.)
         };
         let r = Rect::new(area.cx() - w * 0.5, area.bottom() - h - 20., w, h);
-        p.popup(r, radius::TILE, 10., 0.2);
+        p.surface(r);
         let (title_box, hint_box) = if stack {
             (
                 Rect::new(r.x + 12., r.y + 9., r.w - 24., 20.),
@@ -269,7 +274,7 @@ impl View {
             )
         };
         p.centered(title_box, title, 13., W::MEDIUM, p.theme.text());
-        p.centered(hint_box, hint, 13., W::NORMAL, p.theme.secondary(0.86));
+        p.centered(hint_box, hint, 13., W::NORMAL, p.theme.dim(false));
         self.hit(Target::Alert, r);
     }
 
@@ -348,14 +353,9 @@ impl View {
             self.positions.clone_from(&panes);
         }
         let mut overview_cells = Vec::new();
-        let mut connections = Vec::new();
-        // Keep toolbar and cards on a common margin. Filtering changes the
-        // number of visible cards without shifting the search field.
-        let gutter = match desk.terms.len() {
-            0..=9 => (area.w * 0.042).clamp(14., 78.).round(),
-            10..=32 => (area.w * 0.024).clamp(14., 40.).round(),
-            _ => 16.,
-        };
+        let mut frames = Vec::new();
+        // The outer tiles have as much space around them as the text above.
+        let gutter = if area.w < 740. { INSET } else { 2. * INSET };
         let draw_grid = overview || grid_progress > 0.;
         if draw_grid {
             let ids = if let Some(filter) = &mut self.paused_filter {
@@ -364,16 +364,17 @@ impl View {
             } else {
                 filtered.unwrap_or_else(|| desk.layout.all())
             };
-            let top = BAR + (area.h * 0.034).clamp(6., 32.);
-            let available = Rect::new(
-                gutter,
-                top,
-                area.w - gutter * 2.,
-                area.h - top - if area.h >= 560. { 66. } else { 12. },
-            );
-            connections = Self::visible_connections(desk, &ids);
-            let cells = Self::team_tiles(available, &ids, &connections)
-                .unwrap_or_else(|| overview_grid(area, available, ids.len()));
+            // More air below than above. Without it two terminals in a wide
+            // window would be stacked, with nothing at their sides.
+            let top = BAR + (area.h * 0.03).round();
+            let bottom = (area.h * 0.94).round();
+            let available = Rect::new(gutter, top, area.w - gutter * 2., bottom - top);
+            let cells = if let Some(placed) = Self::team_tiles(available, &ids, desk) {
+                frames = placed.frames;
+                placed.tiles
+            } else {
+                overview_grid(area, available, ids.len())
+            };
             overview_cells = ids.into_iter().zip(cells).collect();
             if overview {
                 self.positions.clone_from(&overview_cells);
@@ -394,13 +395,8 @@ impl View {
         if grid_progress > 0.001 {
             let hit_count = self.hits.len();
             p.alpha = grid_progress;
-            shared_folder = self.grid_toolbar(
-                toolbar.offset(0., (grid_progress - 1.) * BAR),
-                gutter,
-                1. - shade,
-                desk,
-                p,
-            );
+            shared_folder =
+                self.grid_toolbar(toolbar.offset(0., (grid_progress - 1.) * BAR), desk, p);
             if !overview {
                 self.hits.truncate(hit_count);
             }
@@ -489,17 +485,22 @@ impl View {
                 });
             }
         }
-        if !connections.is_empty() && grid_progress > 0.01 && shade < 0.99 {
-            // Use the painted poses so routes follow the live surfaces through
-            // filtering, resizing and the transition into overview.
-            let tiles = layers.iter().filter(|l| !l.full).map(|l| (l.id, l.pose));
-            p.alpha = grid_progress * (1. - shade);
-            self.draw_connections(desk, &connections, tiles, p);
-            p.alpha = 1.;
+        let hit_count = self.hits.len();
+        for (lead, frame) in frames {
+            p.alpha = grid_progress;
+            self.draw_frame(lead, frame, desk, p);
         }
+        if !overview {
+            self.hits.truncate(hit_count);
+        }
+        for layer in layers.iter().filter(|l| !l.full) {
+            p.alpha = grid_progress * layer.pose.alpha * (1. - layer.pose.detail);
+            self.draw_plate(layer.id, layer.pose.rect, layer.selected, desk, p);
+        }
+        p.alpha = 1.;
         layers.sort_by(Layer::order);
         let front = layers.last().map(|l| l.id);
-        let dim = shade * if dark(p.theme.background) { 0.55 } else { 0.19 };
+        let dim = shade * if dark(p.theme.background) { 0.45 } else { 0.16 };
         let mut applied = 0.;
         for Layer {
             id,
@@ -563,10 +564,10 @@ impl View {
                 });
                 if self.hover == Some(Target::Divider(d.id)) {
                     let r = match d.axis {
-                        Axis::Columns => d.bounds.center(3., 42.),
-                        Axis::Rows => d.bounds.center(42., 3.),
+                        Axis::Columns => d.bounds.center(1., d.bounds.h),
+                        Axis::Rows => d.bounds.center(d.bounds.w, 1.),
                     };
-                    p.round(r, 2., p.theme.ink(0.48));
+                    p.round(r.rounded(), 0., p.theme.ink(0.5));
                 }
             }
         }
@@ -582,135 +583,79 @@ impl View {
         }
     }
 
+    /// Behind a tile and its caption, in the space between the tiles.
+    fn draw_plate(&mut self, id: Id, tile: Rect, selected: bool, desk: &Workspace, p: &mut Paint) {
+        let hot = matches!(
+            self.hover,
+            Some(Target::Thumbnail(i) | Target::PaneAction(i, _)) if i == id
+        );
+        let amount = if selected { 1. } else { hot as u8 as f32 * 0.5 };
+        let amount = self.motion.value(Key::Card(id), amount, 110.);
+        let edge = (tile.w.min(tile.h) * 0.024).clamp(3., 7.).round();
+        let plate = tile.rounded().inset(-edge);
+        if amount > 0.01 {
+            let alpha = p.alpha;
+            p.alpha *= amount;
+            p.selected(plate);
+            p.alpha = alpha;
+        }
+        self.draw_arrival(id, plate, radius::ITEM, desk, p);
+    }
+
     /// Return the shared folder only if the full path fits in the toolbar.
     /// A filter, narrow window or different working directories restore it
     /// on individual tiles without affecting the layout of the terminals.
-    fn grid_toolbar(
-        &mut self,
-        bar: Rect,
-        offset: f32,
-        hints: f32,
-        desk: &Workspace,
-        p: &mut Paint,
-    ) -> Option<String> {
+    fn grid_toolbar(&mut self, bar: Rect, desk: &Workspace, p: &mut Paint) -> Option<String> {
         let mut shared_folder = None;
-        let theme = p.theme;
-        let y = bar.cy() - 16. + if self.size.h > 500. { 12. } else { 0. };
-        let x = if bar.w < 740. { offset } else { offset - 4. };
-        self.tool(
-            p,
-            Action::Overview,
-            Icon::Back,
-            Rect::new(x - 4., y, 32., 32.),
-            18.,
-        );
-        let end = bar.right() - offset;
+        let t = p.theme;
+        let y = bar.cy() - BUTTON * 0.5;
+        let slot = |x: f32| Rect::new(x, y, BUTTON, BUTTON);
+        let back = slot(bar.x + 6.);
+        self.icon_button(p, back, Icon::Back, Target::Action(Action::Overview));
+        let mut end = bar.right() - 6.;
+        let mut tool = |view: &mut Self, p: &mut Paint, icon, action| {
+            end -= BUTTON;
+            view.icon_button(p, slot(end), icon, Target::Action(action));
+            end -= 4.;
+        };
         let filtered = self.filtering() || self.paused_filter.is_some();
-        if filtered {
-            self.draw_filter(Rect::new(x + 38., y, end - x - 79., 32.), desk, p);
-        } else {
-            let room = if bar.w > 380. { 39. } else { 0. };
-            if room > 0. {
-                self.tool(
-                    p,
-                    Action::Agents,
-                    Icon::Agents,
-                    Rect::new(end - 104., y, 32., 32.),
-                    18.,
-                );
+        tool(self, p, Icon::Plus, Action::New);
+        if !filtered {
+            if bar.w > 380. {
+                tool(self, p, Icon::Agents, Action::Agents);
+                tool(self, p, Icon::Inbox, Action::Inbox);
+                tool(self, p, Icon::Stats, Action::Stats);
             }
-            let nav = Rect::new(
-                x + 38.,
-                y,
-                (bar.w - 2. * x - 205. - room).clamp(46., 230.),
-                32.,
-            );
-            let width = p.text(nav, &desk.name, 15., W::SEMIBOLD, theme.text());
-            let count = desk.terms.len();
-            let label = if count == 1 {
-                "1 terminal".to_owned()
-            } else {
-                format!("{count} terminals")
-            };
-            let mut x = nav.x + width + 15.;
-            let here = &desk.terms[&desk.layout.focused()];
-            if count > 1 && desk.terms.values().all(|t| t.cwd == here.cwd) {
-                let folder = here.path();
-                let available = end - x - 117. - room - p.measure(&label, 13., W::NORMAL);
-                if !folder.is_empty() && p.measure(&folder, 13., W::NORMAL) <= available {
-                    x += p.text(
-                        Rect::new(x, y, available, 32.),
-                        &folder,
-                        13.,
-                        W::NORMAL,
-                        theme.secondary(0.64),
-                    ) + 15.;
-                    shared_folder = Some(folder);
-                }
-            }
-            if end - x > 170. + room {
-                p.round(Rect::new(x, nav.cy() - 7., 1., 14.), 0., theme.ink(0.2));
-                p.text(
-                    Rect::new(x + 15., y, end - x - 102. - room, 32.),
-                    &label,
-                    13.,
-                    W::NORMAL,
-                    theme.secondary(0.72),
-                );
-            }
-            self.tool(
-                p,
-                Action::Switch,
-                Icon::Search,
-                Rect::new(end - 65., y, 32., 32.),
-                17.,
-            );
+            tool(self, p, Icon::Search, Action::Switch);
         }
-        self.tool(
-            p,
-            Action::New,
-            Icon::Plus,
-            Rect::new(end - 26., y, 32., 32.),
-            18.,
-        );
-        if hints > 0.001 && self.size.h >= 560. && self.size.w > 610. {
-            p.alpha *= hints;
-            let shortcut = filtered.then(|| desk.bindings.label(Action::Float));
-            let enlarge = match shortcut.as_deref() {
-                Some("") => "Click",
-                Some(key) => key,
-                None => "Space",
-            };
-            let separate = desk.detached.contains_key(&self.selected(desk));
-            let entries = [
-                (enlarge, if separate { "Enlarge here" } else { "Enlarge" }),
-                ("Enter", if separate { "Open here" } else { "Open tab" }),
-                ("Shift + click", if separate { "Dock" } else { "Pop out" }),
-                ("Esc", if filtered { "Clear filter" } else { "Go back" }),
-            ];
-            let width: f32 = entries
-                .iter()
-                .map(|(key, cmd)| {
-                    p.measure(key, 12., W::MEDIUM) + p.measure(cmd, 12., W::NORMAL) + 32.
-                })
-                .sum();
-            let mut x = self.size.cx() - (width - 24.) * 0.5;
-            let y = self.size.bottom() - 48.;
-            for (key, cmd) in entries {
-                x += p.text(
-                    Rect::new(x, y, 120., 22.),
-                    key,
-                    12.,
-                    W::MEDIUM,
-                    theme.ink(0.87),
-                ) + 8.;
-                x += p.text(
-                    Rect::new(x, y, 120., 22.),
-                    cmd,
-                    12.,
-                    W::NORMAL,
-                    theme.secondary(0.61),
-                ) + 24.;
+        let x = back.right() + 8.;
+        let line = Rect::new(x, bar.y, end - x - 8., bar.h);
+        if filtered {
+            self.draw_filter(line, desk, p);
+            return None;
+        }
+        let advance = |line: Rect, used: f32| {
+            let used = used + 14.;
+            Rect::new(line.x + used, line.y, line.w - used, line.h)
+        };
+        let line = advance(line, p.title(line, &desk.name, t.text()));
+        let count = desk.terms.len();
+        let label = if count == 1 {
+            "1 terminal".to_owned()
+        } else {
+            format!("{count} terminals")
+        };
+        let used = p.measure(&label, 13., W::NORMAL).ceil();
+        if line.w < used {
+            return None;
+        }
+        let line = advance(line, p.body(line, &label, t.dim(false)));
+        let here = &desk.terms[&desk.layout.focused()];
+        if count > 1 && desk.terms.values().all(|t| t.cwd == here.cwd) {
+            let folder = here.path();
+            if !folder.is_empty() && p.measure(&folder, 13., W::NORMAL) <= line.w {
+                p.body(line, &folder, t.dim(false));
+                shared_folder = Some(folder);
             }
         }
         shared_folder
@@ -753,9 +698,9 @@ impl View {
         let outer = if native {
             p.window_radius
         } else if lift {
-            radius::FLOAT
+            radius::SURFACE
         } else {
-            radius::PANE
+            0.
         };
         let inset = if native || lift {
             (desk.settings.padding as f32).clamp(7., 24.)
@@ -793,7 +738,7 @@ impl View {
             self.motion.resume(Key::Chrome(id)).unwrap_or(ending)
         };
         let blend = |tile: f32, pane: f32| tile * (1. - detail) + pane * detail;
-        let cap = (32.0f32).min(r.h * 0.32);
+        let cap = (28.0f32).min(r.h * 0.3);
         let head_h = blend(cap, chrome.rect.w);
         let head = Rect::new(r.x, r.y, r.w, head_h);
         let preview_pad = (r.w * 0.027).clamp(5., 10.);
@@ -853,41 +798,30 @@ impl View {
         let surface = Rect::new(r.x, r.y + cap_space, r.w, r.h - cap_space);
         // A large workspace can have tiny previews. Leave some straight edge
         // even on those, and follow the surface as the title moves inside it.
-        let tile = radius::TILE.min(surface.w.min(surface.h) * 0.2);
+        let tile = radius::ITEM.min(surface.w.min(surface.h) * 0.2);
         let radius = blend(tile, chrome.detail);
-        let line = if !full {
-            let emphasis = if selected {
-                0.84
-            } else if hot {
-                0.43
+        let line = if lift || native {
+            Some(theme.ink(0.2))
+        } else if !full {
+            let waits = desk.terms[&id].activity.mark() == Mark::Waiting;
+            Some(if waits {
+                mix(theme.ink(0.12), theme.ansi[3], 0.6)
             } else {
-                0.
-            };
-            let amount = self.motion.value(Key::Card(id), emphasis, 130.);
-            Some(mix(theme.ink(0.125), theme.accent, amount))
-        } else if lift || native {
-            Some(theme.ink(0.22))
+                theme.ink(0.12)
+            })
         } else {
             None
         };
         if elevation > 0.001 {
-            p.shadow(surface, radius, 32., 0.55 * elevation);
+            p.shadow(surface, radius, 30., 0.5 * elevation);
         }
-        if !full {
-            p.shadow(surface, radius, if hot { 12. } else { 6. }, 0.2);
-        }
-        let corners = if !lift && !native {
-            radius::pane(surface, self.size, radius, pad)
-        } else {
-            radius.into()
-        };
-        p.panel(surface, corners, bg, line);
+        p.panel(surface, radius, bg, line);
         let dim = if !full {
             if selected || hot { 1. } else { 0.88 }
         } else if active {
             1.
         } else {
-            0.95
+            0.92
         };
         let sized =
             if detail > 0.999 && live && (r.w - target.w).abs() < 1. && (r.h - target.h).abs() < 1.
@@ -999,6 +933,18 @@ impl View {
                         "Ctrl C   Cancel",
                     );
                     self.hit(Target::CancelPaste(id, ticket), r);
+                } else if let Some((count, hold)) =
+                    desk.held_messages(id).filter(|_| copy.is_none())
+                {
+                    let label = match count {
+                        1 => "1 message waiting".into(),
+                        n => format!("{n} messages waiting"),
+                    };
+                    let hint = match hold {
+                        Held::Draft => "Send or clear your text first",
+                        Held::Program => "Answer the agent first",
+                    };
+                    draw_status(p, body, cursor, &label, hint, "", &label);
                 } else if let Some(status) = copy {
                     let offset = if status.history > 0 {
                         format!("{} / {}", status.offset, status.history)
@@ -1027,7 +973,7 @@ impl View {
                     .clamp(16., body.h.max(16.));
                 let y = body.y
                     + (body.h - thumb) * (1. - screen.offset as f32 / screen.history.max(1) as f32);
-                p.round(Rect::new(r.right() - 7., y, 4., thumb), 2., theme.ink(0.34));
+                p.round(Rect::new(r.right() - 7., y, 4., thumb), 2., theme.ink(0.3));
                 self.hit(
                     Target::Scrollbar(id),
                     Rect::new(r.right() - 11., y, 10., thumb),
@@ -1080,62 +1026,48 @@ impl View {
             }
             if r.w > 133. {
                 for (action, icon) in buttons {
-                    let slot = Rect::new(right - 26., head.cy() - 12., 26., 24.);
+                    let slot = Rect::new(right - 24., head.cy() - 12., 24., 24.).rounded();
                     let alpha = p.alpha;
                     if icon != Icon::Restore {
                         p.alpha *= reveal;
                     }
-                    self.pane_tool(
-                        p,
-                        id,
-                        action,
-                        icon,
-                        slot,
-                        if hot || active { 0.76 } else { 0.62 },
-                    );
+                    self.icon_button(p, slot, icon, Target::PaneAction(id, action));
                     p.alpha = alpha;
-                    right -= 28.;
+                    right -= 26.;
                 }
             }
             let mut x = head.x + (pad - 2.) * detail;
+            let number = parts::address(&label.number);
             let mut mark_slot = Rect::new(x, head.y, 18., head.h);
             let split_title = split && full && !lift;
             if split_title {
                 x = head.x + pad * detail;
                 mark_slot.x = x - 2.;
-            } else if desk.settings.tab_numbers
-                && right - x > p.number_width(label.number.len()) + 16.
-            {
-                mark_slot.w = p.number_width(label.number.len());
-                p.number(
-                    mark_slot,
-                    &label.number,
-                    if active || selected {
-                        theme.accent
-                    } else {
-                        theme.secondary(0.6)
-                    },
-                );
-                x = mark_slot.right() + 8.;
+            } else if desk.settings.tab_numbers && right - x > p.number_width(number.len()) + 16. {
+                mark_slot.w = p.number_width(number.len());
+                p.number(mark_slot, &number, theme.dim(selected));
+                x = mark_slot.right() + 6.;
             }
             if desk.settings.activity && right - mark_slot.x >= mark_slot.w {
                 p.activity(mark_slot, desk.terms[&id].activity.mark());
             }
-            let quiet = split_title && !active;
-            let color = if active || selected {
-                theme.text()
-            } else if quiet {
-                theme.secondary(if hot { 0.78 } else { 0.64 })
+            if let Some(provider) = desk.terms[&id].cli.filter(|_| right - x > 60.) {
+                let color = agents::tint(provider, theme);
+                let slot = Rect::new(x, head.y, 15., head.h);
+                p.icon(agents::sign(provider), slot, 15., color);
+                x += 22.;
+            }
+            let title = Rect::new(x, head.y, right - x - 5., head.h);
+            x += if active || (selected && !split_title) {
+                p.title(title, &label.title, theme.text())
             } else {
-                theme.ink(0.90)
-            };
-            x += p.text(
-                Rect::new(x, head.y, right - x - 5., head.h),
-                &label.title,
-                13.,
-                if quiet { W::MEDIUM } else { W::SEMIBOLD },
-                color,
-            ) + 9.;
+                let lit = hot || !split_title;
+                p.body(
+                    title,
+                    &label.title,
+                    theme.secondary(if lit { 0.86 } else { 0.7 }),
+                )
+            } + 10.;
             if right - x > 44. && (r.w > 254. || full || detached) {
                 p.text(
                     Rect::new(x, head.y, right - x - 5., head.h),
@@ -1152,9 +1084,9 @@ impl View {
                     } else {
                         &label.detail
                     },
-                    13.,
+                    12.,
                     W::NORMAL,
-                    theme.secondary(0.64),
+                    theme.dim(selected && !full),
                 );
             }
             p.alpha = opacity;
@@ -1173,52 +1105,6 @@ impl View {
             self.hit(Target::Resize, h.inset(-4.));
         }
     }
-    fn pane_tool(
-        &mut self,
-        p: &mut Paint,
-        id: Id,
-        action: Action,
-        icon: Icon,
-        r: Rect,
-        normal: f32,
-    ) {
-        let target = Target::PaneAction(id, action);
-        let hot = self.hover == Some(target);
-        if hot {
-            p.round(r, radius::SMALL, p.theme.ink(0.11));
-        }
-        p.icon(
-            icon,
-            r,
-            15.,
-            if hot {
-                p.theme.text()
-            } else {
-                p.theme.ink(normal)
-            },
-        );
-        self.hit(target, r);
-    }
-
-    pub(super) fn tool(&mut self, p: &mut Paint, action: Action, icon: Icon, r: Rect, sz: f32) {
-        let target = Target::Action(action);
-        let hot = self.hover == Some(target);
-        if hot {
-            p.round(r, radius::CONTROL, p.theme.ink(0.09));
-        }
-        p.icon(
-            icon,
-            r,
-            sz,
-            if hot {
-                p.theme.text()
-            } else {
-                p.theme.ink(0.84)
-            },
-        );
-        self.hit(target, r);
-    }
-
     fn draw_tooltip(&mut self, desk: &Workspace, p: &mut Paint) {
         let Some(target) = self.hover else { return };
         if self.drag.is_some() || !self.hover_ready {
@@ -1245,6 +1131,8 @@ impl View {
         let (label, fixed) = match action {
             Action::New => ("New tab · Right-click for agents", None),
             Action::Agents => ("Agents and teams", None),
+            Action::Inbox => ("Activity inbox", None),
+            Action::Stats => ("Token usage", None),
             Action::Commands => ("Commands", None),
             Action::Overview if self.mode != Mode::Tabs => ("Return to tabs", Some("Esc")),
             Action::Overview => ("All terminals", None),
@@ -1284,7 +1172,7 @@ impl View {
         } else {
             inset.w
         };
-        let width = p.measure(label, 12., W::MEDIUM).ceil() + 18.;
+        let width = p.bubble_width(label);
         let (x, y) = if beside && width <= budget {
             (anchor.right() + 14., anchor.cy() - 13.5)
         } else if anchor.bottom() + 36. > self.size.bottom() {
@@ -1292,11 +1180,9 @@ impl View {
         } else {
             (anchor.cx() - width / 2., anchor.bottom() + 6.)
         };
-        let rect = Rect::new(x, y + (1. - a) * 3., width, 27.).clamp_inside(inset);
+        let rect = Rect::new(x, y + (1. - a) * 3., width, 26.).clamp_inside(inset);
         p.alpha = a;
-        p.popup(rect, radius::SMALL, 8., 0.28);
-        let body = rect.center((rect.w - 18.).max(0.), rect.h);
-        p.centered(body, label, 12., W::MEDIUM, p.theme.text());
+        p.bubble(rect.rounded(), label);
         p.alpha = 1.;
     }
 }
@@ -1304,30 +1190,19 @@ impl View {
 fn draw_completion(p: &mut Paint, strip: Rect, status: std::process::ExitStatus, shortcut: &str) {
     use std::os::unix::process::ExitStatusExt;
     let (message, color) = match status.code() {
-        Some(0) => ("Command finished".to_owned(), p.theme.secondary(0.75)),
+        Some(0) => ("Command finished".to_owned(), p.theme.dim(false)),
         Some(code) => (format!("Exited with code {code}"), p.theme.ansi[1]),
         None => (
             format!("Stopped by signal {}", status.signal().unwrap_or_default()),
             p.theme.ansi[1],
         ),
     };
-    p.round(
-        Rect::new(strip.x, strip.y, strip.w, 1.),
-        0.,
-        p.theme.ink(0.12),
-    );
-    let used = p.text(strip, &message, 12., W::MEDIUM, color);
+    p.rule(strip.x, strip.y, strip.w);
+    let used = p.note(strip, &message, color);
     if !shortcut.is_empty() {
         let hint = format!("{shortcut}   Close terminal");
-        let w = p.measure(&hint, 12., W::NORMAL).ceil();
-        if used + 24. + w <= strip.w {
-            p.text(
-                Rect::new(strip.right() - w, strip.y, w, strip.h),
-                &hint,
-                12.,
-                W::NORMAL,
-                p.theme.secondary(0.68),
-            );
+        if used + 24. + p.measure(&hint, 12., W::NORMAL) <= strip.w {
+            p.note_end(strip, &hint, p.theme.dim(false));
         }
     }
 }
@@ -1348,12 +1223,12 @@ fn draw_status(
     }
     let theme = p.theme;
     let width = body.w - 8.;
-    let mut label_w = p.measure(label, 12., W::SEMIBOLD);
+    let mut label_w = p.measure(label, 12., W::MEDIUM);
     let hint_w = p.measure(hint, 12., W::NORMAL);
-    let offset_w = p.measure(offset, 12., W::MEDIUM);
+    let offset_w = p.measure(offset, 12., W::NORMAL);
     let show_hint = label_w + 40. + hint_w <= width;
     let label = if !show_hint && label != compact {
-        label_w = p.measure(compact, 12., W::SEMIBOLD);
+        label_w = p.measure(compact, 12., W::MEDIUM);
         compact
     } else {
         label
@@ -1370,16 +1245,16 @@ fn draw_status(
     let y = if cursor > body.h - 44. {
         body.y + 4.
     } else {
-        body.bottom() - 34.
+        body.bottom() - 32.
     };
-    let r = Rect::new(body.right() - 4. - w, y, w, 30.).rounded();
-    p.popup(r, radius::CONTROL, 10., 0.13);
+    let r = Rect::new(body.right() - 4. - w, y, w, 28.).rounded();
+    p.surface(r);
     p.text(
         Rect::new(r.x + 12., y, r.w - 24., r.h),
         label,
         12.,
-        W::SEMIBOLD,
-        theme.accent,
+        W::MEDIUM,
+        theme.text(),
     );
     if show_hint {
         p.text(
@@ -1387,7 +1262,7 @@ fn draw_status(
             hint,
             12.,
             W::NORMAL,
-            theme.ink(0.86),
+            theme.dim(false),
         );
     }
     if show_offset {
@@ -1395,8 +1270,8 @@ fn draw_status(
             Rect::new(r.right() - 12. - offset_w, y, offset_w + 1., r.h),
             offset,
             12.,
-            W::MEDIUM,
-            theme.ink(0.68),
+            W::NORMAL,
+            theme.dim(false),
         );
     }
     r
