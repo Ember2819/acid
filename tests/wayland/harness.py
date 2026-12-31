@@ -374,6 +374,18 @@ class Desktop:
         for app in self.apps:
             app.stop()
         self.apps.clear()
+        # As the test desktop's subreaper we also inherit the app's children
+        # when the runner stops a session. Collect them between cases so a run
+        # with many tabs doesn't gradually exhaust the cgroup's PID allowance.
+        self.started = [p for p in self.started if p.poll() is None]
+        managed = {p.pid for p in self.started}
+        children = Path(f"/proc/self/task/{os.getpid()}/children")
+        if children.exists():
+            for pid in set(map(int, children.read_text().split())) - managed:
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    pass
         shutil.rmtree(self.dirs["config"] / "multi-term", ignore_errors=True)
 
     def close(self, keep=False):

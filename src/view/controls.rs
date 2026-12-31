@@ -257,20 +257,7 @@ impl View {
             CreateSession => desk.show_session(self.edit.value().trim().to_owned(), true, cx),
             ApplyLayout(index) => {
                 if let Some(name) = self.names.get(index) {
-                    match desk.load_layout(name) {
-                        Ok(count) => {
-                            self.zoomed = false;
-                            self.change_tab(desk.layout.focused(), desk);
-                            self.flash(
-                                format!(
-                                    "Opened {count} {}",
-                                    if count == 1 { "terminal" } else { "terminals" }
-                                ),
-                                cx,
-                            );
-                        }
-                        Err(e) => desk.alert = Some(e.to_string()),
-                    }
+                    self.open_layout(name.clone(), cx);
                 }
             }
             Switch => self.show_menu(Menu::Switch, desk),
@@ -651,6 +638,9 @@ impl View {
             return;
         }
         let Some(target) = self.at(x, y) else { return };
+        if self.restoring.is_some() && !matches!(target, Target::Dismiss | Target::Cancel) {
+            return;
+        }
         self.cancel_field_paste();
         let workspace = self.workspace.clone();
         workspace.update(cx, |desk, cx| {
@@ -968,7 +958,9 @@ impl View {
         if let Some(Target::Option(i)) = target {
             self.hover_option(i);
         }
-        if let Some(Target::MenuItem(i) | Target::EditShortcut(i)) = target {
+        if self.restoring.is_none()
+            && let Some(Target::MenuItem(i) | Target::EditShortcut(i)) = target
+        {
             self.choice = i;
         }
         if event.pressed_button.is_none() {
@@ -1156,7 +1148,7 @@ impl View {
         let delta = event.delta.pixel_delta(gpui::px(line));
         let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
         let dominant = if dx.abs() > dy.abs() { dx } else { dy };
-        if self.menu == Some(Menu::Record) || self.saving.is_some() {
+        if self.menu == Some(Menu::Record) || self.saving.is_some() || self.restoring.is_some() {
             return;
         }
         if self.menu == Some(Menu::Preferences) {

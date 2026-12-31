@@ -39,6 +39,9 @@ impl Editor {
 
 impl View {
     fn field(&mut self) -> Option<&mut Editor> {
+        if self.saving.is_some() || self.restoring.is_some() {
+            return None;
+        }
         match self.menu? {
             Menu::Preferences => self.option_filter(),
             Menu::Commands
@@ -68,6 +71,12 @@ impl View {
         desk: &mut Workspace,
         cx: &mut Context<Workspace>,
     ) {
+        if self.restoring.is_some() {
+            if k.key == "escape" || k.key == "g" && k.modifiers.control {
+                self.hide_menu(desk);
+            }
+            return;
+        }
         if let Some(field) = self.field() {
             let paste =
                 k.key == "v" && k.modifiers.control && !(k.modifiers.alt || k.modifiers.platform);

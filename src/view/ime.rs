@@ -188,7 +188,11 @@ pub(super) fn register(
 impl View {
     /// What composed text belongs to right now, following the same rules as `key_down`.
     fn ime_route(&self, window: &Window, desk: &Workspace) -> Option<Owner> {
-        if !window.is_window_active() || desk.terms.is_empty() {
+        if self.saving.is_some()
+            || self.restoring.is_some()
+            || !window.is_window_active()
+            || desk.terms.is_empty()
+        {
             return None;
         }
         let id = self.selected(desk);

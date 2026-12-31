@@ -202,6 +202,7 @@ impl Editor {
 impl View {
     pub(super) fn show_menu(&mut self, menu: Menu, desk: &Workspace) {
         self.save_error = None;
+        self.restoring = None;
         self.recorder = None;
         self.menu = Some(menu);
         self.filter_origin = self.filtering().then(|| self.selected(desk));
@@ -246,6 +247,7 @@ impl View {
     }
 
     pub(super) fn hide_menu(&mut self, desk: &mut Workspace) {
+        self.restoring = None;
         self.save_error = None;
         self.recorder = None;
         self.cancel_field_paste();
@@ -741,7 +743,9 @@ impl View {
                 self.hit(Target::Cancel, cancel);
             }
             _ => {
-                if !anchored {
+                if self.restoring.as_ref().is_some_and(|pending| pending.slow) {
+                    self.draw_opening(p, Rect::new(r.x + 8., r.y + 8., r.w - 16., 38.));
+                } else if !anchored {
                     let field = Rect::new(r.x + 8., r.y + 8., r.w - 16., 38.);
                     p.panel(field, 10., t.background, Some(t.ink(0.155)));
                     p.icon(

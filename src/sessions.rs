@@ -8,15 +8,28 @@ use std::{
     os::unix::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use crate::{
     blueprint::Blueprint,
     launch,
+    layout::{Id, Layout},
     settings::{Revision, WriteOutcome},
     terminal::{Size, Terminal},
     workspace::Workspace,
 };
+
+/// An unpublished set of terminals. Cancelling or failing a restore drops
+/// the entire set, shutting down the staged PTYs.
+pub(crate) struct Restored {
+    layout: Layout,
+    terms: Vec<(Id, Terminal)>,
+    settings: crate::settings::Settings,
+}
 
 impl Workspace {
     pub fn show_session(&self, name: String, create: bool, cx: &mut Context<Self>) {
@@ -73,34 +86,67 @@ impl Workspace {
         }
     }
 
-    pub fn load_layout(&mut self, name: &str) -> Result<usize> {
-        let saved = Blueprint::load(name)?;
+    /// Reserve the pane IDs on the foreground thread. This is the only
+    /// mutation before we know that all the new shells could be started.
+    pub fn stage_layout(
+        &mut self,
+        saved: Blueprint,
+        stop: Arc<AtomicBool>,
+    ) -> impl FnOnce() -> Result<Restored> + use<> {
         let size = self
             .layout
             .tabs
             .get(self.layout.index)
             .and_then(|tab| self.terms.get(&tab.active))
             .map_or_else(Size::default, |t| t.size);
-        let mut staged = Vec::with_capacity(saved.count());
-        // Only publish the fresh PTYs once all directories and all spawns have
-        // succeeded. Dropping a staged terminal on error shuts down its worker.
-        saved.append(&mut self.layout, |directory| {
-            let id = self.next_id;
-            self.next_id += 1;
-            let mut term = Terminal::spawn(
-                id,
-                directory.to_path_buf(),
-                &[],
-                size,
-                self.theme,
-                self.sender.clone(),
-            )?;
-            term.configure(self.settings.terminal_options());
-            staged.push((id, term));
-            Ok(id)
-        })?;
-        self.terms.extend(staged);
-        Ok(saved.count())
+        let theme = self.theme;
+        let settings = self.settings.clone();
+        let sender = self.sender.clone();
+        let count = saved.count();
+        let mut next = self.next_id;
+        self.next_id += count as Id;
+        move || {
+            let mut layout = Layout::default();
+            let mut terms = Vec::with_capacity(count);
+            saved.append(&mut layout, |directory| {
+                anyhow::ensure!(!stop.load(Ordering::Acquire), "Cancelled");
+                let id = next;
+                next += 1;
+                let mut term = Terminal::spawn(
+                    id,
+                    directory.to_path_buf(),
+                    &[],
+                    size,
+                    theme,
+                    sender.clone(),
+                )?;
+                term.configure(settings.terminal_options());
+                terms.push((id, term));
+                Ok(id)
+            })?;
+            Ok(Restored {
+                layout,
+                terms,
+                settings,
+            })
+        }
+    }
+
+    pub fn append_layout(&mut self, restored: Restored) -> usize {
+        let count = restored.terms.len();
+        self.layout.index = self.layout.tabs.len() + restored.layout.index;
+        self.layout.tabs.extend(restored.layout.tabs);
+        for (id, mut term) in restored.terms {
+            if self.settings != restored.settings {
+                term.configure(self.settings.terminal_options());
+            }
+            term.set_theme(self.theme);
+            self.terms.insert(id, term);
+            // An early notification may have arrived before the pane was
+            // registered. Drain its mailbox even if that shell already exited.
+            let _ = self.sender.try_send(id);
+        }
+        count
     }
 }
 

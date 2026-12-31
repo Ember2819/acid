@@ -425,6 +425,37 @@ def missing_layout_directory(desk):
 
 
 @test
+def layout_handles_early_shell_exit(desk):
+    """Startup events from queued panes survive publication, including an immediate exit."""
+    app = desk.app()
+    original, = app.launch()
+    rc = desk.dirs["home"] / ".bashrc"
+    before = rc.read_text()
+    file = layout_file(desk, app.name)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    folder = desk.dirs["home"]
+    tab = f'[[tabs]]\nactive = 0\nnodes = [{{pane = "{folder}"}}]\n'
+    file.write_text("schema = 1\nactive = 1\n" + tab * 12)
+    try:
+        rc.write_text('if [[ "$MULTI_TERM_PANE" == 2 ]]; then exit 2; fi\n' + before)
+        layout_sheet(app, save=False)
+        app.type(app.name, enter=True)
+        shells = app.wait_shells(12)
+        equal(shells[0], original, "Original shell after opening a layout")
+        equal(shells[1].pane, 3, "First surviving new shell")
+        app.wait_selected(shells[1])
+        app.expect_shell(shells[1])
+        app.press("alt+1")
+        app.expect_shell(original)
+        app.press("alt+2")
+        app.expect_shell(shells[1], where="after removing the short-lived tab")
+        desk.until("all exited children to be reaped",
+                   lambda: set(descendants(app.process.pid)) == {s.pid for s in shells})
+    finally:
+        rc.write_text(before)
+
+
+@test
 def panes_move_between_tabs(desk):
     """Breaking a pane out and joining it again keeps the running shell."""
     app = desk.app()

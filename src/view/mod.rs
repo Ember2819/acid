@@ -9,6 +9,7 @@ mod ime;
 mod links;
 mod menu;
 mod preferences;
+mod restore;
 mod save;
 mod shortcuts;
 mod tabs;
@@ -252,6 +253,7 @@ enum Drag {
 struct View {
     handle: gpui::WindowHandle<Self>,
     saving: Option<save::Pending>,
+    restoring: Option<restore::Pending>,
     save_error: Option<String>,
     workspace: Entity<Workspace>,
     focus: FocusHandle,
@@ -351,6 +353,7 @@ impl View {
         Self {
             handle: gpui::WindowHandle::new(window.window_handle().window_id()),
             saving: None,
+            restoring: None,
             save_error: None,
             workspace,
             focus,
