@@ -8,7 +8,7 @@ use gpui::{App, Entity, GraphicalEnvironment, QuitMode, WindowingRequest};
 
 use crate::{
     Workspace,
-    launch::{self, Instance, Options},
+    launch::{self, Instance, Options, Request},
     view,
 };
 
@@ -24,22 +24,29 @@ pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
     let (app, selections) = gpui_platform_linux::application_with_selections();
     let start = move |result: Result<()>, cx: &mut App| {
         cx.set_global(selections);
-        let startup = result
-            .context("Could not connect to the display")
-            .and_then(|()| {
-                let workspace = Workspace::new(options, command_result, cx)?;
+        cx.spawn(async move |cx| {
+            let startup = async {
+                result.context("Could not connect to the display")?;
+                let (workspace, initial) =
+                    cx.update(|cx| Workspace::prepare(options, command_result, cx))?;
+                cx.update(|cx| view::open(workspace.clone(), Some(initial), cx))
+                    .await?;
+                // Leave any concurrent launches queued on the kernel socket until
+                // the first window opens. A failed start releases the name.
                 if let Instance::Owner(listener) = instance {
                     let requests =
                         launch::listen(listener).context("Could not start the session listener")?;
-                    listen(workspace.clone(), requests, cx);
+                    cx.update(|cx| listen(workspace, requests, cx));
                 }
-                view::open(workspace, None, cx);
                 Ok(())
-            });
-        if let Err(e) = startup {
-            failed.set(Some(e));
-            cx.quit();
-        }
+            }
+            .await;
+            if let Err(error) = startup {
+                failed.set(Some(error));
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     };
 
     let app = app.with_quit_mode(QuitMode::Explicit);
@@ -63,7 +70,7 @@ pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
 }
 
 pub struct Session {
-    requests: Receiver<()>,
+    requests: Receiver<Request>,
     idle: Sender<()>,
 }
 
@@ -87,12 +94,12 @@ impl Session {
 }
 
 enum Event {
-    Show,
+    Show(Request),
     Idle,
     End,
 }
 
-fn listen(workspace: Entity<Workspace>, requests: Receiver<()>, cx: &mut App) {
+fn listen(workspace: Entity<Workspace>, requests: Receiver<Request>, cx: &mut App) {
     let (idle, release) = async_channel::bounded(1);
     workspace.update(cx, |desk, _| {
         desk.session = Some(Session {
@@ -103,13 +110,13 @@ fn listen(workspace: Entity<Workspace>, requests: Receiver<()>, cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             let event = smol::future::or(
-                async { requests.recv().await.map_or(Event::End, |()| Event::Show) },
+                async { requests.recv().await.map_or(Event::End, Event::Show) },
                 async { release.recv().await.map_or(Event::End, |()| Event::Idle) },
             )
             .await;
             match event {
                 Event::End => break,
-                Event::Show => {
+                Event::Show(request) => {
                     // The windows of a display that just disappeared may still be closing.
                     while cx.update(|cx| {
                         cx.graphical_environment().is_none() && !cx.windows().is_empty()
@@ -132,9 +139,16 @@ fn listen(workspace: Entity<Workspace>, requests: Receiver<()>, cx: &mut App) {
                             std::io::stderr(),
                             "Could not reconnect to the display: {error:#}"
                         );
+                        request.finish(false);
                         continue;
                     }
-                    cx.update(|cx| view::open(workspace.clone(), None, cx));
+                    let shown = cx
+                        .update(|cx| view::open(workspace.clone(), None, cx))
+                        .await;
+                    request.finish(shown.is_ok());
+                    if let Err(error) = shown {
+                        let _ = writeln!(std::io::stderr(), "{error:#}");
+                    }
                 }
                 Event::Idle => {
                     let disconnect = cx.update(|cx| {

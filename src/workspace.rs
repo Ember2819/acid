@@ -45,6 +45,8 @@ pub struct Workspace {
     pub bindings: Bindings,
     pub editing: Option<WindowId>,
     pub name: String,
+    // Record the original launch path before a package update can unlink it.
+    pub(crate) executable: Option<PathBuf>,
     pub sidebar: bool,
     pub overview_on_open: bool,
     pub alert: Option<String>,
@@ -64,12 +66,26 @@ pub struct Workspace {
     directory: PathBuf,
 }
 
+/// Validated input for the very first window. No child can run until GPUI
+/// has successfully created the native surface and its renderer.
+pub enum Startup {
+    Layout(Blueprint),
+    Tabs { count: usize, command: Vec<String> },
+}
+
 impl Workspace {
-    pub fn new(
+    pub fn prepare(
         opts: Options,
         command_result: Rc<Cell<ExitCode>>,
         cx: &mut App,
-    ) -> Result<Entity<Self>> {
+    ) -> Result<(Entity<Self>, Startup)> {
+        let startup = match opts.layout {
+            Some(name) => Startup::Layout(Blueprint::load(&name)?),
+            None => Startup::Tabs {
+                count: opts.count,
+                command: opts.command,
+            },
+        };
         let (sender, rx) = async_channel::unbounded();
         let (settings, mut alert) = match Settings::load() {
             Ok(s) => (s, None),
@@ -84,7 +100,7 @@ impl Workspace {
             Bindings::default()
         });
         let (previews, results) = Previews::new()?;
-        let mut desk = Self {
+        let desk = Self {
             previews,
             bindings,
             layout: Layout::default(),
@@ -98,6 +114,7 @@ impl Workspace {
             theme,
             fonts: Fonts::load(cx, &settings.font),
             name: opts.name,
+            executable: std::env::current_exe().ok(),
             font_size: settings.font_size as f32,
             sidebar: settings.vertical_tabs,
             overview_on_open: opts.overview,
@@ -117,18 +134,6 @@ impl Workspace {
             alert: None,
             file_error: alert,
         };
-        if let Some(name) = opts.layout {
-            // The session is new and has no window yet. Use the same validation,
-            // shell staging and failure cleanup as the in-app layout picker.
-            let stage = desk.stage_layout(Blueprint::load(&name)?, Default::default());
-            desk.append_layout(stage()?);
-        } else {
-            for i in 0..opts.count {
-                let cmd = if i == 0 { opts.command.as_slice() } else { &[] };
-                desk.add(None, cmd)?;
-            }
-            desk.layout.index = 0;
-        }
         let workspace = cx.new(|cx: &mut Context<Self>| {
             Previews::listen(results, cx);
             cx.spawn(async move |weak, cx| {
@@ -174,7 +179,23 @@ impl Workspace {
             owner.update(cx, |desk, cx| desk.window_closed(id, cx));
         })
         .detach();
-        Ok(workspace)
+        Ok((workspace, startup))
+    }
+
+    pub fn start(&mut self, startup: Startup) -> Result<()> {
+        match startup {
+            Startup::Layout(saved) => {
+                let stage = self.stage_layout(saved, Default::default());
+                self.append_layout(stage()?);
+            }
+            Startup::Tabs { count, command } => {
+                for i in 0..count {
+                    self.add(None, if i == 0 { &command } else { &[] })?;
+                }
+                self.layout.index = 0;
+            }
+        }
+        Ok(())
     }
 
     /// Windows on different outputs may each have their own scale.
@@ -361,6 +382,11 @@ impl Workspace {
     }
 
     fn window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
+        // A startup failure removes its unfinished window before the open
+        // task reports the error. Let the launcher set the exit status.
+        if !self.opened {
+            return;
+        }
         if self.main.is_some_and(|h| h.window_id() == id) {
             self.main = None;
             self.visible.clear();

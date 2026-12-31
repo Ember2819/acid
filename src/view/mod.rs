@@ -19,14 +19,17 @@ mod tabs;
 mod trace;
 
 use std::{
+    cell::Cell,
     io::Write,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
 use alacritty_terminal::index::Side;
+use anyhow::{Context as _, Result};
 use gpui::{
     App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, IntoElement,
-    MouseButton, MouseMoveEvent, Render, Window, WindowBounds, WindowDecorations, WindowKind,
+    MouseButton, MouseMoveEvent, Render, Task, Window, WindowBounds, WindowDecorations, WindowKind,
     WindowOptions, canvas, div, prelude::*, px, size,
 };
 
@@ -35,27 +38,48 @@ use crate::{
     layout::{Axis, Divider, Id, Rect},
     motion::{Key, Motion},
     paint::{Metrics, Paint},
-    workspace::Workspace,
+    workspace::{Startup, Workspace},
 };
 
-pub fn open(workspace: Entity<Workspace>, pane: Option<Id>, cx: &mut App) {
-    let desk = workspace.read(cx);
-    let existing = match pane {
-        None => desk.main,
-        Some(id) => desk.detached.get(&id).copied(),
-    };
-    if let Some(handle) = existing {
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
+/// Returns after GPUI has drawn the first frame, or the existing window
+/// has received the activation request.
+pub fn open(
+    workspace: Entity<Workspace>,
+    startup: Option<Startup>,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    if let Some(handle) = workspace.read(cx).main {
+        let result = handle.update(cx, |root, window, cx| {
+            if let Ok(view) = root.downcast::<View>() {
+                view.update(cx, |this, _| this.keep_open());
+            }
+            window.activate_window();
+        });
         cx.activate(true);
-        return;
+        return Task::ready(result);
     }
-    if workspace.update(cx, |desk, _| desk.opening.insert(pane)) {
-        open_reserved(workspace, pane, cx);
+    if workspace.update(cx, |desk, _| desk.opening.insert(None)) {
+        return open_reserved(workspace, None, startup, cx);
     }
+    // A pop-out may already be opening the main window to dock itself.
+    cx.spawn(async move |cx| {
+        while workspace.read_with(cx, |desk, _| desk.opening.contains(&None)) {
+            cx.background_executor()
+                .timer(Duration::from_millis(5))
+                .await;
+        }
+        workspace.read_with(cx, |desk, _| desk.main.context("Could not open the window"))?;
+        Ok(())
+    })
 }
 
 /// Opens a window already listed in `Workspace::opening`.
-fn open_reserved(workspace: Entity<Workspace>, pane: Option<Id>, cx: &mut App) {
+fn open_reserved(
+    workspace: Entity<Workspace>,
+    pane: Option<Id>,
+    startup: Option<Startup>,
+    cx: &mut App,
+) -> Task<Result<()>> {
     let floating = pane.is_some();
     let window_size = if floating {
         let screen = cx
@@ -87,9 +111,21 @@ fn open_reserved(workspace: Entity<Workspace>, pane: Option<Id>, cx: &mut App) {
         ..Default::default()
     };
     let owner = workspace.clone();
+    let launch_error = Rc::new(Cell::new(None));
+    let failed = launch_error.clone();
     let task = cx.open_window(options, move |window, cx| {
         workspace.update(cx, |desk, cx| {
             desk.opening.remove(&pane);
+            if let Some(startup) = startup
+                && let Err(error) = desk.start(startup)
+            {
+                // GPUI needs a root view even for a window that will close
+                // immediately. Skip the overview when no tabs were created.
+                desk.overview_on_open = false;
+                failed.set(Some(error));
+                window.remove_window();
+                return;
+            }
             if desk.opened && desk.main.is_none() && desk.detached.is_empty() {
                 desk.attach_ui();
             }
@@ -103,27 +139,25 @@ fn open_reserved(workspace: Entity<Workspace>, pane: Option<Id>, cx: &mut App) {
         });
         cx.new(|cx| View::new(workspace, pane, window, cx))
     });
+    cx.activate(true);
     cx.spawn(async move |cx| {
         if let Err(error) = task.await {
-            // Unlike eprintln, this can't panic once the launching terminal is gone.
-            let _ = writeln!(std::io::stderr(), "Could not open the window: {error:#}");
             owner.update(cx, |desk, cx| {
                 desk.opening.remove(&pane);
-                desk.alert = Some(format!("Window unavailable · {error}"));
-                // A detached session keeps its terminals, and can try again.
-                if desk.main.is_none()
-                    && desk.detached.is_empty()
-                    && (desk.ephemeral || !desk.opened)
-                {
-                    desk.quit(cx);
-                } else {
-                    cx.notify();
+                // Existing sessions stay alive and can try again.
+                if desk.opened {
+                    desk.alert = Some(format!("Window unavailable · {error}"));
+                    if desk.main.is_none() && desk.detached.is_empty() && desk.ephemeral {
+                        desk.quit(cx);
+                    } else {
+                        cx.notify();
+                    }
                 }
             });
+            return Err(error).context("Could not open the window");
         }
+        launch_error.take().map_or(Ok(()), Err)
     })
-    .detach();
-    cx.activate(true);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

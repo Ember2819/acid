@@ -5,7 +5,7 @@
 //! The session name is held by a listening abstract socket, so the kernel frees
 //! it when the owner exits and no stale file can remain. Connecting is the whole
 //! request. A client sends nothing and the owner returns one byte once the UI
-//! has taken the request or the session has reported resource pressure. If
+//! has handled the request or the session has reported why it can't. If
 //! the owner exits before answering, a launch can start the session itself.
 use crate::blueprint::Blueprint;
 use anyhow::{Context, Result, bail, ensure};
@@ -26,6 +26,7 @@ use std::{
         },
     },
     path::PathBuf,
+    sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
 };
@@ -370,6 +371,9 @@ fn notify(socket: &str, deadline: Instant) -> Result<bool> {
             Reply::NoCapacity => bail!(
                 "The session reached its open file limit. Try again when more descriptors are available."
             ),
+            Reply::NoDisplay => bail!(
+                "The session is still running, but its window could not open on this display."
+            ),
             // An owner that is exiting cannot do this twice, but a session started
             // by a version that never answers closes every connection it accepts.
             Reply::Closed if closed => return Ok(true),
@@ -421,10 +425,12 @@ fn connect(name: &[u8]) -> io::Result<UnixStream> {
 
 #[derive(Debug, PartialEq)]
 enum Reply {
-    /// The UI took the request.
+    /// The window opened or an existing one received the activation request.
     Taken,
-    /// The owner kept the session alive but could not open a display.
+    /// There are not enough descriptors to open another window.
     NoCapacity,
+    /// The owner kept the session alive but its display refused the connection.
+    NoDisplay,
     /// The connection was accepted, then closed without an answer.
     Closed,
     /// The listener closed before accepting the connection.
@@ -440,6 +446,7 @@ fn reply(mut stream: UnixStream, deadline: Instant) -> Result<Reply> {
         match stream.read(&mut byte) {
             Ok(0) => return Ok(Reply::Closed),
             Ok(_) if byte[0] == 0 => return Ok(Reply::NoCapacity),
+            Ok(_) if byte[0] == 2 => return Ok(Reply::NoDisplay),
             Ok(_) => return Ok(Reply::Taken),
             Err(e) => match e.kind() {
                 io::ErrorKind::ConnectionReset => return Ok(Reply::Reset),
@@ -453,10 +460,19 @@ fn reply(mut stream: UnixStream, deadline: Instant) -> Result<Reply> {
     }
 }
 
-/// Delivers one message per request to show the window. Requests that arrive
-/// together may share a message. Dropping the receiver releases the session name
-/// no later than the next connection.
-pub fn listen(listener: UnixListener) -> io::Result<async_channel::Receiver<()>> {
+/// The client waits for an explicit result from the windowing task. No socket
+/// IO happens on the UI thread, including when that task gets cancelled.
+pub struct Request(mpsc::SyncSender<bool>);
+
+impl Request {
+    pub fn finish(self, shown: bool) {
+        let _ = self.0.try_send(shown);
+    }
+}
+
+/// Delivers one message per request to show the window. Dropping the receiver
+/// releases the session name no later than the next connection.
+pub fn listen(listener: UnixListener) -> io::Result<async_channel::Receiver<Request>> {
     let (tx, rx) = async_channel::bounded(1);
     thread::Builder::new()
         .name("session listener".into())
@@ -464,7 +480,7 @@ pub fn listen(listener: UnixListener) -> io::Result<async_channel::Receiver<()>>
     Ok(rx)
 }
 
-fn serve(listener: UnixListener, tx: async_channel::Sender<()>) {
+fn serve(listener: UnixListener, tx: async_channel::Sender<Request>) {
     let mut failing = false;
     while !tx.is_closed() {
         let mut stream = match listener.accept() {
@@ -489,17 +505,24 @@ fn serve(listener: UnixListener, tx: async_channel::Sender<()>) {
             let _ = stream.write_all(&[0]);
             continue;
         }
-        // If the channel is full, the message already in it covers this request.
-        let _ = tx.try_send(());
-        while !tx.is_empty() && !tx.is_closed() {
-            thread::sleep(Duration::from_millis(2));
+        let (respond, response) = mpsc::sync_channel(1);
+        if tx.try_send(Request(respond)).is_err() {
+            return;
         }
+        let reply = loop {
+            match response.recv_timeout(Duration::from_millis(20)) {
+                Ok(true) => break 1,
+                Ok(false) | Err(RecvTimeoutError::Disconnected) => break 2,
+                Err(RecvTimeoutError::Timeout) if tx.is_closed() => return,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        };
         if tx.is_closed() {
             // Release the name before the client sees the connection close.
             drop(listener);
             return;
         }
-        let _ = stream.write_all(&[1]);
+        let _ = stream.write_all(&[reply]);
     }
 }
 
@@ -726,7 +749,8 @@ mod tests {
         assert_eq!(sessions().unwrap(), [name]);
         println!("\nevent: owner");
         thread::spawn(move || {
-            while requests.recv_blocking().is_ok() {
+            while let Ok(request) = requests.recv_blocking() {
+                request.finish(true);
                 println!("\nevent: shown");
             }
         });
@@ -948,12 +972,30 @@ line
         let pending = connect(socket.as_bytes()).unwrap();
         let late = pending.try_clone().unwrap();
         assert!(reply(pending, Instant::now() + SHORT).is_err());
-        requests.recv_blocking().unwrap();
+        requests.recv_blocking().unwrap().finish(true);
         assert_eq!(reply(late, soon()).unwrap(), Reply::Taken);
 
         // Clients that have already gone, as older versions do, still count.
         drop(connect(socket.as_bytes()).unwrap());
         requests.recv_blocking().unwrap();
+    }
+
+    #[test]
+    fn a_failed_reconnect_is_not_reported_as_success() {
+        let scope = scope_for(&display());
+        let socket = format!("{scope}main");
+        let requests = listen(bind(&socket)).unwrap();
+        let mut client = connect(socket.as_bytes()).unwrap();
+        let request = requests.recv_blocking().unwrap();
+        // Taking the request is not enough while the display is connecting.
+        client.set_read_timeout(Some(SHORT)).unwrap();
+        assert!(client.read(&mut [0]).is_err());
+        request.finish(false);
+        assert_eq!(reply(client, soon()).unwrap(), Reply::NoDisplay);
+        // The session keeps its name and can succeed later.
+        let client = connect(socket.as_bytes()).unwrap();
+        requests.recv_blocking().unwrap().finish(true);
+        assert_eq!(reply(client, soon()).unwrap(), Reply::Taken);
     }
 
     #[test]

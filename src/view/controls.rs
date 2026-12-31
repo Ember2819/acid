@@ -1348,7 +1348,15 @@ fn open_later(desk: &mut Workspace, cx: &mut Context<Workspace>, id: Option<Id>)
     }
     desk.opening.insert(id);
     let desk = cx.entity();
-    cx.defer(move |cx| open_reserved(desk, id, cx));
+    cx.defer(move |cx| {
+        let task = open_reserved(desk, id, None, cx);
+        cx.spawn(async move |_| {
+            if let Err(error) = task.await {
+                let _ = writeln!(std::io::stderr(), "{error:#}");
+            }
+        })
+        .detach();
+    });
     true
 }
 

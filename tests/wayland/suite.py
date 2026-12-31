@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -478,6 +479,37 @@ def launch_layout_fails_cleanly(desk):
         equal(app.process.returncode, 1, kind)
         equal(list(app.dir.glob("shell-*")), [], "Partial startup")
         equal(app.windows(), [], "Window left by a failed launch")
+
+
+@test
+def session_picker_after_an_upgrade(desk):
+    """A running session keeps its image. Creating a session uses the replacement."""
+    app = desk.app()
+    [one] = app.launch()
+    old = os.stat(f"/proc/{app.process.pid}/exe")
+    # The harness copies the program into this private temporary directory.
+    equal(desk.binary.parent, desk.root, "Test installation directory")
+    new = desk.root / "new-release"
+    shutil.copy(desk.binary, new)
+    os.replace(new, desk.binary)
+    installed = desk.binary.stat()
+    check(not os.path.samestat(old, installed), "Binary was not replaced")
+
+    desk.wtype(*app.chords("ctrl+shift+g"), "after-upgrade", "-k", "Return")
+    def other_window():
+        return next((w for w in desk.windows() if w["pid"] != app.process.pid), None)
+    window = desk.until("a new session", other_window)
+    pid = window["pid"]
+    check(pid in descendants(app.process.pid), "Second session was not created by the picker")
+    try:
+        check(os.path.samestat(os.stat(f"/proc/{pid}/exe"), installed), "New session used the old executable")
+        check(os.path.samestat(os.stat(f"/proc/{app.process.pid}/exe"), old), "Existing session changed")
+    finally:
+        if pid in descendants(app.process.pid):
+            os.kill(pid, signal.SIGTERM)
+    desk.until("the created session to close", lambda: not other_window())
+    app.wait_main()
+    app.expect_shell(one, where="after installing a new release")
 
 
 @test
@@ -1813,6 +1845,16 @@ def independent_command_requires_its_directory(desk):
 
 
 @test
+def independent_command_missing_program(desk):
+    """A successful graphics setup cannot disguise an executable error."""
+    for args in ([], ["--overview"]):
+        app = desk.app(*args, command=["--", desk.root / "missing-program"])
+        equal(app.wait_exit(), 1, "Launching a missing program")
+        check("Could not start a terminal" in desk.log(app.log), "Missing program error")
+        equal(app.windows(), [], "A failed start left a window")
+
+
+@test
 def independent_command_reports_exit_status(desk):
     """Scripts can distinguish a nonzero status and a terminating signal."""
     failed = desk.app(command=["--", "sh", "-c", "exit 37"])
@@ -1863,6 +1905,53 @@ def stale_display(desk):
     equal(process.returncode, 1, "Exit status without a compositor")
     check("Could not connect to the display" in desk.log(log), "Missing display error")
     check(not marker.exists(), "A command ran in an invisible window")
+
+
+@test
+def failed_renderer(desk):
+    """A live compositor without a usable render device must not run a command."""
+    marker = desk.root / "started-without-renderer"
+    missing = str(desk.root / "no-driver")
+    env = desk.env | {key: missing for key in (
+        "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "__EGL_VENDOR_LIBRARY_FILENAMES", "LIBGL_DRIVERS_PATH",
+    )}
+    log = "failed-renderer.log"
+    proc = desk.spawn([desk.binary, "--", "sh", "-c", 'echo started > "$1"; sleep 20', "sh", marker],
+                      log=log, env=env)
+    desk.until("a launch error", lambda: proc.poll() is not None)
+    check("Could not open the window" in desk.log(log), "Missing renderer error")
+    check(not marker.exists(), "A command started before its window was available")
+    equal(proc.returncode, 1, "Command exit status without a renderer")
+
+    # The first launch can also have another client waiting for its result.
+    group = [desk.spawn([desk.binary, "-s", "no-renderer"], log=log, env=env) for _ in range(3)]
+    desk.until("all launches to finish", lambda: all(p.poll() is not None for p in group))
+    equal([p.returncode for p in group], [1] * len(group), "Concurrent failed launches")
+    check(not desk.windows(), "A failed start left a window")
+
+
+@test
+def failed_reconnect(desk):
+    """A failed reconnect reports an error and leaves the detached shell running."""
+    app = desk.app()
+    [one] = app.launch()
+    app.run("MARK=kept")
+    app.expect_shell(one, "kept")
+    app.press("ctrl+shift+b")
+    desk.until("detachment", lambda: not app.windows())
+    time.sleep(1.6)  # Allow GPUI to release the old connection.
+    hidden = desk.display.with_name("hidden-display")
+    desk.display.rename(hidden)
+    log = "failed-reattach.log"
+    try:
+        client = desk.spawn(app.args, log=log, env=app.env)
+        desk.until("a reconnect error", lambda: client.poll() is not None)
+    finally:
+        hidden.rename(desk.display)
+    equal(client.returncode, 1, "Launch that showed nothing")
+    check("session is still running" in desk.log(log), "Missing information about the detached session")
+    relaunch(desk, app)
+    app.expect_shell(one, "kept", "after a failed reconnect")
 
 
 @test

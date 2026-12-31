@@ -9,6 +9,13 @@ pub(super) struct Pending {
 }
 
 impl View {
+    /// An explicit launch supersedes a close requested during a slow save.
+    pub(super) fn keep_open(&mut self) {
+        if let Some(pending) = &mut self.saving {
+            pending.close_after = false;
+        }
+    }
+
     pub(super) fn saving_slowly(&self) -> bool {
         self.saving.as_ref().is_some_and(|pending| pending.slow)
     }

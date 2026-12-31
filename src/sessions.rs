@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use gpui::Context;
 use std::{
     collections::HashMap,
-    env, fs,
+    fs,
     os::unix::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
@@ -36,6 +36,7 @@ impl Workspace {
         if name == self.name && !self.ephemeral {
             return;
         }
+        let executable = self.executable.clone();
         let cwd = self
             .terms
             .get(&self.layout.focused())
@@ -43,7 +44,7 @@ impl Workspace {
         cx.spawn(async move |weak, cx| {
             let request = cx
                 .background_executor()
-                .spawn(async move { open(&name, create, cwd) })
+                .spawn(async move { open(&name, create, cwd, executable) })
                 .await;
             if let Err(error) = request {
                 let _ = weak.update(cx, |desk, cx| {
@@ -149,16 +150,15 @@ impl Workspace {
     }
 }
 
-fn open(name: &str, create: bool, cwd: Option<PathBuf>) -> Result<()> {
+fn open(name: &str, create: bool, cwd: Option<PathBuf>, executable: Option<PathBuf>) -> Result<()> {
     launch::validate_name(name)?;
     if launch::activate(name)? {
         return Ok(());
     }
     anyhow::ensure!(create, "Session {name} has ended");
     // An upgrade may have replaced the binary since this session started.
-    let program = env::current_exe()
-        .ok()
-        .filter(|path| path.exists())
+    let program = executable
+        .filter(|path| path.is_file())
         .unwrap_or_else(|| "/proc/self/exe".into());
     let mut cmd = Command::new(program);
     cmd.arg("--session")
