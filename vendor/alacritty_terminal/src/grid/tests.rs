@@ -362,6 +362,95 @@ fn shrink_reflow_disabled() {
     assert_eq!(grid[Line(0)][Column(1)], cell('2'));
 }
 
+/// A continuation from above the history cutoff can affect every row below it.
+/// Reflow with extra history as a reference, then compare the newest rows.
+#[test]
+fn narrow_grid_keeps_wrapped_history_at_the_cutoff() {
+    use crate::vte::ansi::SemanticPrompt;
+
+    let mut grid = Grid::<Cell>::new(2, 25, 4);
+    grid.increase_scroll_limit(4);
+    grid.scroll_display(Scroll::Delta(2));
+    for i in -4..=0 {
+        for (at, c) in "abcdefghijklmnopqrstuvwxy".chars().enumerate() {
+            grid[Line(i)][Column(at)] = cell(c);
+        }
+    }
+    grid[Line(-1)][Column(24)] = wrap_cell('Z');
+    grid[Line(0)].marks.set(SemanticPrompt::PromptStart, Column(18));
+    let mut complete = grid.clone();
+    complete.update_history(1000);
+
+    complete.resize(true, 2, 3);
+    grid.resize(true, 2, 3);
+    assert_eq!(grid.total_lines(), 6);
+    assert_eq!(grid.display_offset(), min(4, complete.display_offset()));
+    assert_eq!(grid.cursor.point, complete.cursor.point);
+    for i in -4..=1 {
+        let row = &grid[Line(i)];
+        let expected = &complete[Line(i)];
+        assert_eq!(row, expected);
+        assert_eq!(row.marks, expected.marks);
+        assert!(row.capacity() <= 6);
+    }
+}
+
+#[test]
+fn narrow_one_line_keeps_only_the_latest_columns() {
+    let mut grid = Grid::<Cell>::new(1, 512, 3);
+    for col in 0..512 {
+        grid[Line(0)][Column(col)] = cell((b'a' + (col % 26) as u8) as char);
+    }
+    grid.resize(true, 1, 2);
+    let mut text = String::new();
+    for i in -3..=0 {
+        let row = &grid[Line(i)];
+        assert!(row.capacity() <= 4);
+        text.extend(row.into_iter().map(|cell| cell.c));
+    }
+    assert_eq!(text, "klmnopqr");
+}
+
+/// Moving cells within a row must match inserting them and then cutting the row.
+#[test]
+fn append_front_and_shrink_matches_separate_steps() {
+    for blanks in 0..=6 {
+        for front in 0..=7 {
+            for columns in 1..=14 {
+                let mut row = Row::<Cell>::new(6);
+                for column in 0..6 - blanks {
+                    row[Column(column)] = cell((b'a' + column as u8) as char);
+                }
+                let front: Vec<_> = (0..front).map(|i| cell((b'0' + i as u8) as char)).collect();
+
+                let mut expected = row.clone();
+                expected.append_front(front.clone());
+                let wrapped = expected.shrink(columns);
+
+                assert_eq!(row.append_front_and_shrink(front, columns), wrapped);
+                assert_eq!(row, expected);
+                assert_eq!(row.occ, expected.occ);
+            }
+        }
+    }
+}
+
+/// Growing by a column must not double the memory of every line in the history.
+#[test]
+fn grow_keeps_few_spare_columns() {
+    let mut row = Row::<Cell>::new(80);
+    row.grow(81);
+    assert!((81..=91).contains(&row.capacity()));
+
+    // Taking cells from the next row does not need more either.
+    let mut next = Row::<Cell>::new(80);
+    let capacity = next.capacity();
+    row.append_from(&mut next, 3, 84);
+    assert_eq!((row.len(), next.len()), (84, 77));
+    assert!(row.capacity() <= 94);
+    assert_eq!(next.capacity(), capacity);
+}
+
 #[test]
 fn accurate_size_hint() {
     let grid = Grid::<Cell>::new(5, 5, 2);

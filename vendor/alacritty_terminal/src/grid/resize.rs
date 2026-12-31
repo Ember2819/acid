@@ -1,6 +1,7 @@
 //! Grid resize and reflow.
 
 use std::cmp::{Ordering, max, min};
+use std::collections::VecDeque;
 use std::mem;
 
 use crate::index::{Boundary, Column, Line};
@@ -162,23 +163,19 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
             // Insert leading spacer when there's not enough room for reflowing wide char.
             let mut moved = len;
-            let mut cells = if row[Column(len - 1)].flags().contains(Flags::WIDE_CHAR) {
+            let split_wide_char = row[Column(len - 1)].flags().contains(Flags::WIDE_CHAR);
+            if split_wide_char {
                 num_wrapped -= 1;
                 moved -= 1;
+            }
 
-                let mut cells = row.front_split_off(len - 1);
-
+            // Move cells to the previous row and reflow content.
+            last_row.append_from(&mut row, moved, columns);
+            if split_wide_char {
                 let mut spacer = T::default();
                 spacer.flags_mut().insert(Flags::LEADING_WIDE_CHAR_SPACER);
-                cells.push(spacer);
-
-                cells
-            } else {
-                row.front_split_off(len)
-            };
-
-            // Add removed cells to previous row and reflow content.
-            last_row.append(&mut cells);
+                last_row.push(spacer);
+            }
 
             // Marks move with their cells, or to the previous row if this one is dropped.
             let marks = row.marks.split_off(moved);
@@ -252,23 +249,43 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.cursor.point.line = max(self.cursor.point.line - overflow, Line(0));
         }
 
-        // Reverse iterator and fill all rows that are still too short.
-        let mut new_raw = Vec::with_capacity(reversed.len());
-        for mut row in reversed.drain(..).rev() {
-            if row.len() < columns {
-                row.grow(columns);
-            }
-            new_raw.push(row);
+        // Fill all rows that are still too short, and restore their order.
+        for row in &mut reversed {
+            row.grow(columns);
         }
-
-        self.raw.replace_inner(new_raw);
+        reversed.reverse();
+        self.raw.replace_inner(reversed);
 
         // Clamp display offset in case lines above it got merged.
         self.display_offset = min(self.display_offset, self.history_size());
     }
 
+    /// When a large width reduction would eject most of the scrollback, avoid
+    /// wrapping thousands of rows just to throw them away. Storage starts at
+    /// the newest row. Only cut at a hard break above the viewport and cursor,
+    /// where no cells or shell marks can carry over into the following row.
+    fn trim_for_reflow(&self, rows: &mut Vec<Row<T>>, mut needed: usize) {
+        let keep = max(self.lines, self.display_offset);
+        for (i, row) in rows.iter().enumerate() {
+            let end = row.into_iter().rposition(|cell| !cell.is_empty());
+            if needed == 0 && i >= keep && end.is_none_or(|at| {
+                let flags = row[Column(at)].flags();
+                !flags.intersects(Flags::WRAPLINE | Flags::LEADING_WIDE_CHAR_SPACER)
+            }) {
+                rows.truncate(i);
+                return;
+            }
+
+            // A new row can consume at most one extra cell (a wide spacer).
+            // The last partial row may instead carry over to the next line.
+            let occupied = end.map_or(0, |at| at + 1);
+            needed = needed.saturating_sub(max(1, occupied / (self.columns + 1)));
+        }
+    }
+
     /// Shrink number of columns in each row, reflowing if necessary.
     fn shrink_columns(&mut self, reflow: bool, columns: usize) {
+        let large_drop = columns <= self.columns / 3;
         self.columns = columns;
 
         // Remove the linewrap special case, by moving the cursor outside of the grid.
@@ -277,14 +294,29 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.cursor.point.column += 1;
         }
 
-        let mut new_raw = Vec::with_capacity(self.raw.len());
+        // A wide line can become hundreds of rows. Evict the oldest as we go
+        // so even a jump to the minimum width stays within the history limit.
+        let limit = self.max_scroll_limit.saturating_add(self.lines);
+        let mut new_raw = VecDeque::with_capacity(self.raw.len());
+        let mut push_row = |mut row: Row<T>| {
+            if new_raw.len() == limit {
+                new_raw.pop_back();
+            }
+            row.compact();
+            new_raw.push_front(row);
+        };
         let mut buffered: Option<Vec<T>> = None;
         let mut buffered_marks = Marks::default();
 
         let mut rows = self.raw.take_all();
+        if reflow && large_drop {
+            self.trim_for_reflow(&mut rows, limit);
+        }
+
         for (i, mut row) in rows.drain(..).enumerate().rev() {
-            // Append lines left over from the previous row.
-            if let Some(buffered) = buffered.take() {
+            // Remove all cells which require reflowing, after adding those left over from the
+            // previous row.
+            let mut overflow = if let Some(buffered) = buffered.take() {
                 // Add a column for every cell added before the cursor, if it goes beyond the new
                 // width it is then later reflown.
                 let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
@@ -293,8 +325,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 }
 
                 row.marks = row.marks.shifted(buffered.len());
-                row.append_front(buffered);
-            }
+                row.append_front_and_shrink(buffered, columns)
+            } else {
+                row.shrink(columns)
+            };
 
             // On conflict, the later mark of a kind wins.
             let mut marks = mem::take(&mut buffered_marks);
@@ -302,8 +336,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             row.marks = marks;
 
             loop {
-                // Remove all cells which require reflowing.
-                let mut wrapped = match row.shrink(columns) {
+                let mut wrapped = match overflow {
                     Some(wrapped) if reflow => wrapped,
                     _ => {
                         let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
@@ -314,7 +347,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                         } else {
                             // Since it fits, just push the existing line without any reflow.
                             row.marks.clamp(columns);
-                            new_raw.push(row);
+                            push_row(row);
                             break;
                         }
                     },
@@ -339,7 +372,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 if len > 0 && wrapped[len - 1].flags().contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                     if len == 1 {
                         row[Column(columns - 1)].flags_mut().insert(Flags::WRAPLINE);
-                        new_raw.push(row);
+                        push_row(row);
                         buffered_marks = marks;
                         break;
                     } else {
@@ -349,12 +382,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     }
                 }
 
-                new_raw.push(row);
-
                 // Set line as wrapped if cells got removed.
-                if let Some(cell) = new_raw.last_mut().and_then(|r| r.last_mut()) {
+                if let Some(cell) = row.last_mut() {
                     cell.flags_mut().insert(Flags::WRAPLINE);
                 }
+                push_row(row);
 
                 if wrapped
                     .last()
@@ -390,10 +422,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     // Make sure new row is at least as long as new width.
                     let occ = wrapped.len();
                     if occ < columns {
+                        wrapped.reserve_exact(columns - occ);
                         wrapped.resize_with(columns, T::default);
                     }
                     row = Row::from_vec(wrapped, occ);
                     row.marks = marks;
+                    overflow = row.shrink(columns);
 
                     if i < self.display_offset {
                         // Since we added a new line, rotate up the viewport.
@@ -403,10 +437,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         }
 
-        // Reverse iterator and use it as the new grid storage.
-        let mut reversed: Vec<Row<T>> = new_raw.drain(..).rev().collect();
-        reversed.truncate(self.max_scroll_limit + self.lines);
-        self.raw.replace_inner(reversed);
+        self.raw.replace_inner(new_raw.into());
 
         // Clamp display offset in case some lines went off.
         self.display_offset = min(self.display_offset, self.history_size());

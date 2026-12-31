@@ -132,6 +132,7 @@ impl<T: Default> Row<T> {
         // The existing cells may have a different background than the new ones, so the last cell no
         // longer tells `reset` anything about them.
         self.occ = self.inner.len();
+        self.reserve(columns);
         self.inner.resize_with(columns, T::default);
     }
 
@@ -146,14 +147,38 @@ impl<T: Default> Row<T> {
             return None;
         }
 
-        // Split off cells for a new row.
-        let mut new_row = self.inner.split_off(columns);
-        let index = new_row.iter().rposition(|c| !c.is_empty()).map_or(0, |i| i + 1);
-        new_row.truncate(index);
-
         self.occ = min(self.occ, columns);
+        self.split_off_occupied(columns)
+    }
 
-        if new_row.is_empty() { None } else { Some(new_row) }
+    /// Insert cells at the start of the row, then reduce its number of columns.
+    ///
+    /// This is the same as [`Row::append_front`] followed by [`Row::shrink`], but only moves the
+    /// cells which stay within the row's existing allocation.
+    pub(super) fn append_front_and_shrink(&mut self, front: Vec<T>, columns: usize) -> Option<Vec<T>>
+    where
+        T: GridCell,
+    {
+        if front.len() > columns || front.len() + self.inner.len() <= columns {
+            self.append_front(front);
+            return self.shrink(columns);
+        }
+
+        self.occ = min(self.occ + front.len(), columns);
+        let wrapped = self.split_off_occupied(columns - front.len());
+        self.inner.splice(..0, front);
+        wrapped
+    }
+
+    /// Remove all cells from a column on, and return those up to the last one with content.
+    fn split_off_occupied(&mut self, at: usize) -> Option<Vec<T>>
+    where
+        T: GridCell,
+    {
+        // Most lines are blank here, which takes no allocation.
+        let occupied = self.inner[at..].iter().rposition(|c| !c.is_empty()).map(|i| at + i + 1);
+        self.inner.truncate(occupied.unwrap_or(at));
+        occupied.map(|_| self.inner.split_off(at))
     }
 
     /// Reset all cells in the row to the `template` cell.
@@ -193,6 +218,20 @@ impl<T> Row<T> {
         self.inner.len()
     }
 
+    /// A wide line can produce many short rows. Do not keep a full-sized
+    /// allocation for each of them after a large reduction in width.
+    #[inline]
+    pub(super) fn compact(&mut self) {
+        if self.inner.capacity() > 2 * self.inner.len() {
+            self.inner.shrink_to_fit();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.inner.capacity()
+    }
+
     /// Semantic prompt marks in this row.
     #[inline]
     pub fn marks(&self) -> Marks {
@@ -217,6 +256,34 @@ impl<T> Row<T> {
     {
         self.occ += vec.len();
         self.inner.append(vec);
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, cell: T) {
+        self.occ += 1;
+        self.inner.push(cell);
+    }
+
+    /// Move cells from the start of another row to the end of this one.
+    ///
+    /// Both rows keep their allocation, if this one has space for `columns` cells.
+    #[inline]
+    pub(super) fn append_from(&mut self, other: &mut Self, count: usize, columns: usize) {
+        self.reserve(columns);
+        self.occ += count;
+        other.occ = other.occ.saturating_sub(count);
+        self.inner.extend(other.inner.drain(..count));
+    }
+
+    /// Make space for a number of columns.
+    ///
+    /// A few spare columns avoid moving every row again for each step of a gradual resize. That is
+    /// less than the vector would add on its own, which is as much as there is already.
+    #[inline]
+    fn reserve(&mut self, columns: usize) {
+        if self.inner.capacity() < columns {
+            self.inner.reserve_exact(columns + columns / 8 - self.inner.len());
+        }
     }
 
     #[inline]
