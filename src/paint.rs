@@ -333,9 +333,15 @@ impl Paint<'_> {
     }
 
     pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32, strength: f32) {
+        // On light surfaces a broad dark shadow obscures nearby text.
+        let (blur, strength, offset) = if crate::theme::dark(self.theme.background) {
+            (blur, strength, 0.43)
+        } else {
+            (blur * 0.74, strength * 0.47, 0.28)
+        };
         let shadow = BoxShadow::new(
             px(0.),
-            px(blur * 0.43),
+            px(blur * offset),
             ink(0x000003, self.alpha * strength),
         )
         .blur_radius(px(blur));
@@ -382,7 +388,11 @@ impl Paint<'_> {
         let top = (slot.cy() + 9.).min(slot.bottom() - 2.).round();
         match mark {
             Mark::Quiet => {}
-            Mark::Running => self.round(Rect::new(left, top, 14., 1.), 0., self.theme.ink(0.55)),
+            Mark::Running => self.round(
+                Rect::new(left, top, 14., 1.),
+                0.,
+                self.theme.secondary(0.55),
+            ),
             Mark::Ready => self.round(Rect::new(left, top, 14., 2.), 1., self.theme.accent),
             Mark::Failed => {
                 for dx in [0., 8.] {

@@ -149,18 +149,19 @@ impl Search {
         p.clip(area, |p| {
             let alpha = p.alpha;
             for hit in hits.within(top, end) {
-                if std::ptr::eq(hit, selected) {
-                    continue;
-                }
-                p.alpha = alpha * 0.21;
+                // Selection and match fills are nearly the same shade in some
+                // palettes. A solid line marks the current match by shape.
+                let current = std::ptr::eq(hit, selected);
+                p.alpha = if current { alpha } else { alpha * 0.21 };
                 for (row, span) in row_spans(hit.start, hit.end, screen.size.columns) {
                     let y = area.y + (row.0 - top.0) as f32 * m.height;
                     let x = area.x + span.start as f32 * m.width;
-                    p.round(
-                        Rect::new(x, y, span.len() as f32 * m.width, m.height),
-                        2.,
-                        p.theme.accent,
-                    );
+                    let mut r = Rect::new(x, y, span.len() as f32 * m.width, m.height);
+                    if current {
+                        let width = if m.height < 17. { 1. } else { 2. };
+                        r = Rect::new(r.x, r.bottom() - width, r.w, width);
+                    }
+                    p.round(r, if current { 0. } else { 2. }, p.theme.accent);
                 }
             }
             p.alpha = alpha;

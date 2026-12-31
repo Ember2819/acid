@@ -82,7 +82,7 @@ pub static PRESETS: &[Preset] = &[
         [0xf5f2eb, 0x302e2b, 0x9d4d26, 0xe5cfb7, 0x261d17],
         [
             0x2a2725, 0xae3928, 0x3f7139, 0x865a0d, 0x266097, 0x834993, 0x146e70, 0xc1bcb3,
-            0x797168, 0xc94b39, 0x477d2e, 0x976413, 0x366bab, 0x9253a0, 0x087b7d, 0xfffef8,
+            0x756d64, 0xbf4533, 0x457a2d, 0x976413, 0x366bab, 0x9253a0, 0x087b7d, 0xfffef8,
         ],
     ),
     palette(
@@ -91,7 +91,7 @@ pub static PRESETS: &[Preset] = &[
         [0xf7f8fa, 0x222b37, 0x275caa, 0xcadaf3, 0x142239],
         [
             0x202632, 0xb22b3c, 0x1e703c, 0x815903, 0x225caa, 0x7441a2, 0x026d79, 0xbec7d0,
-            0x6d7683, 0xd3324d, 0x24824c, 0x9c6608, 0x2768be, 0x8a4bb4, 0x007b8a, 0xffffff,
+            0x6a7380, 0xd3324d, 0x24824c, 0x9c6608, 0x2768be, 0x8a4bb4, 0x007b8a, 0xffffff,
         ],
     ),
 ];
@@ -99,6 +99,7 @@ pub static PRESETS: &[Preset] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::mix;
     fn luminance(rgb: u32) -> f32 {
         let channel = |shift: u32| {
             let v = ((rgb >> shift) & 255) as f32 / 255.;
@@ -111,16 +112,45 @@ mod tests {
         0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
     }
 
+    /// The line under the current match has to stand out from its fill.
+    #[test]
+    fn current_match_line_is_visible() {
+        for preset in PRESETS {
+            let p = preset.palette.unwrap_or_default();
+            let (a, b) = (luminance(p.accent) + 0.05, luminance(p.selection) + 0.05);
+            assert!(a.max(b) / a.min(b) >= 3., "{}", preset.id);
+        }
+    }
+
     #[test]
     fn readable_palettes() {
         for preset in PRESETS {
-            let Some(p) = preset.palette else { continue };
+            // "System" has no palette of its own; check what it falls back to.
+            let p = preset.palette.unwrap_or_default();
+            let (base, panel) = (p.base(), p.panel());
+            let tab_hover = mix(base, p.foreground, 0.06);
+            let row = mix(panel, p.accent, 0.18);
+            // Color 0, and 7 and 15 on light themes, are meant as backgrounds.
+            let ansi = (1..7).chain(8..15).map(|i| (p.ansi[i], p.background));
+            // The opacities are those of the view: placeholders, grid captions,
+            // idle tab numbers, and details and red items on a selected row.
             for (fg, bg) in [
+                (p.secondary(0.61), p.background),
+                (p.secondary(0.61), panel),
+                (p.secondary(0.6), base),
+                (p.secondary(0.62), tab_hover),
+                (p.ink(0.82), row),
+                (mix(p.ansi[1], p.text(), 0.2), row),
+                (p.accent, base),
+                (p.accent, row),
                 (p.foreground, p.background),
                 (p.accent, p.background),
                 (p.selection_text, p.selection),
                 (p.on_accent(), p.accent),
-            ] {
+            ]
+            .into_iter()
+            .chain(ansi)
+            {
                 let a = luminance(fg) + 0.05;
                 let b = luminance(bg) + 0.05;
                 assert!(

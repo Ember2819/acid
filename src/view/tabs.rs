@@ -587,11 +587,7 @@ impl View {
         } else if active || mark == Mark::Ready {
             p.theme.accent
         } else {
-            p.theme.ink(if crate::theme::dark(p.theme.background) {
-                0.62
-            } else {
-                0.72
-            })
+            p.theme.secondary(0.62)
         };
         if desk.settings.tab_numbers {
             p.number(index, &info.number, ink);

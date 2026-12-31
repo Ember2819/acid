@@ -147,7 +147,13 @@ impl Editor {
                 p.round(Rect::new(x, r.cy() - 10., w, 20.), 3., t.ink(0.2));
             }
             if text.is_empty() {
-                p.text(r.offset(4., 0.), placeholder, 14., W::NORMAL, t.ink(0.61));
+                p.text(
+                    r.offset(4., 0.),
+                    placeholder,
+                    14.,
+                    W::NORMAL,
+                    t.secondary(0.61),
+                );
             } else {
                 p.text(
                     Rect::new(x, r.y, 16000., r.h),
@@ -671,7 +677,8 @@ impl View {
                     );
                     let selected = i == self.choice;
                     let fg = if matches!(item.action, Action::Quit | Action::Close) {
-                        t.ansi[1]
+                        // The highlight takes contrast away from the red.
+                        crate::theme::mix(t.ansi[1], t.text(), if selected { 0.2 } else { 0. })
                     } else {
                         t.text()
                     };
@@ -717,7 +724,7 @@ impl View {
                             &detail,
                             13.,
                             W::NORMAL,
-                            t.ink(0.66),
+                            t.ink(if selected { 0.82 } else { 0.66 }),
                         );
                     } else {
                         let leading = Rect::new(b.x + 5., b.y, 26., b.h);

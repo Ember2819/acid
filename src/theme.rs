@@ -151,6 +151,15 @@ impl Theme {
     pub fn ink(self, opacity: f32) -> u32 {
         mix(self.background, self.foreground, opacity)
     }
+    /// Secondary text. The same mix has less contrast on a light background, so
+    /// it needs more ink there. Rules, borders and fills keep using `ink`.
+    pub fn secondary(self, opacity: f32) -> u32 {
+        self.ink(if dark(self.background) {
+            opacity
+        } else {
+            opacity + (1. - opacity) * 0.35
+        })
+    }
     pub fn raised(self) -> u32 {
         self.ink(0.052)
     }

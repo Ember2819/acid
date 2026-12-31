@@ -192,7 +192,7 @@ impl View {
             Icon::Search,
             Rect::new(area.x, bar.y, 20., bar.h),
             16.,
-            t.ink(0.70),
+            t.secondary(0.70),
         );
         p.round(
             Rect::new(
@@ -216,7 +216,7 @@ impl View {
             &label,
             12.,
             W::MEDIUM,
-            t.ink(0.74),
+            t.secondary(0.74),
         );
         self.hit(Target::Menu, area);
         if count == 0 {
@@ -225,7 +225,7 @@ impl View {
                 "No matching terminals",
                 15.,
                 W::MEDIUM,
-                t.ink(0.7),
+                t.secondary(0.7),
             );
         }
     }

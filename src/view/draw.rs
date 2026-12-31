@@ -327,7 +327,7 @@ impl View {
         layers.sort_by_key(|(top, _, _, _, _)| *top);
         for (on_top, id, pose, target, is_lift) in layers {
             if on_top && shade > 0. {
-                p.alpha = shade * if dark(p.theme.background) { 0.55 } else { 0.27 };
+                p.alpha = shade * if dark(p.theme.background) { 0.55 } else { 0.19 };
                 p.round(area, 0., 0x020409);
                 p.alpha = 1.;
                 if lifted {
@@ -421,7 +421,7 @@ impl View {
                         &folder,
                         13.,
                         W::NORMAL,
-                        theme.ink(0.64),
+                        theme.secondary(0.64),
                     ) + 15.;
                     shared_folder = Some(folder);
                 }
@@ -433,7 +433,7 @@ impl View {
                     &label,
                     13.,
                     W::NORMAL,
-                    theme.ink(0.72),
+                    theme.secondary(0.72),
                 );
             }
             self.tool(
@@ -492,7 +492,7 @@ impl View {
                     cmd,
                     12.,
                     W::NORMAL,
-                    theme.ink(0.61),
+                    theme.secondary(0.61),
                 ) + 24.;
             }
         }
@@ -744,7 +744,7 @@ impl View {
                     if active || selected {
                         theme.accent
                     } else {
-                        theme.ink(0.6)
+                        theme.secondary(0.6)
                     },
                 );
                 x = mark_slot.right() + 8.;
@@ -778,7 +778,7 @@ impl View {
                     },
                     13.,
                     W::NORMAL,
-                    theme.ink(0.64),
+                    theme.secondary(0.64),
                 );
             }
         }

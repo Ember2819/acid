@@ -371,7 +371,7 @@ impl View {
             for (i, label) in [(0, "Appearance"), (6, "Workspace"), (11, "Behavior")] {
                 let a = slot(i);
                 let area = Rect::new(a.x + 11., a.y - section, a.w - 22., section);
-                let w = p.text(area, label, 12., W::SEMIBOLD, t.ink(0.65));
+                let w = p.text(area, label, 12., W::SEMIBOLD, t.secondary(0.65));
                 p.round(
                     Rect::new(area.x + w + 11., area.cy().round(), area.w - w - 11., 1.),
                     0.,
@@ -469,7 +469,11 @@ impl View {
                             option,
                             12.,
                             W::MEDIUM,
-                            if selected { t.text() } else { t.ink(0.72) },
+                            if selected {
+                                t.text()
+                            } else {
+                                t.secondary(0.72)
+                            },
                         );
                         self.hit(Target::Preference(i, step), b.intersect(content));
                     }
