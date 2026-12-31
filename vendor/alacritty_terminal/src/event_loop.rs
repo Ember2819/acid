@@ -6,8 +6,8 @@ use std::fmt::{self, Display, Formatter};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -31,6 +31,10 @@ const MAX_LOCKED_READ: usize = u16::MAX as usize;
 pub enum Msg {
     /// Data that should be written to the PTY.
     Input(Cow<'static, [u8]>),
+
+    /// An answer to a query of the program, written like `Input`. The token is dropped once the
+    /// PTY took all of it, so that the sender can tell how many answers are still waiting.
+    Reply(String, Weak<()>),
 
     /// Indicates that the `EventLoop` should shut down, as Alacritty is shutting down.
     Shutdown,
@@ -91,7 +95,11 @@ where
     fn drain_recv_channel(&mut self, state: &mut State) -> bool {
         while let Some(msg) = self.rx.recv() {
             match msg {
-                Msg::Input(input) => state.write_list.push_back(input),
+                Msg::Input(input) => state.write_list.push_back(Writing::new(input, None)),
+                Msg::Reply(reply, token) => {
+                    let reply = reply.into_bytes().into();
+                    state.write_list.push_back(Writing::new(reply, Some(token)));
+                },
                 Msg::Resize(window_size) => self.pty.on_resize(window_size),
                 Msg::Shutdown => return false,
             }
@@ -328,6 +336,7 @@ where
 struct Writing {
     source: Cow<'static, [u8]>,
     written: usize,
+    _token: Option<Weak<()>>,
 }
 
 pub struct Notifier(pub EventLoopSender);
@@ -399,7 +408,7 @@ impl EventLoopSender {
 /// would otherwise be mutated on the `EventLoop` goes here.
 #[derive(Default)]
 pub struct State {
-    write_list: VecDeque<Cow<'static, [u8]>>,
+    write_list: VecDeque<Writing>,
     writing: Option<Writing>,
     parser: ansi::Processor,
 }
@@ -414,7 +423,7 @@ impl State {
 
     #[inline]
     fn goto_next(&mut self) {
-        self.writing = self.write_list.pop_front().map(Writing::new);
+        self.writing = self.write_list.pop_front();
     }
 
     #[inline]
@@ -435,8 +444,8 @@ impl State {
 
 impl Writing {
     #[inline]
-    fn new(c: Cow<'static, [u8]>) -> Writing {
-        Writing { source: c, written: 0 }
+    fn new(c: Cow<'static, [u8]>, token: Option<Weak<()>>) -> Writing {
+        Writing { source: c, written: 0, _token: token }
     }
 
     #[inline]

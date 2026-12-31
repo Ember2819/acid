@@ -23,6 +23,9 @@ Multi Term carries the following compatibility and grid fixes.
 - Bound block selections after scrolling swaps their endpoints.
 - Allocate the PTY read buffer with a zeroed vector. Untouched pages can stay
   unallocated when a workspace contains many idle shells.
+- Keep the palette override at the instant of a color query. Carry an optional
+  token with PTY replies until fully written, so the app can bound unread
+  replies separately from keyboard input.
 
 When updating, drop the first change from upstream `32edde84` on. Remove this
 directory once upstream passes the regression tests at the end of

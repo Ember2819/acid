@@ -3,7 +3,7 @@ use std::{
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -53,12 +53,49 @@ struct Mailbox {
     unseen: AtomicBool,
 }
 
+/// Allow a full 64 KiB burst of cursor position requests. Programs that
+/// never read cannot pin an unlimited number of replies in the PTY driver.
+/// User input, resize and shutdown never consume this budget.
+const MAX_REPLIES: usize = 16_384;
+
+struct Replies {
+    output: OnceLock<EventLoopSender>,
+    settings: Mutex<(Size, Theme)>,
+    /// One weak reference per reply, until the PTY accepts its last byte.
+    pending: Arc<()>,
+}
+
+impl Replies {
+    fn reserve(&self) -> Option<Weak<()>> {
+        // The parser is the only producer. Only the consumer can free a slot.
+        (Arc::weak_count(&self.pending) < MAX_REPLIES).then(|| Arc::downgrade(&self.pending))
+    }
+
+    /// Called by the parser under the terminal lock. Color overrides were
+    /// captured by the parser, so no grid lock or UI update is needed.
+    fn respond(&self, event: Event) {
+        let Some(token) = self.reserve() else { return };
+        let text = match event {
+            Event::PtyWrite(s) => s,
+            Event::TextAreaSizeRequest(format) => format(self.settings.lock().unwrap().0.winsize()),
+            Event::ColorRequest(i, format) if i <= NamedColor::DimForeground as usize => {
+                let theme = self.settings.lock().unwrap().1;
+                format(ansi_rgb(theme.indexed(i)))
+            }
+            _ => return,
+        };
+        if let Some(tx) = self.output.get() {
+            let _ = tx.send(Msg::Reply(text, token));
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Proxy {
     id: Id,
     /// Carries a terminal's ID once for each time its mailbox is filled.
     sender: Sender<Id>,
-    replies: Sender<Event>,
+    replies: Arc<Replies>,
     mailbox: Arc<Mailbox>,
 }
 
@@ -66,7 +103,7 @@ impl EventListener for Proxy {
     fn send_event(&self, event: Event) {
         match event {
             Event::PtyWrite(_) | Event::TextAreaSizeRequest(_) | Event::ColorRequest(..) => {
-                let _ = self.replies.try_send(event);
+                self.replies.respond(event);
                 return;
             }
             Event::MouseCursorDirty | Event::CursorBlinkingChange | Event::ChildExit(_) => return,
@@ -185,7 +222,7 @@ pub struct Terminal {
     term: Arc<FairMutex<Term<Proxy>>>,
     tx: EventLoopSender,
     mailbox: Arc<Mailbox>,
-    settings: Arc<Mutex<(Size, Theme)>>,
+    replies: Arc<Replies>,
     master: File,
     pid: u32,
     shell: Option<(u64, u64)>,
@@ -217,9 +254,13 @@ impl Terminal {
     ) -> Result<Self> {
         crate::resources::terminal()?;
         let mailbox = Arc::<Mailbox>::default();
-        let (replies, requests) = async_channel::unbounded();
+        let replies = Arc::new(Replies {
+            output: OnceLock::new(),
+            settings: Mutex::new((size, theme)),
+            pending: Arc::default(),
+        });
         let proxy = Proxy {
-            replies,
+            replies: replies.clone(),
             id,
             sender,
             mailbox: mailbox.clone(),
@@ -256,39 +297,15 @@ impl Terminal {
         let master = pty.file().try_clone()?;
         let driver = EventLoop::new(term.clone(), proxy, pty, true, false)?;
         let tx = driver.channel();
-        let settings = Arc::new(Mutex::new((size, theme)));
-        // A TUI may query colors and cursor position before the GPU window has
-        // opened. Handle requests in order, independently of GPUI frame timing.
-        // The parser sends events *under* the terminal lock, so responding in
-        // send_event itself would deadlock when resolving dynamic colors.
-        let style = settings.clone();
-        let grid = Arc::downgrade(&term);
-        let output = tx.clone();
-        smol::spawn(async move {
-            while let Ok(event) = requests.recv().await {
-                let (size, theme) = *style.lock().unwrap();
-                let reply = match event {
-                    Event::PtyWrite(s) => s,
-                    Event::TextAreaSizeRequest(format) => format(size.winsize()),
-                    Event::ColorRequest(i, format) if i <= NamedColor::DimForeground as usize => {
-                        let Some(term) = grid.upgrade() else { break };
-                        let color = term.lock().colors()[i];
-                        format(color.unwrap_or_else(|| ansi_rgb(theme.indexed(i))))
-                    }
-                    _ => continue,
-                };
-                if output.send(Msg::Input(reply.into_bytes().into())).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        // A TUI may query the terminal before even the first GPUI frame.
+        // Connect the writer before the parser can consume the first byte.
+        replies.output.get_or_init(|| tx.clone());
         driver.spawn();
         let mut terminal = Self {
             term,
             tx,
             mailbox,
-            settings,
+            replies,
             master,
             pid,
             shell: exe_id(pid),
@@ -371,8 +388,11 @@ impl Terminal {
             return;
         }
         self.size = size;
-        self.settings.lock().unwrap().0 = size;
-        self.term.lock().resize(size);
+        {
+            let mut grid = self.term.lock();
+            self.replies.settings.lock().unwrap().0 = size;
+            grid.resize(size);
+        }
         self.cache = None;
         let _ = self.tx.send(Msg::Resize(size.winsize()));
     }
@@ -486,7 +506,7 @@ impl Terminal {
     }
 
     pub fn set_theme(&self, theme: Theme) {
-        self.settings.lock().unwrap().1 = theme;
+        self.replies.settings.lock().unwrap().1 = theme;
     }
 
     pub fn scroll(&mut self, by: Scroll) {
@@ -674,6 +694,60 @@ read -r _"#
         let expected = b"\x1b]11;rgb:1313/1616/1d1d\x07\x1b[1;1R\x1b[8;32;110t";
         let hex: String = expected.iter().map(|b| format!("{b:02x}")).collect();
         assert!(t.contains(&hex), "missing or reordered terminal replies");
+        t.input(b"\r".to_vec());
+    }
+
+    #[test]
+    fn color_replies_follow_the_palette_at_each_query() {
+        // The query and reset can be in a single PTY read. Consulting the
+        // palette after the parser lets go of the screen loses the first color.
+        let (mut t, _rx) = run(r#"stty raw -echo min 0 time 10
+printf '\033]11;#123456\007\033]11;?\007\033]111\007\033]11;?\007'
+dd bs=1 count=48 2>/dev/null | tr '\033\007' 'E!'
+stty sane; printf '\r\nREADY\r\n'; read -r _"#);
+        wait("the two color replies", || t.contains("READY"));
+        assert!(t.contains("E]11;rgb:1212/3434/5656!E]11;rgb:1313/1616/1d1d!"));
+        t.input(b"\r".to_vec());
+    }
+
+    #[test]
+    fn a_reply_occupies_its_slot_until_the_pty_accepts_it() {
+        let replies = Replies {
+            output: OnceLock::new(),
+            settings: Mutex::new((Size::default(), Theme::default())),
+            pending: Arc::default(),
+        };
+        let mut tokens: Vec<_> = (0..MAX_REPLIES)
+            .map(|_| replies.reserve().unwrap())
+            .collect();
+        assert!(replies.reserve().is_none());
+        tokens.pop();
+        tokens.push(replies.reserve().unwrap());
+        assert!(replies.reserve().is_none());
+    }
+
+    #[test]
+    fn unread_replies_are_dropped_whole_without_losing_output_or_input() {
+        // 20,000 questions, and nothing is read before the test says so.
+        let (mut t, _rx) = run(r#"stty raw -echo min 0 time 10
+yes "$(printf '\033]11;?\007')" | head -n 20000
+printf 'ASKED'
+until [ "$(stty size)" = "32 111" ]; do sleep .02; done
+set -- $(tr -s '\007\033' '\n\n' | sort | uniq -c)
+[ "$2" -ge 16384 ] && [ "$2" -lt 20000 ] && printf '\r\nBOUNDED'
+printf '\r\n%s\r\n' "$2" "$#$3$4$5"
+printf '\033[5n'; dd bs=1 count=4 2>/dev/null | tr '\033' E
+stty sane; read -r _"#);
+        wait("output after the questions", || t.contains("ASKED"));
+        t.input(b"typed".to_vec());
+        // Release the reader with a resize, independent of the input queue.
+        t.resize(Size {
+            columns: 111,
+            ..t.size
+        });
+        wait("the program to read", || t.contains("E[0n"));
+        assert!(t.contains("BOUNDED"));
+        assert!(t.contains("5]11;rgb:1313/1616/1d1d1typed"));
         t.input(b"\r".to_vec());
     }
 
