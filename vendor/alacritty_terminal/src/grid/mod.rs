@@ -2,6 +2,7 @@
 
 use std::cmp::{max, min};
 use std::ops::{Bound, Deref, Index, IndexMut, Range, RangeBounds};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -135,6 +136,38 @@ pub struct Grid<T> {
 
     /// Maximum number of lines in history.
     max_scroll_limit: usize,
+
+    /// Location of the top row within this buffer's scroll history.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    origin: ScrollOrigin,
+}
+
+/// Track a position even when new output evicts old history. A new
+/// alternate screen or reset starts a different coordinate system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollOrigin {
+    buffer: u64,
+    lines: i64,
+}
+
+impl Default for ScrollOrigin {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self { buffer: NEXT.fetch_add(1, Ordering::Relaxed), lines: 0 }
+    }
+}
+
+impl ScrollOrigin {
+    /// Rows scrolled up since an earlier snapshot. A height increase can
+    /// bring rows back. A width change also requires checking for reflow.
+    pub fn shift_since(self, earlier: Self) -> Option<i32> {
+        if earlier.buffer != self.buffer {
+            return None;
+        }
+        let shift = self.lines.checked_sub(earlier.lines)?;
+        // Anything this far away has long since left the history.
+        (shift.unsigned_abs() < (1 << 30)).then_some(shift as i32)
+    }
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -142,6 +175,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         Grid {
             raw: Storage::with_capacity(lines, columns),
             max_scroll_limit,
+            origin: ScrollOrigin::default(),
             display_offset: 0,
             saved_cursor: Cursor::default(),
             cursor: Cursor::default(),
@@ -268,6 +302,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         if region.start == 0 {
             // Create scrollback for the new lines.
             self.increase_scroll_limit(positions);
+            self.origin.lines += positions as i64;
 
             // Swap the lines fixed at the top to their target positions after rotation.
             //
@@ -340,6 +375,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         D: PartialEq,
     {
         self.clear_history();
+        self.restart_scroll_origin();
 
         self.saved_cursor = Cursor::default();
         self.cursor = Cursor::default();
@@ -428,6 +464,15 @@ impl<T> Grid<T> {
         let end = Point::new(end_line, last_column);
 
         GridIterator { grid: self, point: start, end }
+    }
+
+    #[inline]
+    pub fn scroll_origin(&self) -> ScrollOrigin {
+        self.origin
+    }
+
+    pub(crate) fn restart_scroll_origin(&mut self) {
+        self.origin = ScrollOrigin::default();
     }
 
     #[inline]

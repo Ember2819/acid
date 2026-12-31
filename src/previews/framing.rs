@@ -117,6 +117,7 @@ mod tests {
             colors: Default::default(),
             offset: 0,
             history: 50,
+            origin: Default::default(),
             alternate: false,
             selection: None,
         };

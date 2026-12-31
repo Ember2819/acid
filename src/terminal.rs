@@ -18,7 +18,7 @@ use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
     event_loop::{EventLoop, EventLoopSender, Msg},
-    grid::{Dimensions, Scroll},
+    grid::{Dimensions, Scroll, ScrollOrigin},
     index::{Column, Direction, Line, Point, Side},
     selection::{Selection, SelectionRange, SelectionType},
     sync::FairMutex,
@@ -250,6 +250,7 @@ pub struct Screen {
     pub colors: Colors,
     pub offset: usize,
     pub history: usize,
+    pub origin: ScrollOrigin,
     pub alternate: bool,
     pub selection: Option<SelectionRange>,
 }
@@ -271,6 +272,7 @@ impl Screen {
             colors: *content.colors,
             offset: content.display_offset,
             history: term.history_size(),
+            origin: term.grid().scroll_origin(),
             alternate: term.mode().contains(TermMode::ALT_SCREEN),
             selection: content.selection,
         }
@@ -1001,6 +1003,14 @@ impl Terminal {
             term: self.term.clone(),
             mailbox: self.mailbox.clone(),
         }
+    }
+
+    /// Read and validate with the same lock. A TUI can overwrite a selection
+    /// between keyboard dispatch and the next paint.
+    pub fn copy_hit(&self, hit: &Hit) -> Option<String> {
+        let term = self.term.lock();
+        let found = hit.resolve(term.grid())?;
+        Some(term.bounds_to_string(*found.start(), *found.end()))
     }
 
     pub fn reveal(&mut self, hit: &Hit) -> bool {

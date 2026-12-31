@@ -16,6 +16,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+const OUTPUT_CHANGED: &str = "Output changed · Enter to refresh";
 const SINGLE_LIMIT: usize = 20_000;
 const ALL_LIMIT: usize = 3_000;
 const PER_PANE: usize = 300;
@@ -147,6 +148,8 @@ pub(super) struct Search {
     found: Matches,
     cache: IndexCache,
     cursor: usize,
+    /// The hit under the cursor before a refresh. Matches printed since come before it.
+    keep: Option<Match>,
 }
 
 impl Search {
@@ -160,11 +163,21 @@ impl Search {
     }
 
     pub(super) fn reflow(&mut self) {
+        // A resize cannot stand in for the refresh a stale result requires.
+        if self.error.is_some() {
+            return;
+        }
         let cursor = self.cursor;
         let copy = self.copy;
+        let keep = self
+            .found
+            .at(cursor)
+            .map(|(.., hit)| hit.clone())
+            .or(self.keep.take());
         self.invalidate();
         self.cursor = cursor;
         self.copy = copy;
+        self.keep = keep;
     }
 
     fn pending(&self) -> bool {
@@ -183,12 +196,12 @@ impl Search {
             return;
         };
         if let Some(term) = desk.terms.get_mut(&id)
-            && !term.reveal(hit)
+            && (self.error.is_some() || !term.reveal(hit))
         {
             // A command emitted output past the limit of retained scrollback.
             // Never select an unrelated command at the same screen position.
             term.clear_selection();
-            self.error = Some("Output changed · Enter to refresh".into());
+            self.error = Some(OUTPUT_CHANGED.into());
         }
     }
 
@@ -202,12 +215,22 @@ impl Search {
         let Some((_, _, selected)) = self.found.at(self.cursor) else {
             return;
         };
-        let shift = selected.line_shift(screen.history);
+        let Some(shift) = selected.line_shift(screen.origin) else {
+            return;
+        };
         let top = Line(shift - screen.offset as i32);
         let end = top + screen.size.rows.saturating_sub(1);
+        let visible = hits.within(top, end);
+        if visible.is_empty() {
+            return;
+        }
+        let live = TextIndex::viewport(&screen.cells, top, screen.size.columns, screen.origin);
         p.clip(area, |p| {
             let alpha = p.alpha;
-            for hit in hits.within(top, end) {
+            for hit in visible {
+                if !hit.still_matches(&live, 0) {
+                    continue;
+                }
                 // Selection and match fills are nearly the same shade in some
                 // palettes. A solid line marks the current match by shape.
                 let current = std::ptr::eq(hit, selected);
@@ -277,6 +300,17 @@ impl View {
                 search.cache = cache;
                 match result {
                     Ok(Some(found)) => {
+                        if let Some(hit) = search.keep.take() {
+                            if let Some(n) = found
+                                .groups
+                                .first()
+                                .and_then(|(_, hits)| hit.find_in(hits, search.cursor))
+                            {
+                                search.cursor = n;
+                            } else {
+                                search.error = Some(OUTPUT_CHANGED.into());
+                            }
+                        }
                         search.cursor = search.cursor.min(found.kept.saturating_sub(1));
                         search.found = found;
                     }
@@ -362,7 +396,8 @@ impl View {
             self.update_search(desk);
             return;
         };
-        if !term.reveal(hit) {
+        let hit = hit.clone();
+        if !term.reveal(&hit) {
             self.update_search(desk);
             self.flash("Output changed · search refreshed", cx);
             return;
@@ -373,19 +408,35 @@ impl View {
         self.menu = Some(Menu::Find(id));
         self.history.invalidate();
         self.history.cursor = recent;
+        self.history.keep = Some(hit);
         self.motion.remove(Key::Menu);
         cx.notify();
     }
 
-    fn copy_search(&mut self, id: Id, desk: &Workspace, cx: &mut Context<Workspace>) {
+    fn copy_search(&mut self, id: Id, desk: &mut Workspace, cx: &mut Context<Workspace>) {
         if self.history.pending() {
             self.history.copy = true;
-        } else if self.history.error.is_none()
-            && self.history.found.kept > 0
-            && let Some(text) = desk.terms.get(&id).and_then(|t| t.selection())
-        {
+            return;
+        }
+        if self.history.error.is_some() {
+            return;
+        }
+        let Some((owner, _, hit)) = self.history.found.at(self.history.cursor) else {
+            return;
+        };
+        if owner != id {
+            return;
+        }
+        let Some(term) = desk.terms.get_mut(&id) else {
+            return;
+        };
+        if let Some(text) = term.copy_hit(hit) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.flash("Copied", cx);
+        } else {
+            term.clear_selection();
+            self.history.error = Some(OUTPUT_CHANGED.into());
+            cx.notify();
         }
     }
 

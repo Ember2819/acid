@@ -1884,6 +1884,70 @@ def search_during_output(desk):
 
 
 @test
+def search_in_full_history(desk):
+    """An older match keeps its place when a full log takes another hundred lines."""
+    app = desk.app()
+    app.launch()
+    app.run("seq -f 'job-%05g ERROR' 10400; echo ok > $MT_DIR/ready; "
+            "until [[ -e $MT_DIR/go ]]; do sleep .02; done; "
+            "seq -f 'job-%05g ERROR' 10401 10500; echo ok > $MT_DIR/done")
+    app.wait_file("ready")
+    app.press("ctrl+shift+f", "alt+r")
+    app.type("^job-[0-9]+ ERROR$")
+    app.press("ctrl+shift+c")
+    desk.until("the original last match", lambda: desk.clipboard() == "job-10400 ERROR")
+    (app.dir / "go").touch()
+    app.wait_file("done")
+    app.press("Up", "ctrl+shift+c")
+    desk.until("the preceding original match", lambda: desk.clipboard() == "job-10399 ERROR")
+
+
+@test
+def search_rechecks_before_copying(desk):
+    """A progress display must not replace a selection just before Copy."""
+    app = desk.app()
+    app.launch()
+    app.run("printf 'progress 10%%'; echo ok > $MT_DIR/ready; "
+            "until [[ -e $MT_DIR/go ]]; do sleep .02; done; "
+            "printf '\\rprogress 57%%'; echo ok > $MT_DIR/done; sleep 60")
+    app.wait_file("ready")
+    app.press("ctrl+shift+f", "alt+r")
+    app.type("^progress 10%$")
+    app.press("ctrl+shift+c")
+    desk.until("original progress", lambda: desk.clipboard() == "progress 10%")
+    desk.copy("untouched")
+    (app.dir / "go").touch()
+    app.wait_file("done")
+    app.press("ctrl+shift+c")
+    time.sleep(0.3)
+    equal(desk.clipboard(), "untouched", "Clipboard after the selected text changed")
+
+
+@test
+def search_follows_a_hidden_result(desk):
+    """Keep the chosen result across the fresh search when the destination opens."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.press("alt+2")
+    app.wait_selected(two)
+    app.run("printf '%s ERROR\\n' alpha beta; echo ok > $MT_DIR/ready; "
+            "until [[ -e $MT_DIR/go ]]; do sleep .02; done; "
+            "printf '%s ERROR\\n' gamma delta; echo ok > $MT_DIR/done")
+    app.wait_file("ready")
+    app.press("alt+1")
+    app.wait_selected(one)
+    app.press("ctrl+shift+h", "alt+r")
+    app.type("^[a-z]+ ERROR$")
+    time.sleep(0.6)
+    (app.dir / "go").touch()
+    app.wait_file("done")
+    app.press("Return")
+    app.wait_selected(two)
+    app.press("ctrl+shift+c")
+    desk.until("the chosen row, not the latest row", lambda: desk.clipboard() == "beta ERROR")
+
+
+@test
 def settings_apply_live(desk):
     """Saving config.toml resizes running terminals. A mistake leaves them alone."""
     config = desk.dirs["config"] / "multi-term/config.toml"

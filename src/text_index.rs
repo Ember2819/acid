@@ -5,10 +5,16 @@
 //! thread. Points use Alacritty's coordinates at capture time, so call
 //! [`Hit::resolve`] before jumping to a hit in a terminal that may have
 //! printed more since. Nothing here opens links or touches the network.
-use std::{borrow::Cow, collections::VecDeque, ops::Range, sync::OnceLock};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
+    sync::OnceLock,
+};
 
 use alacritty_terminal::{
-    grid::{Dimensions, Grid},
+    grid::{Dimensions, Grid, ScrollOrigin},
     index::{Column, Line, Point},
     term::{
         cell::{Cell, Flags},
@@ -231,37 +237,82 @@ pub struct Hit {
     matched: Box<str>,
     offset: usize,
     columns: usize,
-    history: usize,
+    origin: ScrollOrigin,
+    /// Length and hash of the text in the rows of the match. "ERROR" may be in the same cells of
+    /// every line in a log, so the match alone does not tell one line from another.
+    rows: (usize, u64),
 }
 
 impl Hit {
-    pub fn line_shift(&self, history: usize) -> i32 {
-        history as i32 - self.history as i32
+    /// Map coordinates into a later snapshot of this buffer.
+    pub fn line_shift(&self, origin: ScrollOrigin) -> Option<i32> {
+        origin.shift_since(self.origin)
     }
 
-    /// Finds a hit in the live grid after more output may have moved it. Call
-    /// with the terminal lock held. `None` means the text is gone, was edited,
-    /// reflowed, or moved while the scrollback was full: capture and search again.
+    /// Retain the actual result through the second search after opening
+    /// a tab. Its ordinal counted from the bottom changes as output arrives.
+    pub fn find_in(&self, newer: &Hits, recent: usize) -> Option<usize> {
+        let sample = newer.list.first()?;
+        let shift = self.line_shift(sample.origin)?;
+        let mut hits = newer.list.iter().rev();
+        if self.columns == sample.columns {
+            return hits.position(|h| {
+                h.start.column == self.start.column
+                    && h.start.line + shift == self.start.line
+                    && h.matched == self.matched
+                    && (h.rows == self.rows
+                        || h.highlight == self.highlight && h.snippet.starts_with(&self.snippet))
+            });
+        }
+        // Reflow changes physical rows. Use the logical line and the
+        // position within it, preferring the nearest duplicate.
+        hits.enumerate()
+            .filter(|(_, h)| {
+                h.matched == self.matched
+                    && h.snippet == self.snippet
+                    && h.highlight == self.highlight
+            })
+            .map(|(i, _)| i)
+            .min_by_key(|i| i.abs_diff(recent))
+    }
+
+    /// Compare with live text in the supplied coordinate system. Programs
+    /// can rewrite the same cells, even with the query in the same columns.
+    pub fn still_matches(&self, live: &TextIndex, shift: i32) -> bool {
+        if self.columns != live.columns {
+            return false;
+        }
+        let start = Point::new(self.start.line - shift, self.start.column);
+        let end = Point::new(self.end.line - shift, self.end.column);
+        let Some(row) = live.rows.get((start.line.0 - live.top.0) as usize) else {
+            return false;
+        };
+        let offset = row.start + self.offset;
+        let after = offset + self.matched.len();
+        // Output appended beyond the original line is harmless.
+        live.text
+            .get(row.start..row.start + self.rows.0)
+            .map(fingerprint)
+            == Some(self.rows)
+            && live.text.get(offset..after) == Some(&self.matched)
+            && live.start(offset) == start
+            && live.end(after) == end
+    }
+
+    /// Verify a hit while holding the terminal lock. Once a row has been
+    /// evicted, never fall back to a new occurrence at its old coordinates.
     pub fn resolve(&self, grid: &Grid<Cell>) -> Option<Match> {
-        if grid.columns() != self.columns {
+        let shift = self.line_shift(grid.scroll_origin())?;
+        let start = Point::new(self.start.line - shift, self.start.column);
+        let end = Point::new(self.end.line - shift, self.end.column);
+        if grid.columns() != self.columns
+            || start.line < grid.topmost_line()
+            || end.line > grid.bottommost_line()
+        {
             return None;
         }
-        let offset = self.offset;
-        let matched = self.matched.as_ref();
-        let growth = self.line_shift(grid.history_size());
-        [growth, 0].into_iter().find_map(|shift| {
-            let start = Point::new(self.start.line - shift, self.start.column);
-            let end = Point::new(self.end.line - shift, self.end.column);
-            if start.line < grid.topmost_line() || end.line > grid.bottommost_line() {
-                return None;
-            }
-            let live = TextIndex::capture_lines(grid, start.line, end.line);
-            let bytes = offset..offset + matched.len();
-            let same = live.text.get(bytes.clone()) == Some(matched)
-                && live.start(bytes.start) == start
-                && live.end(bytes.end) == end;
-            same.then_some(start..=end)
-        })
+        let live = TextIndex::capture_lines(grid, start.line, end.line);
+        self.still_matches(&live, shift).then_some(start..=end)
     }
 }
 
@@ -308,7 +359,13 @@ pub struct TextIndex {
     runs: Vec<Run>,
     top: Line,
     columns: usize,
-    history: usize,
+    origin: ScrollOrigin,
+}
+
+fn fingerprint(text: &str) -> (usize, u64) {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    (text.len(), hasher.finish())
 }
 
 impl TextIndex {
@@ -319,19 +376,35 @@ impl TextIndex {
     }
 
     fn capture_lines(grid: &Grid<Cell>, top: Line, bottom: Line) -> Self {
-        let count = (bottom.0 - top.0 + 1).max(0) as usize;
+        let lines = (top.0..=bottom.0).map(|line| &grid[Line(line)][..]);
+        Self::from_rows(lines, top, grid.columns(), grid.scroll_origin())
+    }
+
+    /// Index the visible rows once for a frame, even for a one-letter
+    /// search with thousands of visible matches.
+    pub fn viewport(cells: &[Cell], top: Line, columns: usize, origin: ScrollOrigin) -> Self {
+        Self::from_rows(cells.chunks(columns), top, columns, origin)
+    }
+
+    fn from_rows<'a>(
+        lines: impl Iterator<Item = &'a [Cell]>,
+        top: Line,
+        columns: usize,
+        origin: ScrollOrigin,
+    ) -> Self {
+        let count = lines.size_hint().0;
         let mut text = Vec::with_capacity(count * 32);
         let mut rows = Vec::with_capacity(count);
         let mut runs = Vec::new();
-        for line in top.0..=bottom.0 {
+        let mut lines = lines.peekable();
+        while let Some(cells) = lines.next() {
             rows.push(Row {
                 start: text.len(),
                 run: runs.len(),
             });
-            let cells = &grid[Line(line)][..];
             let wrapped = wraps(cells);
             push_row(cells, wrapped, &mut text, &mut runs);
-            if !wrapped && line < bottom.0 {
+            if !wrapped && lines.peek().is_some() {
                 text.push(b'\n');
             }
         }
@@ -341,8 +414,8 @@ impl TextIndex {
             rows,
             runs,
             top,
-            columns: grid.columns(),
-            history: grid.history_size(),
+            columns,
+            origin,
         }
     }
 
@@ -433,14 +506,20 @@ impl TextIndex {
 
     fn hit(&self, bytes: Range<usize>) -> Hit {
         let (snippet, highlight) = self.snippet(&bytes);
+        let (start, end) = (self.start(bytes.start), self.end(bytes.end));
+        let row = |line: Line| (line.0 - self.top.0) as usize;
+        let after = self.rows.get(row(end.line) + 1);
+        let rows = &self.text
+            [self.rows[row(start.line)].start..after.map_or(self.text.len(), |r| r.start)];
         Hit {
-            start: self.start(bytes.start),
-            end: self.end(bytes.end),
+            start,
+            end,
+            rows: fingerprint(rows.strip_suffix('\n').unwrap_or(rows)),
             snippet,
             highlight,
             offset: self.runs_to(bytes.start).1,
             columns: self.columns,
-            history: self.history,
+            origin: self.origin,
             matched: self.text[bytes].into(),
         }
     }
@@ -1724,5 +1803,99 @@ mod tests {
         let t = term(100, 200, &format!("https://a.com/{}", "x".repeat(15000)));
         assert_eq!(link(&t, 0, 0), None);
         assert_eq!(link(&t, 140, 0), None);
+    }
+
+    #[test]
+    fn hits_follow_their_line_when_the_history_is_full() {
+        let mut t = sized(12, 3, 5);
+        for i in 0..20 {
+            feed(&mut t, &format!("{i:02} ERROR\r\n"));
+        }
+        let old = search(&t, "ERROR", Syntax::Literal);
+        // Newest first: 19, 18, 17. Every line has the match in the same cells.
+        let hit = old.list[old.list.len() - 3].clone();
+        assert_eq!(hit.snippet, "17 ERROR");
+        feed(&mut t, "20 ERROR\r\n21 ERROR\r\n");
+        let line = |t: &Term<VoidListener>, at: Match| {
+            let end = Point::new(at.end().line, Column(11));
+            t.bounds_to_string(Point::new(at.start().line, Column(0)), end)
+        };
+        let at = hit
+            .resolve(t.grid())
+            .expect("the line is still in the history");
+        assert_eq!(line(&t, at).trim_end(), "17 ERROR");
+        let new = search(&t, "ERROR", Syntax::Literal);
+        assert_eq!(hit.find_in(&new, 2), Some(4));
+        // The number of rows moves text both ways between the history and the screen.
+        for rows in [2, 5, 1, 7, 3] {
+            t.resize(TermSize::new(12, rows));
+            if let Some(at) = hit.resolve(t.grid()) {
+                assert_eq!(line(&t, at).trim_end(), "17 ERROR", "{rows} rows");
+            }
+        }
+        // Another width: the text of the line still identifies it.
+        t.resize(TermSize::new(6, 3));
+        assert_eq!(hit.resolve(t.grid()), None);
+        for i in 22..60 {
+            feed(&mut t, &format!("{i:02} ERROR\r\n"));
+        }
+        assert_eq!(hit.resolve(t.grid()), None);
+        assert_eq!(hit.find_in(&search(&t, "ERROR", Syntax::Literal), 0), None);
+    }
+
+    #[test]
+    fn evicted_lines_do_not_fall_back_to_identical_replacements() {
+        let mut t = sized(14, 3, 4);
+        feed(&mut t, &"same ERROR\r\n".repeat(9));
+        let hits = search(&t, "ERROR", Syntax::Literal);
+        let oldest = &hits.list[0];
+        let newest = hits.list.last().unwrap();
+        feed(&mut t, "same ERROR\r\n");
+        let now = search(&t, "ERROR", Syntax::Literal);
+        assert!(oldest.resolve(t.grid()).is_none());
+        assert_eq!(oldest.find_in(&now, 5), None);
+        assert_eq!(newest.find_in(&now, 0), Some(1));
+        assert!(newest.resolve(t.grid()).is_some());
+    }
+
+    #[test]
+    fn screen_switches_and_resets_do_not_reuse_search_results() {
+        let mut t = term(18, 4, "pending");
+        let first = search(&t, "pending", Syntax::Literal).list.remove(0);
+        feed(&mut t, "\x1b[?1049h\x1b[Hpending");
+        let editor = search(&t, "pending", Syntax::Literal);
+        assert!(first.resolve(t.grid()).is_none());
+        assert_eq!(first.find_in(&editor, 0), None);
+        feed(&mut t, "\x1b[?1049l");
+        assert!(first.resolve(t.grid()).is_some());
+        feed(&mut t, "\x1b[?1049h\x1b[Hpending");
+        assert!(editor.list[0].resolve(t.grid()).is_none());
+        feed(&mut t, "\x1b[?1049l\x1bcpending");
+        assert!(first.resolve(t.grid()).is_none());
+    }
+
+    #[test]
+    fn a_redrawn_row_is_not_the_same_hit() {
+        let mut t = sized(20, 3, 5);
+        feed(&mut t, "7 python\r\n3 python");
+        let hits = search(&t, "python", Syntax::Literal);
+        // Appending to a line is not a change of what was found in it.
+        feed(&mut t, " -c x");
+        assert!(hits.list.iter().all(|h| h.resolve(t.grid()).is_some()));
+        feed(&mut t, "\x1b[H3 python\r\n7 python");
+        assert!(hits.list.iter().all(|h| h.resolve(t.grid()).is_none()));
+        let live = |t: &Term<VoidListener>| {
+            let cells = t
+                .grid()
+                .display_iter()
+                .map(|i| i.cell.clone())
+                .collect::<Vec<_>>();
+            TextIndex::viewport(&cells, Line(0), 20, t.grid().scroll_origin())
+        };
+        assert!(!hits.list[0].still_matches(&live(&t), 0));
+        let new = search(&t, "python", Syntax::Literal);
+        assert!(new.list[0].still_matches(&live(&t), 0));
+        feed(&mut t, "\x1b[2J");
+        assert!(!new.list[0].still_matches(&live(&t), 0));
     }
 }

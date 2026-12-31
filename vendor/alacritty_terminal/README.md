@@ -16,6 +16,9 @@ Multi Term carries the following compatibility and grid fixes.
   proposed in [#9052](https://github.com/alacritty/alacritty/issues/9052).
 - Clear the other half when deleting characters splits a wide glyph, and handle
   a spacer in the first column.
+- Track the scroll origin independently of history length. Find can follow
+  a result when the oldest lines are evicted, move it back with a taller
+  window, and reject it on a different screen or after a terminal reset.
 - Keep the vi cursor on-screen when changing screens, truncating history or
   navigating a one-row grid. Bound motion at a wrap marker on the last row.
 - Repair partial wide characters on erase and insert. Clamp deletion to the

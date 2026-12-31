@@ -781,6 +781,7 @@ impl<T> Term<T> {
             self.grid.saved_cursor = self.grid.cursor.clone();
 
             // Reset alternate screen contents.
+            self.inactive_grid.restart_scroll_origin();
             self.inactive_grid.reset_region(..);
         }
 
