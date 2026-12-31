@@ -19,7 +19,7 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25", default-features = false }
 libc = "0.2"
-notify = "8"
+rustix = { version = "1", features = ["fs"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 swash = "0.2"

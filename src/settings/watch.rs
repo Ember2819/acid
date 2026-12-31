@@ -1,38 +1,115 @@
-//! Re-arm on each edit. Editors replace files by rename, and both dotfiles and
-//! the active system palette can be symlinks whose destinations change.
+//! Editors replace files by rename, and both dotfiles and the active system
+//! palette can be symlinks. Arm each path before reading, including its parent.
+//! One nonblocking inotify descriptor per workspace uses the existing reactor.
+
 use std::{
-    collections::HashSet,
-    fs,
+    collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
+    fs, io,
+    mem::MaybeUninit,
+    os::{fd::OwnedFd, unix::ffi::OsStrExt},
     path::{Component, Path, PathBuf},
+    time::Duration,
 };
 
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+use smol::Async;
 
-pub(crate) fn start(
-    files: impl IntoIterator<Item = PathBuf>,
-    sender: async_channel::Sender<()>,
-) -> Option<RecommendedWatcher> {
-    let mut paths = HashSet::new();
-    for file in files {
-        collect(&file, &mut paths);
-    }
-    let dirs: HashSet<_> = paths
-        .iter()
-        .filter_map(|p| p.parent().map(Path::to_owned))
-        .collect();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event
-            && !event.kind.is_access()
-            && (event.need_rescan() || event.paths.iter().any(|p| paths.contains(p)))
-        {
-            let _ = sender.try_send(());
+pub(crate) struct Watcher {
+    fd: Option<Async<OwnedFd>>,
+    names: HashMap<i32, HashSet<OsString>>,
+    incomplete: bool,
+}
+
+impl Watcher {
+    pub(crate) fn new() -> Self {
+        let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)
+            .ok()
+            .and_then(|fd| Async::new(fd).ok());
+        Self {
+            fd,
+            names: HashMap::new(),
+            incomplete: false,
         }
-    })
-    .ok()?;
-    for dir in dirs {
-        let _ = watcher.watch(&dir, RecursiveMode::NonRecursive);
     }
-    Some(watcher)
+
+    /// Only called on a worker. Resolution can cross a slow mount.
+    pub(crate) fn add(&mut self, file: &Path) {
+        let Some(fd) = &self.fd else { return };
+        let mut paths = HashSet::new();
+        collect(file, &mut paths);
+        let mask = WatchFlags::ATTRIB
+            | WatchFlags::MODIFY
+            | WatchFlags::CLOSE_WRITE
+            | WatchFlags::CREATE
+            | WatchFlags::DELETE
+            | WatchFlags::DELETE_SELF
+            | WatchFlags::MOVE
+            | WatchFlags::MOVE_SELF
+            | WatchFlags::ONLYDIR;
+        for path in &paths {
+            let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+                continue;
+            };
+            match inotify::add_watch(fd.get_ref(), dir, mask) {
+                Ok(wd) => {
+                    self.names.entry(wd).or_default().insert(name.into());
+                }
+                Err(_) => self.incomplete = true,
+            }
+        }
+        // A link can switch destinations (or a missing directory can
+        // appear) between walking the path and arming its parents.
+        let mut armed = HashSet::new();
+        collect(file, &mut armed);
+        self.incomplete |= paths != armed;
+    }
+
+    fn read_batch(&self, fd: &OwnedFd, buffer: &mut [MaybeUninit<u8>]) -> io::Result<bool> {
+        let mut reader = inotify::Reader::new(fd, buffer);
+        loop {
+            let event = reader.next()?;
+            // Nameless events include lost watches and queue overflow.
+            let Some(name) = event.file_name() else {
+                return Ok(true);
+            };
+            if self
+                .names
+                .get(&event.wd())
+                .is_some_and(|names| names.contains(OsStr::from_bytes(name.to_bytes())))
+            {
+                return Ok(true);
+            }
+            if reader.is_buffer_empty() {
+                return Ok(false);
+            }
+        }
+    }
+
+    pub(crate) async fn changed(&self) {
+        // Keep any working watches and retry the others. A single failed open
+        // or watch must not disable live reload until the session exits.
+        let retry = async {
+            smol::Timer::after(Duration::from_secs(5)).await;
+        };
+        let Some(fd) = &self.fd else {
+            return retry.await;
+        };
+        let next = async {
+            let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
+            loop {
+                match fd.read_with(|fd| self.read_batch(fd, &mut buf)).await {
+                    Ok(true) | Err(_) => return,
+                    Ok(false) => smol::future::yield_now().await,
+                }
+            }
+        };
+        if self.incomplete || self.names.is_empty() {
+            smol::future::or(next, retry).await;
+        } else {
+            next.await;
+        }
+    }
 }
 
 /// Observe each link itself, the resolved file and its containing directory.
@@ -86,6 +163,44 @@ fn collect(file: &Path, paths: &mut HashSet<PathBuf>) {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn atomic_replacements_and_new_targets_wake_the_watcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("palette.toml");
+        let target = dir.path().join("active");
+        symlink(&target, &file).unwrap();
+        let mut watcher = Watcher::new();
+        watcher.add(&file);
+        let woke = |watcher: &Watcher| {
+            smol::block_on(smol::future::or(
+                async {
+                    watcher.changed().await;
+                    true
+                },
+                async {
+                    smol::Timer::after(Duration::from_secs(1)).await;
+                    false
+                },
+            ))
+        };
+        fs::write(&target, "one").unwrap();
+        assert!(woke(&watcher));
+
+        let mut watcher = Watcher::new();
+        watcher.add(&file);
+        let draft = dir.path().join("draft");
+        fs::write(&draft, "two").unwrap();
+        // An unrelated file in a watched directory is ignored.
+        let fd = watcher.fd.as_ref().unwrap().get_ref();
+        assert!(
+            !watcher
+                .read_batch(fd, &mut [MaybeUninit::uninit(); 4096])
+                .unwrap()
+        );
+        fs::rename(draft, target).unwrap();
+        assert!(woke(&watcher));
+    }
 
     #[test]
     fn follows_directories_leaf_links_and_missing_targets() {

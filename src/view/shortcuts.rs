@@ -234,10 +234,7 @@ impl View {
                     change.apply(text, target, &before)
                 })
             },
-            |this, desk, cx| {
-                desk.reload(cx);
-                this.end_recording();
-            },
+            |this, _, _| this.end_recording(),
             cx,
         );
     }

@@ -1,6 +1,7 @@
 //! A file sync can take seconds. Keep the current sheet open and the other
 //! windows responsive until Save succeeds. Only show progress for a slow save.
 use super::*;
+use crate::workspace::Documents;
 
 #[derive(Default)]
 pub(super) struct Pending {
@@ -27,9 +28,11 @@ impl View {
         cx: &mut Context<Workspace>,
     ) {
         self.write_document(
-            write,
-            move |this, desk, cx, ()| {
+            // Read the result on the same worker. The disk may still be slow.
+            move || write().map(|()| Documents::read()),
+            move |this, desk, cx, documents| {
                 done(this, desk, cx);
+                desk.saved(documents, cx);
                 true
             },
             cx,

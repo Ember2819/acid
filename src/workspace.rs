@@ -26,6 +26,9 @@ use crate::{
 };
 
 mod caption;
+mod documents;
+
+pub use documents::Documents;
 
 pub struct Workspace {
     pub layout: Layout,
@@ -51,7 +54,9 @@ pub struct Workspace {
     pub overview_on_open: bool,
     pub alert: Option<String>,
     file_error: Option<String>,
-    watched_theme: Option<PathBuf>,
+    reload: async_channel::Sender<()>,
+    /// A slow background read must never undo a more recent save.
+    saved_version: u64,
     pub ephemeral: bool,
     hold_command: bool,
     command_result: Rc<Cell<ExitCode>>,
@@ -96,10 +101,12 @@ impl Workspace {
             Theme::default()
         });
         let bindings = Bindings::load(&Self::keys_path()).unwrap_or_else(|error| {
-            alert = Some(error.to_string());
+            // The first background read reports a config error first, too.
+            alert.get_or_insert(error.to_string());
             Bindings::default()
         });
         let (previews, results) = Previews::new()?;
+        let (reload, reloads) = async_channel::bounded(1);
         let desk = Self {
             previews,
             bindings,
@@ -123,7 +130,8 @@ impl Workspace {
             command_result,
             reduced_motion: settings.motion == crate::settings::Motion::Off,
             editing: None,
-            watched_theme: settings.theme_path(),
+            reload,
+            saved_version: 0,
             settings,
             sender,
             next_id: 1,
@@ -171,7 +179,7 @@ impl Workspace {
                 }
             })
             .detach();
-            desk.watch_files(cx);
+            desk.watch_files(reloads, cx);
             desk
         });
         let owner = workspace.clone();
@@ -243,11 +251,25 @@ impl Workspace {
         self.alert.take().is_some() || self.file_error.take().is_some()
     }
 
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
+    /// Read the documents again soon, without waiting for the filesystem here.
+    pub fn reload_later(&self) {
+        let _ = self.reload.try_send(());
+    }
+
+    pub fn saved(&mut self, documents: Documents, cx: &mut Context<Self>) {
+        self.saved_version += 1;
+        self.adopt(documents, cx);
+        // An editor could have replaced either file while the save worker
+        // was reading the other one. Reconcile even if that notification
+        // has already been consumed by the watcher.
+        self.reload_later();
+    }
+
+    fn adopt(&mut self, documents: Documents, cx: &mut Context<Self>) {
         // These are independent documents. A typo in either one should keep
         // its last working version without blocking edits to the other.
         let mut error = None;
-        match Bindings::load(&Self::keys_path()) {
+        match documents.bindings {
             Ok(bindings) if bindings != self.bindings => {
                 self.bindings = bindings;
                 cx.notify();
@@ -255,23 +277,15 @@ impl Workspace {
             Ok(_) => {}
             Err(e) => error = Some(e.to_string()),
         }
-        let loaded = Settings::load();
-        if let Ok(next) = &loaded {
-            // Watch the requested theme even if it hasn't been created yet, or
-            // Preferences is open and adopts it only when it closes.
-            self.watched_theme = next.theme_path();
-        }
         if self.editing.is_none() {
-            let result = loaded.and_then(|next| {
-                let theme = next.palette()?;
-                if self.settings != next || self.theme != theme {
-                    self.apply(next, theme, cx);
-                    cx.notify();
+            match documents.settings {
+                Ok((next, theme)) => {
+                    if self.settings != next || self.theme != theme {
+                        self.apply(next, theme, cx);
+                        cx.notify();
+                    }
                 }
-                Ok(())
-            });
-            if let Err(e) = result {
-                error = Some(e.to_string());
+                Err(e) => error = Some(e.to_string()),
             }
         }
         if self.file_error != error {
@@ -280,29 +294,38 @@ impl Workspace {
         }
     }
 
-    fn watched_files(&self) -> Vec<PathBuf> {
-        let mut files = vec![Settings::path(), Self::keys_path()];
-        files.extend(self.watched_theme.clone());
-        files
-    }
-
-    fn watch_files(&self, cx: &mut Context<Self>) {
-        use crate::settings::watch;
-        let (notify, events) = async_channel::bounded(1);
-        let mut watcher = watch::start(self.watched_files(), notify.clone());
+    fn watch_files(&self, events: async_channel::Receiver<()>, cx: &mut Context<Self>) {
         cx.spawn(async move |weak, cx| {
-            while watcher.is_some() && events.recv().await.is_ok() {
+            loop {
+                let Ok(version) = weak.read_with(cx, |desk, _| desk.saved_version) else {
+                    break;
+                };
+                let (watcher, documents) = smol::unblock(Documents::observe).await;
+                let current = weak.update(cx, |desk, cx| {
+                    // A save may already have adopted newer documents.
+                    if desk.saved_version != version {
+                        return false;
+                    }
+                    desk.adopt(documents, cx);
+                    true
+                });
+                match current {
+                    Err(_) => break,
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                }
+
+                let reload = async {
+                    let _ = events.recv().await;
+                };
+                smol::future::or(watcher.changed(), reload).await;
+                // Coalesce atomic renames, editor backups and rapid saves. The
+                // next watch is installed before reading the new documents.
+                drop(watcher);
                 cx.background_executor()
                     .timer(Duration::from_millis(95))
                     .await;
                 while events.try_recv().is_ok() {}
-                let Ok(files) = weak.update(cx, |desk, cx| {
-                    desk.reload(cx);
-                    desk.watched_files()
-                }) else {
-                    break;
-                };
-                watcher = watch::start(files, notify.clone());
             }
         })
         .detach();
@@ -417,7 +440,7 @@ impl Workspace {
         }
         if self.editing == Some(id) {
             self.editing = None;
-            self.reload(cx);
+            self.reload_later();
         }
         cx.notify();
     }

@@ -289,13 +289,14 @@ impl View {
             desk.reduced_motion = original.reduced;
         }
         self.end_preferences(desk, cx);
+        // Pick up what was saved elsewhere while the preview was open.
+        desk.reload_later();
     }
 
     fn end_preferences(&mut self, desk: &mut Workspace, cx: &mut Context<Workspace>) {
         self.preferences = None;
         self.save_error = None;
         desk.editing = None;
-        desk.reload(cx);
         self.menu = None;
         self.hover = None;
         self.reveal_tab = true;

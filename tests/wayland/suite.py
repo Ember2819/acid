@@ -1396,6 +1396,35 @@ def settings_apply_live(desk):
 
 
 @test
+def settings_resume_after_descriptor_pressure(desk):
+    """An inotify allocation failure cannot permanently disable live reload."""
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    config.parent.mkdir()
+    config.write_text("font_size = 14\n")
+    app = desk.app()
+    [shell] = app.launch()
+    app.expect_shell(shell)
+    before = shell.size()
+    pid = app.process.pid
+    old = resource.prlimit(pid, resource.RLIMIT_NOFILE)
+    check(app.identity.alive(), "Test child exited before changing its limit")
+    # Only the disposable app is restricted. Existing PTYs and the compositor
+    # connection continue to work while the next inotify open fails.
+    resource.prlimit(pid, resource.RLIMIT_NOFILE, (3, old[1]))
+    try:
+        config.write_text("font_size = 20\n")
+        time.sleep(0.6)
+    finally:
+        if app.identity.alive():
+            resource.prlimit(pid, resource.RLIMIT_NOFILE, old)
+    config.write_text("font_size = 28\n")
+    desk.until("the file watcher to recover", lambda: shell.size()[0] < before[0] * 0.6, timeout=9)
+    config.write_text("font_size = 14\n")
+    desk.until("the next live edit", lambda: shell.size() == before)
+    app.expect_shell(shell, where="after the file watcher recovered")
+
+
+@test
 def settings_keep_live_history(desk):
     """A temporary lower limit cannot erase old output. New panes use the new limit."""
     config = desk.dirs["config"] / "multi-term/config.toml"
