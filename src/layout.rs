@@ -103,15 +103,6 @@ impl Rect {
             h,
         )
     }
-
-    pub fn lerp(self, b: Self, t: f32) -> Self {
-        Self::new(
-            self.x + (b.x - self.x) * t,
-            self.y + (b.y - self.y) * t,
-            self.w + (b.w - self.w) * t,
-            self.h + (b.h - self.h) * t,
-        )
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

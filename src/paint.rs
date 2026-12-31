@@ -473,12 +473,20 @@ impl Paint<'_> {
     }
 
     /// Paint the same GPU atlas tile while a pane grows, shrinks or moves.
-    pub fn preview(&mut self, area: Rect, thumbnail: Miniature, detail: f32, dim: f32, bg: u32) {
+    pub fn preview(
+        &mut self,
+        area: Rect,
+        thumbnail: Miniature,
+        cell: f32,
+        detail: f32,
+        dim: f32,
+        bg: u32,
+    ) {
         if area.w < 1. || area.h < 1. || self.alpha < 0.025 {
             return;
         }
         let image = thumbnail
-            .bounds(area, detail)
+            .bounds(area, cell, detail)
             .snapped(self.window.scale_factor());
         let visible = bounds(area.intersect(image));
         let _ = self.window.paint_image(

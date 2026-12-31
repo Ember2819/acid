@@ -19,7 +19,29 @@ struct Frame<'a> {
     target: Rect,
     detail: f32,
     full: bool,
+    ms: f32,
     shared_folder: Option<&'a str>,
+}
+
+/// One terminal in the workspace, from the back to the front.
+struct Layer {
+    id: Id,
+    pose: Pose,
+    target: Rect,
+    full: bool,
+    selected: bool,
+}
+
+impl Layer {
+    /// What is opening covers what is leaving. Otherwise a tile that is still
+    /// returning to its place stays above the others, whichever is selected.
+    fn order(&self, other: &Self) -> std::cmp::Ordering {
+        let front = |l: &Self| (l.full, l.full && l.selected);
+        front(self)
+            .cmp(&front(other))
+            .then(self.pose.detail.total_cmp(&other.pose.detail))
+            .then(self.selected.cmp(&other.selected))
+    }
 }
 
 impl View {
@@ -103,6 +125,7 @@ impl View {
                     target: area,
                     detail: 1.,
                     full: true,
+                    ms: 0.,
                     shared_folder: None,
                 },
                 desk,
@@ -232,7 +255,8 @@ impl View {
             10..=32 => (area.w * 0.024).clamp(14., 40.).round(),
             _ => 16.,
         };
-        if overview || grid_progress > 0. {
+        let draw_grid = overview || grid_progress > 0.;
+        if draw_grid {
             let ids = filtered.unwrap_or_else(|| desk.layout.all());
             let top = BAR + (area.h * 0.034).clamp(6., 32.);
             let available = Rect::new(
@@ -247,12 +271,15 @@ impl View {
                 self.positions.clone_from(&overview_cells);
             }
         }
+        let lifted = matches!(self.mode, Mode::Lift(..));
+        let shade = self.motion.value(Key::Shade, lifted as u8 as f32, 250.);
         let mut shared_folder = None;
         if grid_progress > 0.001 {
             p.alpha = grid_progress;
             shared_folder = self.grid_toolbar(
                 toolbar.offset(0., (grid_progress - 1.) * BAR),
                 gutter,
+                1. - shade,
                 desk,
                 p,
             );
@@ -271,8 +298,9 @@ impl View {
                             id,
                             rect: pose.rect.snapped(p.window.scale_factor()),
                             target: pose.rect,
-                            detail: 0.,
+                            detail: pose.detail,
                             full: false,
+                            ms: 0.,
                             shared_folder: None,
                         },
                         desk,
@@ -283,14 +311,9 @@ impl View {
             self.hits.truncate(hit_count);
             p.alpha = 1.;
         }
-        let lifted = matches!(self.mode, Mode::Lift(..));
-        let shade = self.motion.value(Key::Shade, lifted as u8 as f32, 250.);
-        let mut layers = vec![];
-        let iter = if overview || grid_progress > 0. {
-            &overview_cells
-        } else {
-            &panes
-        };
+        let ms = if draw_grid { 295. } else { 210. };
+        let iter = if draw_grid { &overview_cells } else { &panes };
+        let mut layers = Vec::with_capacity(iter.len());
         for &(id, tile) in iter {
             let pane = panes.iter().find(|(i, _)| *i == id).map(|(_, r)| *r);
             let is_lift = matches!(self.mode, Mode::Lift(i,_) if id == i);
@@ -299,7 +322,9 @@ impl View {
                 Mode::Grid(_) | Mode::Lift(..) => tile,
                 Mode::Tabs => pane.unwrap_or(tile.scaled(0.8).offset(0., -36.)),
             };
-            let detail = (!overview || is_lift) as u8 as f32;
+            // Other tiles fade as they are. Only what opens turns into a pane.
+            let full = is_lift || (!overview && pane.is_some());
+            let detail = full as u8 as f32;
             let alpha = (overview || pane.is_some()) as u8 as f32;
             let mut initial = target;
             if overview {
@@ -312,35 +337,59 @@ impl View {
             }
             let pose = self.motion.animate(
                 Key::Pane(id),
-                Pose::new(initial, if overview { 0. } else { 0.82 }, detail),
+                // A result that was filtered out must not flash as another opens.
+                Pose::new(initial, if draw_grid { 0. } else { 0.82 }, detail),
                 Pose::new(target, alpha, detail),
-                if overview || grid_progress > 0. {
-                    295.
-                } else {
-                    210.
-                },
+                ms,
             );
             if pose.alpha > 0.002 {
-                layers.push((id == selected, id, pose, target, is_lift));
+                // Fading tiles are only previews. Never reflow hidden shell buffers.
+                layers.push(Layer {
+                    id,
+                    pose,
+                    target,
+                    full,
+                    selected: id == selected,
+                });
             }
         }
-        layers.sort_by_key(|(top, _, _, _, _)| *top);
-        for (on_top, id, pose, target, is_lift) in layers {
-            if on_top && shade > 0. {
-                p.alpha = shade * if dark(p.theme.background) { 0.55 } else { 0.19 };
+        layers.sort_by(Layer::order);
+        let front = layers.last().map(|l| l.id);
+        let dim = shade * if dark(p.theme.background) { 0.55 } else { 0.19 };
+        let mut applied = 0.;
+        for Layer {
+            id,
+            pose,
+            target,
+            full,
+            ..
+        } in layers
+        {
+            // A second lift can begin while the first is still settling. Split
+            // the dimming between them so neither changes brightness in a frame.
+            let top = front == Some(id);
+            let elevation = if top {
+                1.
+            } else if !full {
+                pose.detail.clamp(0., 1.)
+            } else {
+                0.
+            };
+            let amount = dim * elevation;
+            if amount > applied {
+                p.alpha = (amount - applied) / (1. - applied);
                 p.round(area, 0., 0x020409);
-                p.alpha = 1.;
-                if lifted {
-                    self.hit(Target::Backdrop, area);
-                }
+                applied = amount;
+            }
+            if lifted && top {
+                self.hit(Target::Backdrop, area);
             }
             p.alpha = pose.alpha;
-            // Fading tiles are only previews. Never reflow hidden shell buffers.
-            let full = is_lift || (!overview && panes.iter().any(|(pane, _)| *pane == id));
             let r = pose.rect.snapped(p.window.scale_factor());
-            if is_lift || (on_top && shade > 0.) {
-                p.shadow(r, RADIUS, 32., 0.55);
+            if amount > 0. {
+                p.shadow(r, RADIUS, 32., 0.55 * shade * elevation);
             }
+            let hit_count = self.hits.len();
             self.draw_pane(
                 Frame {
                     id,
@@ -348,12 +397,17 @@ impl View {
                     target,
                     detail: pose.detail,
                     full,
+                    ms,
                     shared_folder: shared_folder.as_deref(),
                 },
                 desk,
                 p,
             );
             p.alpha = 1.;
+            if !overview && !full {
+                // The fading overview cannot catch input meant for the tab.
+                self.hits.truncate(hit_count);
+            }
         }
         if !overview {
             for d in &self.dividers {
@@ -369,10 +423,15 @@ impl View {
                     p.round(r, 2., p.theme.ink(0.48));
                 }
             }
-            if let Some(strip) = strip
-                && strip_progress > 0.001
-            {
-                self.draw_previews(strip, strip_progress * (1. - side_progress), desk, p);
+        }
+        if let Some(strip) = strip
+            && strip_progress > 0.001
+        {
+            let hit_count = self.hits.len();
+            let progress = strip_progress * (1. - side_progress) * (1. - grid_progress);
+            self.draw_previews(strip, progress, desk, p);
+            if overview {
+                self.hits.truncate(hit_count);
             }
         }
     }
@@ -384,6 +443,7 @@ impl View {
         &mut self,
         bar: Rect,
         offset: f32,
+        hints: f32,
         desk: &Workspace,
         p: &mut Paint,
     ) -> Option<String> {
@@ -451,7 +511,8 @@ impl View {
             Rect::new(end - 26., y, 32., 32.),
             18.,
         );
-        if matches!(self.mode, Mode::Grid(_)) && self.size.h >= 560. && self.size.w > 610. {
+        if hints > 0.001 && self.size.h >= 560. && self.size.w > 610. {
+            p.alpha *= hints;
             let shortcut = self.filtering().then(|| desk.bindings.label(Action::Float));
             let enlarge = match shortcut.as_deref() {
                 Some("") => "Click",
@@ -506,6 +567,7 @@ impl View {
             target,
             detail,
             full,
+            ms,
             shared_folder,
         } = frame;
         if r.w < 5. || r.h < 5. {
@@ -531,9 +593,6 @@ impl View {
         } else {
             HEADER
         };
-        let cap = (32.0f32).min(r.h * 0.32);
-        let head_h = cap * (1. - detail) + header * detail;
-        let head = Rect::new(r.x, r.y, r.w, head_h);
         let outer = if lift { RADIUS } else { 0. };
         let inset = if native || lift {
             (desk.settings.padding as f32).clamp(7., 24.)
@@ -542,9 +601,6 @@ impl View {
         } else {
             desk.settings.padding as f32
         };
-        let pad = (7. * (1. - detail) + inset * detail).min(r.w * 0.1).round();
-        let top_pad =
-            (7. * (1. - detail) + if regular { 12. * detail } else { 4. * detail }).round();
         let exited = desk.terms[&id].exited;
         // A held command has no live PTY to reflow. Give its status a final
         // line of its own so even the last line of output can be selected.
@@ -553,11 +609,34 @@ impl View {
         } else {
             0.
         };
+        // The PTY takes its final size at once. The frame around it follows the
+        // pane, and one going back to its tile keeps the frame it had.
+        let ending = Pose::new(
+            Rect::new(inset, if regular { 12. } else { 4. }, header, footer),
+            1.,
+            outer,
+        );
+        let chrome = if native {
+            ending
+        } else if full {
+            if detail < 0.001 {
+                self.motion.remove(Key::Chrome(id));
+            }
+            self.motion.animate(Key::Chrome(id), ending, ending, ms)
+        } else {
+            self.motion.resume(Key::Chrome(id)).unwrap_or(ending)
+        };
+        let blend = |tile: f32, pane: f32| tile * (1. - detail) + pane * detail;
+        let cap = (32.0f32).min(r.h * 0.32);
+        let head_h = blend(cap, chrome.rect.w);
+        let head = Rect::new(r.x, r.y, r.w, head_h);
+        let pad = blend(7., chrome.rect.x).min(r.w * 0.1).round();
+        let top_pad = blend(7., chrome.rect.y).round();
         let body = Rect::new(
             r.x + pad,
             head.bottom() + top_pad,
             r.w - 2. * pad,
-            r.h - head_h - top_pad - 6. - footer * detail,
+            r.h - head_h - top_pad - 6. - chrome.rect.h * detail,
         )
         .snapped(p.window.scale_factor());
         let dest = Rect::new(
@@ -587,7 +666,7 @@ impl View {
         // surface travels behind that caption and becomes the window's header.
         let cap_space = (cap * (1. - detail)).round();
         let surface = Rect::new(r.x, r.y + cap_space, r.w, r.h - cap_space);
-        let radius = RADIUS * (1. - detail) + outer * detail;
+        let radius = blend(RADIUS, chrome.detail);
         let line = if !full {
             let emphasis = if selected {
                 0.84
@@ -625,7 +704,16 @@ impl View {
         let animate = !native && (!live || !close_to_target || detail < 0.999);
         // The cached texture stays stable during motion. Once a large
         // preview comes to rest, render its actual cells at the final scale.
+        let image = if animate {
+            desk.miniature(id, &screen)
+        } else {
+            None
+        };
+        // A cropped preview is at its native size already, and a different view.
         let sharp = !full
+            && !image
+                .as_ref()
+                .is_some_and(|i| i.cropped(body, metrics.width))
             && close_to_target
             && detail < 0.001
             && self.positions.len() <= 4
@@ -635,12 +723,12 @@ impl View {
         }
         if animate
             && !sharp
-            && let Some(image) = desk.miniature(id, &screen)
+            && let Some(image) = image
         {
             if let Some(trace) = &mut self.trace {
                 trace.previews += 1;
             }
-            p.preview(body, image, detail, dim, bg);
+            p.preview(body, image, metrics.width, detail, dim, bg);
         } else {
             if animate
                 && !sharp
@@ -691,7 +779,10 @@ impl View {
         }
 
         if r.w >= 47. && head_h >= 15. {
-            let mut right = r.right() - if full { 9. } else { 0. };
+            // Dissolve before the caption is too low for its text.
+            let opacity = p.alpha;
+            p.alpha *= ((head_h - 15.) / (cap - 15.).max(0.01)).clamp(0., 1.);
+            let mut right = r.right() - 9. * detail;
             let mut buttons = vec![];
             if native || detached {
                 buttons.push((Action::Dock, Icon::Dock));
@@ -738,7 +829,7 @@ impl View {
                     right -= 28.;
                 }
             }
-            let mut x = head.x + if full { pad - 2. } else { 0. };
+            let mut x = head.x + (pad - 2.) * detail;
             let mut mark_slot = Rect::new(x, head.y, 18., head.h);
             if split && full && !lift && !native {
                 let color = if active {
@@ -796,6 +887,7 @@ impl View {
                     theme.secondary(0.64),
                 );
             }
+            p.alpha = opacity;
         }
         if lift {
             let h = Rect::new(r.right() - 23., r.bottom() - 23., 21., 21.);
@@ -1005,5 +1097,42 @@ fn draw_copy_status(
             W::MEDIUM,
             theme.ink(0.68),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layer(id: Id, selected: bool, full: bool, detail: f32) -> Layer {
+        Layer {
+            id,
+            selected,
+            full,
+            target: Rect::default(),
+            pose: Pose::new(Rect::default(), 1., detail),
+        }
+    }
+
+    #[test]
+    fn opening_split_is_above_every_departing_tile() {
+        let mut layers = [
+            layer(2, true, true, 0.),
+            layer(1, false, true, 0.),
+            layer(3, false, false, 0.8),
+            layer(4, false, false, 0.),
+        ];
+        layers.sort_by(Layer::order);
+        assert_eq!(layers.map(|l| l.id), [4, 3, 1, 2]);
+    }
+
+    #[test]
+    fn a_returning_preview_stays_above_the_new_selection_until_it_lands() {
+        let mut layers = [layer(1, false, false, 0.4), layer(2, true, false, 0.)];
+        layers.sort_by(Layer::order);
+        assert_eq!(layers[1].id, 1);
+        layers[1].pose.detail = 0.;
+        layers.sort_by(Layer::order);
+        assert_eq!(layers[1].id, 2);
     }
 }

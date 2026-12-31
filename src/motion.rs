@@ -7,6 +7,7 @@ use crate::layout::{Id, Rect};
 #[derive(Hash, Eq, PartialEq, Clone, Copy, Debug)]
 pub enum Key {
     Pane(Id),
+    Chrome(Id),
     Tab(Id, bool),
     Fan(Id),
     SideHighlight,
@@ -47,18 +48,27 @@ impl Pose {
         }
     }
 
-    fn lerp(self, to: Self, t: f32) -> Self {
-        Self::new(
-            self.rect.lerp(to.rect, t),
-            self.alpha + (to.alpha - self.alpha) * t,
-            self.detail + (to.detail - self.detail) * t,
-        )
+    fn values(self) -> Values {
+        let r = self.rect;
+        [r.x, r.y, r.w, r.h, self.alpha, self.detail]
+    }
+
+    fn from_values([x, y, w, h, alpha, detail]: Values) -> Self {
+        Self::new(Rect::new(x, y, w, h), alpha, detail)
     }
 }
+
+type Values = [f32; 6];
+
+/// How far the spring has decayed, in time constants, when it is cut off.
+const SPAN: f32 = 7.2;
 
 struct Track {
     start: Pose,
     end: Pose,
+    /// Per time constant, when it started. A new target bends the motion
+    /// under way instead of halting it.
+    speed: Values,
     since: Instant,
     seconds: f32,
     touched: bool,
@@ -66,14 +76,30 @@ struct Track {
 
 impl Track {
     fn at(&self, now: Instant) -> (Pose, bool) {
+        let (pose, _, running) = self.state(now);
+        (pose, running)
+    }
+
+    fn state(&self, now: Instant) -> (Pose, Values, bool) {
         let t = now.saturating_duration_since(self.since).as_secs_f32() / self.seconds.max(0.001);
         if self.start == self.end || t >= 1. || self.seconds <= 0. {
-            return (self.end, false);
+            return (self.end, Values::default(), false);
         }
-        // A critically damped step with the endpoint normalized to exactly one.
-        let spring = |x: f32| 1. - (1. + x) * (-x).exp();
+        // A critically damped step with the endpoint normalized to exactly one,
+        // plus the initial speed, which also fades to exactly nothing.
+        let x = SPAN * t;
+        let (decay, tail) = ((-x).exp(), (-SPAN).exp());
+        let whole = 1. - (1. + SPAN) * tail;
+        let step = (1. - (1. + x) * decay) / whole;
+        let coast = x * (decay - tail);
+        let (from, to) = (self.start.values(), self.end.values());
+        let value = |i: usize| from[i] + (to[i] - from[i]) * step + self.speed[i] * coast;
+        let speed = |i: usize| {
+            (to[i] - from[i]) * x * decay / whole + self.speed[i] * ((1. - x) * decay - tail)
+        };
         (
-            self.start.lerp(self.end, spring(7.2 * t) / spring(7.2)),
+            Pose::from_values(std::array::from_fn(value)),
+            std::array::from_fn(speed),
             true,
         )
     }
@@ -119,6 +145,7 @@ impl Motion {
         let t = self.tracks.entry(key).or_insert(Track {
             start,
             end,
+            speed: Values::default(),
             since: self.now,
             seconds: ms / 1000.,
             touched: false,
@@ -130,11 +157,18 @@ impl Motion {
             t.seconds = 0.;
             return end;
         }
-        if t.end.rect != end.rect || t.end.alpha != end.alpha || t.end.detail != end.detail {
-            t.start = t.at(self.now).0;
+        if t.end != end {
+            let (here, speed, _) = t.state(self.now);
+            let seconds = ms / 1000.;
+            t.start = here;
+            // Keep velocity when the duration stays the same or gets shorter.
+            // When it grows (e.g. a retiring tile is restored), increasing the
+            // distance it coasts can push opacity outside its valid range.
+            let ratio = (seconds / t.seconds.max(0.001)).min(1.);
+            t.speed = speed.map(|v| v * ratio);
             t.since = self.now;
             t.end = end;
-            t.seconds = ms / 1000.;
+            t.seconds = seconds;
         }
         let (value, running) = t.at(self.now);
         self.running |= running;
@@ -173,6 +207,28 @@ impl Motion {
         .alpha
     }
 
+    /// Like `value`, but something that just appeared is already in place.
+    pub fn follow(&mut self, key: Key, target: f32, ms: f32) -> f32 {
+        let pose = Pose::new(Rect::default(), target, 0.);
+        self.animate(key, pose, pose, ms).alpha
+    }
+
+    /// Keep an animation alive, on its way to where it was last sent.
+    pub fn resume(&mut self, key: Key) -> Option<Pose> {
+        let track = self.tracks.get_mut(&key)?;
+        track.touched = true;
+        if self.immediate {
+            track.start = track.end;
+        }
+        let (pose, running) = track.at(self.now);
+        self.running |= running;
+        Some(pose)
+    }
+
+    pub fn has(&self, key: Key) -> bool {
+        self.tracks.contains_key(&key)
+    }
+
     /// Move a value from where it is now to between 0 and `max`, and keep it there.
     /// A target that changed on every frame would restart its animation each time.
     pub fn glide(&mut self, key: Key, by: f32, max: f32) -> f32 {
@@ -185,6 +241,7 @@ impl Motion {
             Track {
                 start: pose,
                 end: pose,
+                speed: Values::default(),
                 since: now,
                 seconds: 0.,
                 touched: true,
@@ -215,6 +272,66 @@ mod tests {
         assert_eq!(m.value(Key::Shade, 0., 250.), x);
         m.now += Duration::from_millis(260);
         assert_eq!(m.value(Key::Shade, 0., 250.), 0.);
+    }
+
+    #[test]
+    fn a_new_target_keeps_the_speed_and_the_end_is_exact() {
+        let mut m = Motion::default();
+        m.begin(false);
+        m.value(Key::Shade, 0., 250.);
+        m.begin(false);
+        m.value(Key::Shade, 1., 250.);
+        let step = Duration::from_millis(1);
+        m.now += Duration::from_millis(40);
+        let a = m.value(Key::Shade, 1., 250.);
+        m.now += step;
+        let b = m.value(Key::Shade, 1., 250.);
+        assert_eq!(m.value(Key::Shade, 0., 250.), b);
+        m.now += step;
+        let c = m.value(Key::Shade, 0., 250.);
+        assert!((c - b) > (b - a) * 0.8, "{} then {}", b - a, c - b);
+        for _ in 0..247 {
+            m.now += step;
+            assert!((0. ..=1.).contains(&m.value(Key::Shade, 0., 250.)));
+        }
+        m.now += step * 3;
+        assert_eq!(m.value(Key::Shade, 0., 250.), 0.);
+    }
+
+    #[test]
+    fn a_reappearing_tab_strip_starts_at_the_selected_page() {
+        let mut m = Motion::default();
+        m.begin(false);
+        m.follow(Key::Scroll, 100., 170.);
+        m.begin(false);
+        m.begin(false);
+        assert_eq!(m.follow(Key::Scroll, 1700., 170.), 1700.);
+        assert!(!m.running);
+        assert_eq!(m.follow(Key::Scroll, 1300., 170.), 1700.);
+        assert!(m.running);
+    }
+
+    #[test]
+    fn rapid_reversals_keep_opacity_in_range_and_stop_on_reduced_motion() {
+        let mut m = Motion::default();
+        m.begin(false);
+        m.value(Key::Shade, 0., 250.);
+        m.begin(false);
+        let mut random = 1978u64;
+        let mut target = 1.;
+        for _ in 0..1000 {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            m.now += Duration::from_millis(4 + (random >> 33) % 78);
+            if (random >> 8) & 1 != 0 {
+                target = 1. - target;
+            }
+            let duration = if random & 32 != 0 { 295. } else { 140. };
+            let value = m.value(Key::Shade, target, duration);
+            assert!((0. ..=1.).contains(&value), "opacity {value}");
+        }
+        m.begin(true);
+        assert_eq!(m.value(Key::Shade, 1., 250.), 1.);
+        assert!(!m.running);
     }
 
     #[test]

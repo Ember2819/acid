@@ -49,18 +49,27 @@ fn density(count: usize, scale: f32) -> f32 {
 pub struct Miniature {
     pub image: Arc<RenderImage>,
     framing: Framing,
+    columns: usize,
     density: f32,
 }
 
 impl Miniature {
-    pub fn bounds(&self, area: Rect, detail: f32) -> Rect {
+    /// `cell` is the width of a character in the real terminal.
+    pub fn bounds(&self, area: Rect, cell: f32, detail: f32) -> Rect {
         let source = self.image.size(0);
         self.framing.place(
             area,
             source.width.0.max(1) as f32 / self.density,
             source.height.0.max(1) as f32 / self.density,
+            self.columns as f32 * cell,
             detail,
         )
+    }
+
+    /// Whether a card shows only the part around the prompt.
+    pub fn cropped(&self, area: Rect, cell: f32) -> bool {
+        let image = self.bounds(area, cell, 0.);
+        image.w > area.w + 1. || image.h > area.h + 1.
     }
 }
 
@@ -130,6 +139,7 @@ impl Previews {
                         thumbnail: Miniature {
                             image,
                             framing: Framing::capture(&screen),
+                            columns: screen.size.columns,
                             density,
                         },
                     };

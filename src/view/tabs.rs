@@ -264,7 +264,7 @@ impl View {
             self.tab_offset = offset;
             self.tab_step = w;
         }
-        let scroll = self.motion.value(Key::Scroll, offset, 170.);
+        let scroll = self.motion.follow(Key::Scroll, offset, 170.);
         let left = track.x - scroll;
         self.hit(Target::Strip, track);
         if layout.arrows {
@@ -301,6 +301,12 @@ impl View {
         );
         // Both highlight and tabs are animated in track coordinates. Translating
         // them by the same scroll offset keeps the active line under its label.
+        // The rail itself fades in after the overview. Only a new tab slides.
+        let enter = if self.motion.has(Key::Highlight) {
+            8.
+        } else {
+            0.
+        };
         let hi = Rect::new(index as f32 * w, 0., w, track.h);
         let hi = self
             .motion
@@ -324,7 +330,7 @@ impl View {
                 }
                 let pos =
                     self.motion
-                        .rect(Key::Tab(tab.id, false), dest.offset(8., 0.), dest, 162.);
+                        .rect(Key::Tab(tab.id, false), dest.offset(enter, 0.), dest, 198.);
                 let slot = pos.offset(left, track.y).rounded();
                 let visible = track.intersect(slot);
                 if visible.w < 0.5
@@ -419,12 +425,12 @@ impl View {
                 for &(id, viewport) in &parts {
                     let screen = desk.terms.get_mut(&id).unwrap().screen();
                     let opacity = if hot { 1. } else { 0.82 };
+                    let metrics = desk.metrics(p.window.scale_factor());
                     if let Some(image) = desk.miniature(id, &screen) {
-                        p.preview(viewport, image, 0., opacity, p.theme.background);
+                        let bg = p.theme.background;
+                        p.preview(viewport, image, metrics.width, 0., opacity, bg);
                     } else {
-                        let m = desk
-                            .metrics(p.window.scale_factor())
-                            .preview(viewport, screen.size);
+                        let m = metrics.preview(viewport, screen.size);
                         p.terminal(viewport, &screen, m, false, opacity);
                     }
                 }
@@ -492,7 +498,12 @@ impl View {
             self.max_offset = max;
             self.tab_step = 0.;
         }
-        let off = self.motion.value(Key::SideScroll, offset, 140.);
+        let off = self.motion.follow(Key::SideScroll, offset, 140.);
+        let enter = if self.motion.has(Key::SideHighlight) {
+            -8.
+        } else {
+            0.
+        };
         self.hit(Target::Strip, items);
         p.clip(items, |p| {
             let hi = Rect::new(0., hi_y, items.w, 34.);
@@ -510,7 +521,7 @@ impl View {
                 }
                 let r = self
                     .motion
-                    .rect(Key::Tab(tab.id, true), slot.offset(-8., 0.), slot, 175.)
+                    .rect(Key::Tab(tab.id, true), slot.offset(enter, 0.), slot, 192.)
                     .offset(items.x, items.y - off);
                 let visible = items.intersect(r);
                 if visible.h < 1.

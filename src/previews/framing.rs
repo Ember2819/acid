@@ -50,8 +50,17 @@ impl Framing {
 
     /// GPUI clips the resulting image to the card. Interpolate toward a
     /// complete frame as the real terminal takes over.
-    pub(super) fn place(self, area: Rect, width: f32, height: f32, detail: f32) -> Rect {
-        let fit = (area.w / width).min(area.h / height);
+    /// A pane may have nearly one cell of spare width. Limit the image to
+    /// the natural width of the text so it stays put when rendering live.
+    pub(super) fn place(
+        self,
+        area: Rect,
+        width: f32,
+        height: f32,
+        natural: f32,
+        detail: f32,
+    ) -> Rect {
+        let fit = (area.w.min(natural) / width).min(area.h / height);
         let Self::Prompt {
             columns,
             rows,
@@ -130,9 +139,9 @@ mod tests {
     #[test]
     fn cards_follow_the_latest_output_without_sliding_past_it() {
         let card = Rect::new(20., 30., 200., 100.);
-        let top = prompt(0., 0.).place(card, 512., 320., 0.);
-        let last = prompt(8., 31.).place(card, 512., 320., 0.);
-        let end = prompt(127., 31.).place(card, 512., 320., 0.);
+        let top = prompt(0., 0.).place(card, 512., 320., 4096., 0.);
+        let last = prompt(8., 31.).place(card, 512., 320., 4096., 0.);
+        let end = prompt(127., 31.).place(card, 512., 320., 4096., 0.);
         assert_eq!(top, Rect::new(20., 30., 512., 320.));
         assert_eq!(last.bottom(), card.bottom());
         assert_eq!(last.x, card.x);
@@ -143,24 +152,33 @@ mod tests {
     #[test]
     fn read_from_a_whole_line_even_when_a_row_only_partly_fits() {
         let card = Rect::new(20., 30., 200., 107.);
-        let image = prompt(8., 31.).place(card, 512., 320., 0.);
+        let image = prompt(8., 31.).place(card, 512., 320., 4096., 0.);
         assert_eq!((card.y - image.y) % 10., 0.);
         assert_eq!(card.bottom() - image.bottom(), 7.);
     }
 
     #[test]
+    fn spare_pixels_do_not_stretch_the_grid() {
+        let area = Rect::new(10., 20., 903., 740.);
+        for frame in [Framing::Fit, prompt(112., 31.)] {
+            let image = frame.place(area, 512., 320., 896., 1.);
+            assert_eq!(image, Rect::new(10., 20., 896., 560.));
+        }
+    }
+
+    #[test]
     fn expanding_returns_to_the_whole_screen() {
         let area = Rect::new(16., 24., 212., 172.);
-        let full = Framing::Fit.place(area, 512., 320., 0.);
+        let full = Framing::Fit.place(area, 512., 320., 4096., 0.);
         for anchor in [prompt(2., 0.), prompt(9., 31.), prompt(112., 22.)] {
             let mut prior = 513.;
             for i in 0..=20 {
-                let r = anchor.place(area, 512., 320., i as f32 / 20.);
+                let r = anchor.place(area, 512., 320., 4096., i as f32 / 20.);
                 assert!(r.w <= prior);
                 assert!(r.x <= area.x && r.y <= area.y);
                 prior = r.w;
             }
-            assert_eq!(anchor.place(area, 512., 320., 1.), full);
+            assert_eq!(anchor.place(area, 512., 320., 4096., 1.), full);
         }
     }
 }
