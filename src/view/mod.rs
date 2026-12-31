@@ -334,14 +334,19 @@ impl View {
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |this, cx| {
-                let desk = this.workspace.read(cx);
+                let workspace = this.workspace.clone();
+                let desk = workspace.read(cx);
                 let windows = desk.main.is_some() as usize + desk.detached.len();
                 if desk.ephemeral
                     && windows <= 1
                     && desk.opening.is_empty()
                     && (desk.terms.len() > 1 || desk.terms.values().any(|t| t.busy()))
                 {
-                    this.show_menu(Menu::Quit, desk);
+                    workspace.update(cx, |desk, cx| {
+                        // The question replaces Preferences, so end its edit first.
+                        this.finish_preferences(false, desk, cx);
+                        this.show_menu(Menu::Quit, desk);
+                    });
                     cx.notify();
                     return false;
                 }

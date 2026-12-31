@@ -226,10 +226,14 @@ impl Workspace {
             Ok(_) => {}
             Err(e) => error = Some(e.to_string()),
         }
+        let loaded = Settings::load();
+        if let Ok(next) = &loaded {
+            // Watch the requested theme even if it hasn't been created yet, or
+            // Preferences is open and adopts it only when it closes.
+            self.watched_theme = next.theme_path();
+        }
         if self.editing.is_none() {
-            let result = Settings::load().and_then(|next| {
-                // Watch the requested theme even if it hasn't been created yet.
-                self.watched_theme = next.theme_path();
+            let result = loaded.and_then(|next| {
                 let theme = next.palette()?;
                 if self.settings != next || self.theme != theme {
                     self.apply(next, theme, cx);

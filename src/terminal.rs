@@ -250,6 +250,7 @@ pub struct Terminal {
     shell: Option<(u64, u64)>,
     cache: Option<Arc<Screen>>,
     copy: Option<CopyMode>,
+    history_limit: usize,
     /// Input held back by a paste which is still being read.
     held: RefCell<Queue<gpui::Task<()>>>,
     /// A failed asynchronous paste must not turn a later Return into a command
@@ -353,6 +354,7 @@ impl Terminal {
             shell: exe_id(pid),
             cache: None,
             copy: None,
+            history_limit: 0,
             held: RefCell::default(),
             paste_error: None,
             size,
@@ -686,7 +688,12 @@ impl Terminal {
         before != self.activity.mark()
     }
 
-    pub fn configure(&mut self, options: Config) {
+    /// A config file may disappear or contain a partial value during a save.
+    /// Never trim an open pane's history on reload. Increases apply immediately
+    /// and a lower limit applies when the next terminal is created.
+    pub fn configure(&mut self, mut options: Config) {
+        self.history_limit = self.history_limit.max(options.scrolling_history);
+        options.scrolling_history = self.history_limit;
         self.term.lock().set_options(options);
         self.cache = None;
     }

@@ -961,6 +961,98 @@ def settings_apply_live(desk):
 
 
 @test
+def settings_keep_live_history(desk):
+    """A temporary lower limit cannot erase old output. New panes use the new limit."""
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    config.parent.mkdir()
+    config.write_text("scrollback = 14000\nfont_size = 18\n")
+    app = desk.app()
+    [one] = app.launch()
+    app.expect_shell(one)
+    original = one.size()
+
+    def fill(shell, prefix, count):
+        app.run(f"seq -f '{prefix}%g' {count} && echo ok > $MT_DIR/{prefix}")
+        app.wait_file(prefix)
+        app.expect_shell(shell)
+
+    def capture():
+        desk.copy("before")
+        app.press("ctrl+shift+a", "ctrl+shift+c")
+        desk.until("copy terminal history", lambda: desk.clipboard() != "before")
+        return {line.strip() for line in desk.clipboard().splitlines()}
+
+    fill(one, "old", 12000)
+    config.unlink()
+    desk.until("reload defaults", lambda: one.size()[0] > original[0])
+    config.write_text("scrollback = 5\nfont_size = 22\n")
+    desk.until("temporary limit", lambda: one.size()[0] < original[0])
+    history = capture()
+    equal(sum(f"old{i}" in history for i in range(1, 12001)), 12000, "Retained lines")
+
+    app.press("ctrl+shift+t")
+    _, two = app.wait_shells(2)
+    app.wait_selected(two)
+    fill(two, "new", 300)
+    history = capture()
+    check("new1" not in history and "new300" in history, "New pane must use the lower limit")
+    config.write_text("scrollback = 1000\nfont_size = 18\n")
+    desk.until("larger history", lambda: two.size() == original)
+    fill(two, "grown", 300)
+    history = capture()
+    check("grown1" in history and "grown300" in history, "Higher limits must apply live")
+
+
+@test
+def settings_theme_after_preview(desk):
+    """An external theme adopted on closing Preferences stays under observation."""
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    config.parent.mkdir()
+    config.write_text("font_size = 15\n")
+    custom = config.with_name("custom.toml")
+    custom.write_text('background = "#112233"\nforeground = "#eeeeee"\n')
+    app = desk.app()
+    [one] = app.launch()
+    app.expect_shell(one)
+
+    def background():
+        name = f"bg-{time.monotonic_ns()}"
+        app.run("s=$(stty -g); stty raw -echo; printf '\\e]11;?\\a'; "
+                "IFS= read -r -t 2 -d $'\\a' color; stty $s; "
+                f"printf '%s' \"${{color#*rgb:}}\" > $MT_DIR/.{name}; mv $MT_DIR/.{name} $MT_DIR/{name}")
+        return app.wait_file(name)
+
+    app.press("ctrl+comma")
+    # Wait for the watcher to see the edit during the preview.
+    config.write_text('theme = "custom.toml"\n')
+    time.sleep(0.4)
+    app.press("Escape")
+    desk.until("initial custom theme", lambda: background() == "1111/2222/3333")
+    custom.write_text('background = "#445566"\nforeground = "#eeeeee"\n')
+    desk.until("new palette without touching config", lambda: background() == "4444/5555/6666")
+
+
+@test
+def settings_quit_during_preview(desk):
+    """The quit prompt ends the preview even when the quit itself is cancelled."""
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    config.parent.mkdir()
+    config.write_text("font_size = 15\n")
+    app = desk.app("--ephemeral", "--tabs", "2")
+    one, _ = app.launch()
+    app.expect_shell(one)
+    initial = one.size()
+    app.press("ctrl+comma", "Down", "Down", "Right", "Right", "Right")
+    desk.until("preview bigger text", lambda: one.size()[0] < initial[0])
+    desk.swaymsg(f"[con_id={app.main()['id']}] kill")
+    desk.until("restore previous settings", lambda: one.size() == initial)
+    app.press("Escape")
+    app.expect_shell(one)
+    config.write_text("font_size = 30\n")
+    desk.until("config reloaded after cancelling quit", lambda: one.size()[0] < initial[0] * 0.7)
+
+
+@test
 def settings_and_keys_recover_independently(desk):
     """Recover after a missing path, symlinked dotfile and bad shortcut edits."""
     app = desk.app()
