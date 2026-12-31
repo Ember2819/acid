@@ -298,6 +298,7 @@ struct View {
     choice: usize,
     history: history::Search,
     link: Option<(Id, crate::text_index::Link)>,
+    link_press: Option<(f32, f32)>,
     menu_anchor: (f32, f32),
     menu_scroll: menu::ListScroll,
     names: Vec<String>,
@@ -324,6 +325,8 @@ impl View {
                 this.strip = false;
                 this.hover = None;
                 this.drag = None;
+                this.link_press = None;
+                this.link = None;
                 this.ime.clear();
                 if let Some(id) = this.pty_focus.take() {
                     this.workspace.update(cx, |desk, cx| {
@@ -397,6 +400,7 @@ impl View {
             choice: 0,
             history: history::Search::default(),
             link: None,
+            link_press: None,
             menu_anchor: (0., 0.),
             menu_scroll: Default::default(),
             names: Vec::new(),
@@ -541,6 +545,7 @@ impl Render for View {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
+                    this.link_press = None;
                     if matches!(this.drag, Some(Drag::Tab(_))) {
                         this.mouse_up(event, window, cx);
                     }
@@ -561,6 +566,7 @@ impl Render for View {
                             if phase == DispatchPhase::Capture && !bounds.contains(&event.position)
                             {
                                 dragged.update(cx, |this, cx| {
+                                    this.link_press = None;
                                     if matches!(this.drag, Some(Drag::Tab(_))) {
                                         this.mouse_move(event, window, cx);
                                     }

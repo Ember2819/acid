@@ -36,7 +36,7 @@ use crate::{
     layout::Id,
     paste::{Input, Queue, Ticket},
     prompts::{self, Output},
-    text_index::{Hit, Link, TextIndex, link_in_grid},
+    text_index::{Hit, Link, TextIndex, link_at},
     theme::{Theme, ansi_rgb},
 };
 
@@ -813,15 +813,7 @@ impl Terminal {
     }
 
     pub fn link(&self, col: usize, row: usize) -> Option<Link> {
-        if col >= self.size.columns || row >= self.size.rows {
-            return None;
-        }
-        let term = self.term.lock();
-        let point = Point::new(
-            Line(row as i32 - term.grid().display_offset() as i32),
-            Column(col),
-        );
-        link_in_grid(term.grid(), point)
+        link_at(self.term.lock().grid(), row, col)
     }
 
     #[cfg(test)]

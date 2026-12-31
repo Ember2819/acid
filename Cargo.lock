@@ -2713,6 +2713,7 @@ dependencies = [
  "fontdb 0.24.0",
  "gpui",
  "gpui_platform_linux",
+ "icu_properties",
  "image",
  "libc",
  "notify",
@@ -2725,6 +2726,7 @@ dependencies = [
  "toml_edit",
  "unicode-normalization",
  "unicode-segmentation",
+ "url",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ fontdb = "0.24"
 gpui = { version = "0.3.0", default-features = false }
 # The native platform also supplies asynchronous selections and file drops.
 gpui_platform_linux = { path = "vendor/gpui_platform_linux", default-features = false, features = ["wayland", "x11"] }
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25", default-features = false }
 libc = "0.2"
 notify = "8"
@@ -26,6 +27,7 @@ toml = "1.2"
 toml_edit = "0.25"
 unicode-normalization = "0.1.26"
 unicode-segmentation = "1"
+url = "2"
 
 [profile.dev]
 debug = 0

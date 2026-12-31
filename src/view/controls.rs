@@ -342,6 +342,7 @@ impl View {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.link_press = None;
         let press = self.repeats.down(&event.keystroke.key, event.is_held);
         if press == Press::New {
             self.key_recipient = None;
@@ -602,7 +603,8 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         let old = std::mem::replace(&mut self.modifiers, event.modifiers);
-        if old.control != event.modifiers.control {
+        if links::reveals_links(old) != links::reveals_links(event.modifiers) {
+            self.link_press = None;
             cx.notify();
         }
         if let Some(id) = self.pty_focus
@@ -618,6 +620,7 @@ impl View {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.link_press = None;
         if self.saving.is_some() {
             return;
         }
@@ -669,19 +672,17 @@ impl View {
                 let t = desk.terms.get_mut(&id).unwrap();
                 let (col, row, side) = surface.cell(x, y);
                 if button == MouseButton::Left
-                    && event.modifiers.control
-                    && !event.modifiers.alt
-                    && !event.modifiers.shift
+                    && links::reveals_links(event.modifiers)
                     && surface.body.contains(x, y)
                     && let Some(link) = t.link(col, row)
                 {
-                    // Don't follow a destination which changed beneath the cursor.
-                    if self
-                        .link
-                        .as_ref()
-                        .is_none_or(|(hovered, shown)| *hovered == id && shown.url == link.url)
+                    // Only arm the first press on a link the user has already seen.
+                    if event.click_count == 1
+                        && w.is_window_active()
+                        && w.is_window_hovered()
+                        && self.link.as_ref() == Some(&(id, link))
                     {
-                        cx.open_url(&link.url);
+                        self.link_press = Some((x, y));
                     }
                     return;
                 }
@@ -930,6 +931,14 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         let (x, y) = (event.position.x.into(), event.position.y.into());
+        if event.pressed_button == Some(MouseButton::Left)
+            && links::reveals_links(event.modifiers)
+            && !cx.has_active_drag()
+        {
+            self.track_link_press(x, y);
+        } else {
+            self.link_press = None;
+        }
         if cx.has_active_drag() {
             return;
         }
@@ -1084,6 +1093,10 @@ impl View {
     }
 
     pub(super) fn mouse_up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.link_press.is_some() {
+            self.release_link(e, w, cx);
+            return;
+        }
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -1132,6 +1145,7 @@ impl View {
     }
 
     pub(super) fn scroll(&mut self, event: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.link_press = None;
         let (x, y) = (event.position.x.into(), event.position.y.into());
         let target = self.at(x, y);
         let line = match target {

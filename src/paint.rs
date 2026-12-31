@@ -508,6 +508,24 @@ impl Paint<'_> {
         f32::from(self.shape(text, sz, weight, 0).width)
     }
 
+    /// Keep the end of a left-to-right label, e.g. the domain in a long host name.
+    pub fn fit_suffix<'a>(
+        &self,
+        text: &'a str,
+        width: f32,
+        size: f32,
+        weight: FontWeight,
+    ) -> std::borrow::Cow<'a, str> {
+        let line = self.shape(text, size, weight, 0);
+        if line.width <= px(width) {
+            return text.into();
+        }
+        let cut = line.width - px(width - self.measure("…", size, weight));
+        let index = line.index_for_x(cut).unwrap_or(text.len());
+        let start = text.ceil_char_boundary((index + 1).min(text.len()));
+        format!("…{}", &text[start..]).into()
+    }
+
     /// Wrap a short note once, using the same shaped glyphs as the label.
     pub fn wrap_once<'a>(
         &self,

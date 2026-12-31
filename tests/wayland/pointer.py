@@ -20,6 +20,7 @@ import termios
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 import suite
 from harness import HERE, Failure, check, equal
@@ -324,6 +325,110 @@ def holding(desk, modifier):
 
 
 # Tests -----------------------------------------------------------------------
+
+
+def link_terminal(desk):
+    """Give the app only our recording opener and a few shell utilities."""
+    if not hasattr(desk, "mouse"):
+        desk.mouse = Mouse(desk)
+    commands = desk.root / f"commands-{secrets.token_hex(4)}"
+    commands.mkdir(mode=0o700)
+    for name in ("bash", "cat", "mv", "tty", "stty"):
+        (commands / name).symlink_to(shutil.which(name, path=desk.env["PATH"]))
+    opener = commands / "xdg-open"
+    opener.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$MT_DIR/opened"\n')
+    opener.chmod(0o700)
+    with patch.dict(desk.env, PATH=str(commands)):
+        app, mouse, [shell] = start(desk)
+    return app, mouse, shell
+
+
+def osc_link(destination, label="open this link"):
+    return f"\x1b]8;;{destination}\a{label}\x1b]8;;\a"
+
+
+@test
+def ctrl_click_links(desk):
+    """Open once on release, preserving the full OSC link and a wrapped URL."""
+    app, mouse, shell = link_terminal(desk)
+    url = "https://docs.invalid/guide" + ";part" * 20 + "?lang=en&style=dark"
+    show(app, osc_link(url) + "\n")
+    mouse.move(*at(shell, 3, 0))
+    with holding(desk, "ctrl"):
+        mouse.press()
+        settle(desk)
+        equal(app.file("opened"), None, "Press without release")
+        mouse.release()
+    equal(app.wait_file("opened"), url + "\n", "The complete link destination")
+
+    # A URL longer than the screen. A click in the middle must use scrollback.
+    columns, rows = shell.size()
+    wrapped = "https://long.invalid/" + "x" * (columns * (rows + 1)) + "?end"
+    check(len(wrapped) < 8192, "Wrapped link exceeds the URL length limit")
+    show(app, wrapped + "\n")
+    with holding(desk, "ctrl"):
+        mouse.click(*at(shell, 5, rows // 2), count=2)
+    equal(app.file("opened"), url + "\n" + wrapped + "\n", "A double click opens once")
+
+
+@test
+def ctrl_click_link_cancellation(desk):
+    """Dragging, changing the link or letting go of Ctrl cancels the press."""
+    app, mouse, shell = link_terminal(desk)
+    target = "https://docs.invalid/initial"
+    show(app, osc_link(target) + "\n")
+    point = at(shell, 3, 0)
+    mouse.move(*point)
+    with holding(desk, "ctrl"):
+        mouse.press()
+        mouse.move(*at(shell, 9, 0))
+        mouse.move(*point)
+        mouse.release()
+    equal(app.file("opened"), None, "Drag within a link")
+    with holding(desk, "ctrl"):
+        mouse.press()
+    mouse.release()
+    settle(desk)
+    equal(app.file("opened"), None, "Release after Ctrl")
+    # Change the destination without a keyboard event or pointer movement.
+    with holding(desk, "ctrl"):
+        mouse.press()
+        fd = os.open(f"/proc/{shell.pid}/fd/0", os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            os.write(fd, ("\x1b[H" + osc_link("https://other.invalid/changed")).encode())
+        finally:
+            os.close(fd)
+        settle(desk)
+        mouse.release()
+    equal(app.file("opened"), None, "Output changed during the click")
+    # A real click on the replacement proves the gesture was otherwise valid.
+    with holding(desk, "ctrl"):
+        mouse.click(*point)
+    equal(app.wait_file("opened"), "https://other.invalid/changed\n", "Click after the change")
+
+
+@test
+def ctrl_click_requires_focus(desk):
+    """Losing focus cancels a link even when the window regains it before release."""
+    app, mouse, shell = link_terminal(desk)
+    target = "https://focus.invalid/"
+    show(app, osc_link(target) + "\n")
+    point = at(shell, 4, 0)
+    mouse.move(*point)
+    with holding(desk, "ctrl"):
+        mouse.press()
+        desk.swaymsg("workspace number 2")
+        desk.until("loss of focus", lambda: not app.main()["focused"], timeout=1)
+        settle(desk)
+        desk.swaymsg(f"[con_id={app.main()['id']}] focus")
+        desk.until("the original window", lambda: app.main()["focused"], timeout=1)
+        mouse.move(*point)
+        settle(desk)
+        mouse.release()
+    equal(app.file("opened"), None, "Focus changed during the press")
+    with holding(desk, "ctrl"):
+        mouse.click(*point)
+    equal(app.wait_file("opened"), target + "\n", "Click after returning to the window")
 
 
 @test

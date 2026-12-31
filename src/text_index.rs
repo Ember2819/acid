@@ -5,7 +5,7 @@
 //! thread. Points use Alacritty's coordinates at capture time, so call
 //! [`Hit::resolve`] before jumping to a hit in a terminal that may have
 //! printed more since. Nothing here opens links or touches the network.
-use std::{collections::VecDeque, net::Ipv6Addr, ops::Range};
+use std::{collections::VecDeque, ops::Range};
 
 use alacritty_terminal::{
     grid::{Dimensions, Grid},
@@ -15,7 +15,12 @@ use alacritty_terminal::{
         search::Match,
     },
 };
+use icu_properties::{
+    CodePointSetData,
+    props::{EmojiPresentation, ExtendedPictographic},
+};
 use regex::{Regex, RegexBuilder};
+use url::{Host, Url};
 
 const SNIPPET_LEAD: usize = 40;
 const SNIPPET_CHARS: usize = 160;
@@ -509,33 +514,37 @@ pub struct Link {
     /// Always http or https with a host. Program output chose it, so show it to
     /// the user and pass it to an opener as one argument, never through a shell.
     pub url: String,
+    /// The actual scheme, host and port, without credentials or an ambiguous
+    /// Unicode spelling of the domain. This leads the hover label.
+    pub origin: String,
     /// First and last cell to underline, inclusive.
     pub start: Point,
     pub end: Point,
 }
 
-/// The link under a cell of a viewport, all zero-based: `Line(0)` in the result
-/// is the first row of `cells`. A bare URL that continues below the viewport is
-/// not reported, since its end is unknown.
-pub fn link_at(cells: &[Cell], cols: usize, row: usize, col: usize) -> Option<Link> {
-    if cols == 0 || col >= cols || row >= cells.len() / cols {
-        return None;
+impl Link {
+    /// Keep path, query and fragment as the program wrote them.
+    pub fn tail(&self) -> &str {
+        let (_, rest) = self.url.split_once("://").unwrap();
+        &rest[rest.find(['/', '?', '#']).unwrap_or(rest.len())..]
     }
-    let rows = |line: Line| {
-        let start = usize::try_from(line.0).ok()? * cols;
-        cells.get(start..start + cols)
-    };
-    Rows(rows).link(Point::new(Line(row as i32), Column(col)))
 }
 
-/// The link under a point of the live grid. Unlike `link_at` it sees URLs that
-/// start or end outside the viewport, so prefer it for the click itself.
-pub fn link_in_grid(grid: &Grid<Cell>, point: Point) -> Option<Link> {
-    let lines = grid.topmost_line()..=grid.bottommost_line();
-    if !lines.contains(&point.line) || point.column >= grid.columns() {
+/// The link under a cell of the viewport, however far it is scrolled back. The
+/// result counts lines from the top of the viewport too. A link may start above
+/// it or end below, so this reads the grid: the visible part alone could name
+/// another site.
+pub fn link_at(grid: &Grid<Cell>, row: usize, col: usize) -> Option<Link> {
+    if row >= grid.screen_lines() || col >= grid.columns() {
         return None;
     }
-    Rows(|line: Line| lines.contains(&line).then(|| &grid[line][..])).link(point)
+    let offset = grid.display_offset() as i32;
+    let lines = grid.topmost_line()..=grid.bottommost_line();
+    let mut link = Rows(|line: Line| lines.contains(&line).then(|| &grid[line][..]))
+        .link(Point::new(Line(row as i32 - offset), Column(col)))?;
+    link.start.line += offset;
+    link.end.line += offset;
+    Some(link)
 }
 
 /// Rows of cells by line, `None` outside the available area.
@@ -603,12 +612,11 @@ impl<'a, F: Fn(Line) -> Option<&'a [Cell]>> Rows<F> {
         }
         if let Some(link) = cell.hyperlink() {
             // Never fall back to the visible text: it may name another site.
-            if !valid_url(link.uri()) {
-                return None;
-            }
+            let origin = link_origin(link.uri())?;
             let same = |c: &Cell| c.hyperlink().as_ref() == Some(&link);
             return Some(Link {
                 url: link.uri().into(),
+                origin,
                 start: self.extend(at, |p| self.before(p), same).0,
                 end: self.extend(at, |p| self.after(p), same).0,
             });
@@ -639,6 +647,11 @@ impl<'a, F: Fn(Line) -> Option<&'a [Cell]>> Rows<F> {
             if !cell.flags.intersects(SPACERS) {
                 chars.push((cell.c, p));
                 chars.extend(cell.zerowidth().unwrap_or_default().iter().map(|&c| (c, p)));
+                // A cell can carry many combining marks. Bound the allocation
+                // even for a very long run with no whitespace.
+                if chars.len() > MAX_URL * 2 + 1 {
+                    return None;
+                }
             }
             if p == last {
                 break;
@@ -661,7 +674,8 @@ impl<'a, F: Fn(Line) -> Option<&'a [Cell]>> Rows<F> {
                 let url: String = chars[i..end].iter().map(|(c, _)| c).collect();
                 let mut end = chars[end - 1].1;
                 end.column += wide((self.0)(end.line)?, end.column.0) as usize;
-                return valid_url(&url).then_some(Link {
+                return Some(Link {
+                    origin: link_origin(&url)?,
                     url,
                     start: chars[i].1,
                     end,
@@ -703,11 +717,26 @@ fn url_end(chars: &[(char, Point)], start: usize) -> (usize, usize) {
         }
         stop += 1;
     }
-    let trailing = |c: char| ".,;:!?'*([".contains(c) || ignorable(c);
-    let end = chars[start..stop]
+    let trailing = |c: char| ".,;:!?'*([".contains(c) || c == '\u{200b}';
+    let trim = |end: usize| {
+        chars[start..end]
+            .iter()
+            .rposition(|(c, _)| !trailing(*c))
+            .map_or(start, |i| start + i + 1)
+    };
+    let mut end = trim(stop);
+    // A URL may end in `_` or `~`, but in `_url_` and `~~url~~` they are Markdown.
+    let marks = chars[..start]
         .iter()
-        .rposition(|(c, _)| !trailing(*c))
-        .map_or(start, |i| start + i + 1);
+        .rposition(|(c, _)| !"*_~".contains(*c))
+        .map_or(0, |i| i + 1);
+    if marks == 0 || !chars[marks - 1].0.is_alphanumeric() {
+        for (mark, _) in &chars[marks..start] {
+            if end > start && chars[end - 1].0 == *mark {
+                end = trim(end - 1);
+            }
+        }
+    }
     (end, stop)
 }
 
@@ -716,39 +745,54 @@ fn url_end(chars: &[(char, Point)], start: usize) -> (usize, usize) {
 fn url_char(c: char) -> bool {
     c.is_ascii_alphanumeric()
         || "-._~:/?#[]@!$&'()*+,;=%".contains(c)
-        || !c.is_ascii() && c.is_alphanumeric()
+        || !c.is_ascii() && (c.is_alphanumeric() || pictograph(c))
 }
 
-fn valid_url(url: &str) -> bool {
-    let forbidden =
-        |c: char| c.is_control() || c.is_whitespace() || ignorable(c) || "\"<>\\`".contains(c);
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return false;
-    };
-    if url.len() > MAX_URL
-        || url.contains(forbidden)
-        || !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-    {
-        return false;
+fn pictograph(c: char) -> bool {
+    CodePointSetData::new::<ExtendedPictographic>().contains(c)
+        || CodePointSetData::new::<EmojiPresentation>().contains(c)
+}
+
+/// Validate both marked and plain destinations the same way. A URL parser
+/// alone will accept missing slashes, template hosts and invisible separators.
+fn link_origin(url: &str) -> Option<String> {
+    if url.len() > MAX_URL {
+        return None;
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    let port = if let Some(v6) = host.strip_prefix('[') {
-        let Some((address, tail)) = v6.split_once(']') else {
-            return false;
-        };
-        if address.parse::<Ipv6Addr>().is_err() || !(tail.is_empty() || tail.starts_with(':')) {
-            return false;
+    let (scheme, rest) = url.split_once("://")?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('$') || authority.matches('@').count() > 1 {
+        return None;
+    }
+    let mut chars = url.chars().peekable();
+    let mut emoji = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{fe0f}' if emoji => continue,
+            '\u{200d}' if emoji && chars.peek().is_some_and(|&c| pictograph(c)) => (),
+            c if c.is_control() || c.is_whitespace() || ignorable(c) || "\"<>\\`".contains(c) => {
+                return None;
+            }
+            _ => (),
         }
-        tail.trim_start_matches(':')
-    } else {
-        let (name, port) = host.split_once(':').unwrap_or((host, ""));
-        if !name.contains(char::is_alphanumeric) || name.contains(['[', ']']) {
-            return false;
-        }
-        port
-    };
-    port.is_empty() || port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+        emoji = !c.is_ascii() && pictograph(c);
+    }
+    let parsed = Url::parse(url).ok()?;
+    if let Host::Domain(name) = parsed.host()?
+        && (name.len() > 254
+            || name.starts_with('.')
+            || name.contains("..")
+            || !name.bytes().any(|b| b.is_ascii_alphanumeric())
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+    {
+        return None;
+    }
+    Some(parsed.origin().ascii_serialization())
 }
 
 #[cfg(test)]
@@ -757,6 +801,7 @@ mod tests {
     use alacritty_terminal::{
         Term,
         event::VoidListener,
+        grid::Scroll,
         index::Direction,
         term::{
             Config,
@@ -810,17 +855,8 @@ mod tests {
         hits.list.iter().map(spot).collect()
     }
 
-    fn viewport(term: &Term<VoidListener>) -> Vec<Cell> {
-        term.grid().display_iter().map(|i| i.cell.clone()).collect()
-    }
-
     fn link(term: &Term<VoidListener>, row: usize, col: usize) -> Option<Link> {
-        let found = link_at(&viewport(term), term.columns(), row, col);
-        if term.grid().display_offset() == 0 && found.is_some() {
-            let point = Point::new(Line(row as i32), Column(col));
-            assert_eq!(link_in_grid(term.grid(), point), found);
-        }
-        found
+        link_at(term.grid(), row, col)
     }
 
     /// The link at the first occurrence of `needle` in a wide one-row terminal.
@@ -1173,10 +1209,9 @@ mod tests {
                 assert_eq!(end.column.0, start.column.0 + wide);
             }
             // Links must never panic, wherever the pointer is.
-            let cells = viewport(&t);
-            for i in 0..cells.len() {
+            for i in 0..grid.screen_lines() * grid.columns() {
                 let (row, col) = (i / grid.columns(), i % grid.columns());
-                if let Some(l) = link_at(&cells, grid.columns(), row, col) {
+                if let Some(l) = link_at(grid, row, col) {
                     let at = Point::new(Line(row as i32), Column(col));
                     assert!(l.start <= at && at <= l.end);
                 }
@@ -1233,6 +1268,17 @@ mod tests {
             ("'https://a.com/x').then(y)", "https://a.com/x"),
             ("fetch(https://a.com/x).then()", "https://a.com/x"),
             ("**https://a.com/x**", "https://a.com/x"),
+            ("_https://a.com/x_", "https://a.com/x"),
+            ("~~https://a.com~~.", "https://a.com"),
+            ("**_https://a.com/x._**", "https://a.com/x"),
+            ("_~~https://a.com/x_y~~_", "https://a.com/x_y"),
+            ("_https://a.com/x__", "https://a.com/x_"),
+            ("https://a.com/x_", "https://a.com/x_"),
+            ("https://a.com/🦀/y.", "https://a.com/🦀/y"),
+            ("https://a.com/👩‍💻/❤️/y", "https://a.com/👩‍💻/❤️/y"),
+            ("https://a.com/~", "https://a.com/~"),
+            ("MY_https://a.com/x_", "https://a.com/x_"),
+            ("[docs](https://a.com/x_(y)).", "https://a.com/x_(y)"),
             ("│https://a.com/x│", "https://a.com/x"),
             ("|https://a.com/x|", "https://a.com/x"),
             ("https://a.com/x…", "https://a.com/x"),
@@ -1267,6 +1313,7 @@ mod tests {
             assert_eq!(url(list, "b.com").as_deref(), Some("https://b.com"));
         }
         assert_eq!(url("see https://a.com/x.", "see"), None);
+        assert_eq!(url("~~https://a.com/x~~", "~"), None);
         assert_eq!(url("(https://a.com/x)", ")"), None);
     }
 
@@ -1283,6 +1330,13 @@ mod tests {
             "https://a.com:99999/",
             "https://a.com:12:34",
             "http://[::zz]/",
+            "http://[::1]::80/",
+            "http://localhost:65536/",
+            "http://$HOST/test",
+            "http://service..invalid/test",
+            "http://name@fake@other.invalid",
+            "https://a.com/t\u{200d}ext",
+            "https://a.com/a\u{fe0f}bc",
             "https://a.co\u{202e}m/x",
         ] {
             let t = term(60, 2, text);
@@ -1318,17 +1372,27 @@ mod tests {
 
     #[test]
     fn links_cut_by_the_viewport() {
-        let mut t = term(10, 2, "https://a.com/long/path?x=1\r\n");
-        // The head has scrolled away: only the grid knows the whole URL.
-        assert_eq!(link(&t, 0, 2), None);
-        let full = link_in_grid(t.grid(), Point::new(Line(0), Column(2))).unwrap();
-        assert_eq!(full.url, "https://a.com/long/path?x=1");
-        assert_eq!(full.start.line, Line(-2));
-        // The tail is below: opening the visible part would be wrong.
-        t.scroll_display(alacritty_terminal::grid::Scroll::Top);
-        assert_eq!(link_at(&viewport(&t), 10, 0, 2), None);
-        let full = link_in_grid(t.grid(), Point::new(Line(-2), Column(2))).unwrap();
-        assert_eq!(full.url, "https://a.com/long/path?x=1");
+        // Seven rows of ten columns, then the prompt. The third row alone reads
+        // as a link to another site.
+        let target = format!("https://a.com/12345/https://b.com/{}", "x".repeat(30));
+        let mut t = term(10, 5, &format!("{target}\r\n"));
+        for offset in 0..=3 {
+            t.scroll_display(Scroll::Bottom);
+            t.scroll_display(Scroll::Delta(offset));
+            for row in 0..5 {
+                // The viewport starts at row 3 of the output when not scrolled.
+                let first = offset - 3;
+                let found = link(&t, row, 2);
+                if row as i32 - first == 7 {
+                    assert_eq!(found, None, "the prompt");
+                    continue;
+                }
+                let l = found.unwrap_or_else(|| panic!("offset {offset}, row {row}"));
+                assert_eq!(l.url, target);
+                assert_eq!(l.start, Point::new(Line(first), Column(0)));
+                assert_eq!(l.end, Point::new(Line(first + 6), Column(3)));
+            }
+        }
     }
 
     #[test]
@@ -1377,26 +1441,58 @@ mod tests {
         // Reflow puts an unlinked spacer in the middle of the link.
         let mut t = term(12, 4, &osc("https://a.com", "abc漢字漢字"));
         t.resize(TermSize::new(6, 4));
+        t.scroll_display(Scroll::Top);
         let first = search(&t, "abc", Syntax::Literal).list[0].start;
-        let l = link_in_grid(t.grid(), first).unwrap();
-        assert_eq!(l.start, first);
-        assert_eq!(l.end, Point::new(first.line + 1, Column(5)));
-        assert_eq!(link_in_grid(t.grid(), l.end), Some(l));
+        let row = (first.line.0 + t.grid().display_offset() as i32) as usize;
+        let l = link(&t, row, 0).unwrap();
+        assert_eq!(l.start, Point::new(Line(row as i32), Column(0)));
+        assert_eq!(l.end, Point::new(Line(row as i32 + 1), Column(5)));
+        // Both halves of a wide glyph belong to it.
+        assert_eq!(link(&t, row + 1, 4), Some(l.clone()));
+        assert_eq!(link(&t, row + 1, 5), Some(l));
+    }
+
+    #[test]
+    fn previews_use_the_actual_origin_without_credentials() {
+        for (url, origin, tail) in [
+            (
+                "https://demo:secret@real.invalid:8080/🦀",
+                "https://real.invalid:8080",
+                "/🦀",
+            ),
+            (
+                "https://exämple.org?q=λ",
+                "https://xn--exmple-cua.org",
+                "?q=λ",
+            ),
+            ("HTTP://[::1]:80#next", "http://[::1]", "#next"),
+            ("https://127.1", "https://127.0.0.1", ""),
+        ] {
+            let t = term(40, 2, &format!("\x1b]8;;{url}\x07click\x1b]8;;\x07"));
+            let l = link(&t, 0, 2).unwrap();
+            assert_eq!(l.url, url);
+            assert_eq!((&*l.origin, l.tail()), (origin, tail));
+        }
+    }
+
+    #[test]
+    fn osc8_destinations_are_complete_or_unavailable() {
+        let active = |url: &str| {
+            let msg = format!("\x1b]8;;{url}\x07https://label.invalid/\x1b]8;;\x07");
+            link(&term(40, 2, &msg), 0, 4)
+        };
+        let complete = format!("https://site.invalid/{}end", "x;".repeat(42));
+        assert_eq!(active(&complete).unwrap().url, complete);
+        assert!(active(&"a".repeat(17001)).is_none());
+        assert!(active(&format!("https://site.invalid/{}", "b".repeat(MAX_URL))).is_none());
+        assert!(active("http://$HOST/x").is_none());
     }
 
     #[test]
     fn link_bounds_are_checked() {
         let t = term(20, 2, "https://a.com");
-        let cells = viewport(&t);
-        assert_eq!(link_at(&cells, 0, 0, 0), None);
-        assert_eq!(link_at(&cells, 20, 2, 0), None);
-        assert_eq!(link_at(&cells, 20, 0, 20), None);
-        assert_eq!(link_at(&cells[..15], 20, 0, 0), None);
-        assert_eq!(link_at(&[], 20, 0, 0), None);
-        for (line, col) in [(-1, 0), (2, 0), (0, 20)] {
-            let p = Point::new(Line(line), Column(col));
-            assert_eq!(link_in_grid(t.grid(), p), None);
-        }
+        assert_eq!(link(&t, 2, 0), None);
+        assert_eq!(link(&t, 0, 20), None);
         // Text without an end in sight costs a bounded walk and is no link.
         let t = term(100, 200, &format!("https://a.com/{}", "x".repeat(15000)));
         assert_eq!(link(&t, 0, 0), None);
