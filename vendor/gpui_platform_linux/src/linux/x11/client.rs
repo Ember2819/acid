@@ -2995,6 +2995,26 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_punctuation_uses_the_symbol_selected_by_the_layout() {
+        let keymap = test_keymap("us");
+        let state = xkbc::State::new(&keymap);
+        let mask = xproto::KeyButMask::SHIFT | xproto::KeyButMask::CONTROL;
+        let shifted = xkb_state_for_key_event(&state, mask);
+        for (name, symbol) in [
+            ("AB10", "?"),
+            ("AE01", "!"),
+            ("AE12", "+"),
+            ("AD12", "}"),
+            ("AE11", "_"),
+        ] {
+            let code = keymap.key_by_name(name).unwrap();
+            let key = keystroke_from_xkb(&shifted, modifiers_from_state(mask), code);
+            assert_eq!(key.key, symbol);
+            assert_eq!(key.modifiers, gpui::Modifiers::control());
+        }
+    }
+
+    #[test]
     fn key_event_state_uses_event_modifiers_without_mutating_server_state() {
         let keymap = test_keymap("us");
         let server_state = xkbc::State::new(&keymap);

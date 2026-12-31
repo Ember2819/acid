@@ -19,6 +19,7 @@ icons! {
     Sessions: r#"<path d="M2 12V5a2 2 0 0 1 2-2h9"/><rect x="5.5" y="6.6" width="12.5" height="10.4" rx="2"/>"#,
     Layout: r#"<rect x="1.8" y="2.8" width="16.4" height="14.4" rx="2"/><path d="M9 3v14m.5-7h8"/>"#,
     Save: r#"<path d="M3 3h11l3 3v11H3zM6 3v5h7V3M6 17v-5h8v5"/>"#,
+    Keyboard: r#"<rect x="1.3" y="4" width="17.4" height="12" rx="2.4"/><path d="M4.5 7.3h.1m3.5 0h.1m3.5 0h.1m3.5 0h.1M4.5 10.1h.1m3.5 0h.1m3.5 0h.1m3.5 0h.1M7 12.9h6"/>"#,
     Settings: r#"<path d="M2 5h3m4 0h9M2 15h9m4 0h3"/><circle cx="7" cy="5" r="2.2"/><circle cx="13" cy="15" r="2.2"/>"#,
     Sidebar: r#"<rect x="1.6" y="3.1" width="16.8" height="13.8" rx="2.5"/><path d="M7.1 3.7v12.5M4.3 6.2h.25m-.25 2.6h.25m-.25 2.6h.25"/>"#,
     Grid: r#"<rect x="2.1" y="2.1" width="6.1" height="6.1" rx="1.5"/><rect x="11.8" y="2.1" width="6.1" height="6.1" rx="1.5"/><rect x="2.1" y="11.8" width="6.1" height="6.1" rx="1.5"/><rect x="11.8" y="11.8" width="6.1" height="6.1" rx="1.5"/>"#,

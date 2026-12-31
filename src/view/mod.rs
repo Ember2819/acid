@@ -10,6 +10,7 @@ mod links;
 mod menu;
 mod preferences;
 mod save;
+mod shortcuts;
 mod tabs;
 mod trace;
 
@@ -132,6 +133,8 @@ enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
     Commands,
+    Shortcuts,
+    Record,
     Preferences,
     Sessions,
     SaveLayout,
@@ -162,6 +165,9 @@ enum Target {
     Dismiss,
     Backdrop,
     MenuItem(usize),
+    EditShortcut(usize),
+    ClearShortcut,
+    ResetShortcut,
     Preference(usize, i8),
     Option(usize),
     CloseOptions,
@@ -282,6 +288,7 @@ struct View {
     reveal_tab: bool,
     menu: Option<Menu>,
     preferences: Option<preferences::Original>,
+    recorder: Option<shortcuts::Recorder>,
     edit: menu::Editor,
     filter_origin: Option<Id>,
     paused_filter: Option<grid_find::PausedFilter>,
@@ -310,6 +317,7 @@ impl View {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.pressed.clear();
+                this.repeats.mute();
                 this.modifiers = Default::default();
                 this.strip = false;
                 this.hover = None;
@@ -378,6 +386,7 @@ impl View {
             reveal_tab: true,
             menu: None,
             preferences: None,
+            recorder: None,
             edit: menu::Editor::default(),
             filter_origin: None,
             paused_filter: None,

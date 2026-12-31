@@ -1165,6 +1165,101 @@ def keyboard_hotplug(desk):
 
 
 @test
+def record_shortcut_from_palette(desk):
+    """The recorder owns typing and action keys. Saving updates the running workspace."""
+    path = desk.dirs["config"] / "multi-term/keys.toml"
+    app = desk.app()
+    [one] = app.launch()
+    app.expect_shell(one)
+    app.press("F1", "ctrl+k", "ctrl+shift+q", "Escape", "Escape")
+    app.expect_shell(one, where="after cancelling an action key")
+    check(not path.exists(), "Opening or cancelling must not create keys.toml")
+
+    app.press("F1", "ctrl+k", "F8", "x", "Return")
+    time.sleep(0.2)
+    check(not path.exists(), "A normal typing key must clear the prior draft")
+    app.press("F7", "Return")
+    desk.until("a shortcut to be saved", path.exists)
+    text = path.read_text()
+    check('f7 = "new-tab"' in text and 'ctrl-shift-t = "passthrough"' in text, text)
+    app.press("Escape", "F7")
+    _, two = app.wait_shells(2)
+    app.expect_shell(two, where="using the newly recorded shortcut")
+    app.press("ctrl+shift+t", "ctrl+u")
+    app.expect_shell(two, where="after the previous shortcut")
+    equal(len(app.shells()), 2, "The old shortcut should be inactive")
+
+
+@test
+def shortcut_punctuation(desk):
+    """The virtual keyboard sends a symbol. Saving and using it must round-trip."""
+    path = desk.dirs["config"] / "multi-term/keys.toml"
+    app = desk.app()
+    [one] = app.launch()
+    app.press("F1", "ctrl+k", "ctrl+question", "Return")
+    desk.until("reassigned punctuation", path.exists)
+    check('"ctrl-?" = "new-tab"' in path.read_text(), "Shifted symbol changed in keys.toml")
+    app.press("Escape", "ctrl+question")
+    _, two = app.wait_shells(2)
+    app.expect_shell(two)
+    # Other aliases of the command palette should keep working.
+    app.press("F1", "Escape", "alt+1")
+    app.expect_shell(one)
+
+
+@test
+def shortcut_owner_changes(desk):
+    """An external reassignment invalidates the recorder's request to take a key."""
+    path = desk.dirs["config"] / "multi-term/keys.toml"
+    path.parent.mkdir()
+    start = "# One key for the search field\nf8 = 'find'\n"
+    path.write_text(start)
+    app = desk.app()
+    [one] = app.launch()
+    app.press("F1", "ctrl+k", "F8")
+    external = start.replace("'find'", "'paste'")
+    path.write_text(external)
+    time.sleep(0.4)
+    app.press("Return")
+    time.sleep(0.3)
+    equal(path.read_text(), external, "A newly assigned key should stay with its owner")
+    app.press("F8", "Return")
+    desk.until("explicit confirmation of the new owner", lambda: "new-tab" in path.read_text())
+    check("# One key" in path.read_text(), "Lost a comment while reassigning")
+    app.press("Escape", "F8")
+    _, two = app.wait_shells(2)
+    app.expect_shell(two)
+    app.press("alt+1")
+    app.expect_shell(one)
+
+
+@test
+def shortcut_for_numbered_tab(desk):
+    """Filter the shortcut list, edit a tab, clear it, then restore only that entry."""
+    path = desk.dirs["config"] / "multi-term/keys.toml"
+    path.parent.mkdir()
+    original = 'f4 = "new-tab" # custom\n'
+    path.write_text(original)
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.press("F1")
+    app.type("keyboard shortcuts", enter=True)
+    app.type("go to tab 2", enter=True)
+    app.press("F8", "Return")
+    desk.until("numbered tab shortcut", lambda: 'f8 = "tab-2"' in path.read_text())
+    # The recorder must return to the same filtered row.
+    app.press("Return", "BackSpace", "Return")
+    desk.until("clear tab shortcut", lambda: "f8" not in path.read_text())
+    check('alt-2 = "passthrough"' in path.read_text(), "Clearing must disable the standard key")
+    app.press("Return", "Delete", "Return")
+    desk.until("restore the original tab key", lambda: path.read_text() == original)
+    app.press("Escape")
+    app.expect_shell(one, where="after editing numbered shortcuts")
+    app.press("alt+2")
+    app.expect_shell(two, where="after restoring Alt 2")
+
+
+@test
 def custom_shortcuts(desk):
     """An atomic key file reload updates actions and keeps the last valid mapping."""
     keys = desk.dirs["config"] / "multi-term/keys.toml"

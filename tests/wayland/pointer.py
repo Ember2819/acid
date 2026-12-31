@@ -327,6 +327,22 @@ def holding(desk, modifier):
 
 
 @test
+def click_to_edit_shortcut(desk):
+    """Clicking a shortcut label records a new key without invoking the command."""
+    app, mouse, [one] = start(desk)
+    keys = desk.dirs["config"] / "multi-term/keys.toml"
+    app.press("F1")
+    mouse.click(W/2+185, H*0.15+69)
+    equal(app.shells(), [one], "Clicked the shortcut for New tab")
+    app.press("F8")
+    mouse.click(W/2+140, H/2+74)
+    desk.until("shortcut saved with the mouse", lambda: keys.exists() and "new-tab" in keys.read_text())
+    app.press("Escape", "F8")
+    _, two = app.wait_shells(2)
+    app.expect_shell(two)
+
+
+@test
 def click_tabs_and_type(desk):
     """Clicking a tab gives its shell the keyboard. + opens and middle click closes one."""
     app, mouse, [one, two] = start(desk, "--tabs", "2")

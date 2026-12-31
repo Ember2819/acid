@@ -81,6 +81,7 @@ impl View {
                     | MoveLeft
                     | MoveRight
                     | Detach
+                    | TabAt(_)
                     | Focus(_)
             )
         {
@@ -219,6 +220,12 @@ impl View {
                 self.change_tab(desk.layout.tabs[next].active, desk);
             }
             Commands => self.show_menu(Menu::Commands, desk),
+            Shortcuts => self.show_menu(Menu::Shortcuts, desk),
+            TabAt(n) => {
+                if let Some(tab) = desk.layout.tabs.get(n.saturating_sub(1)) {
+                    self.invoke(Focus(tab.active), w, desk, cx);
+                }
+            }
             Preferences => self.start_preferences(desk, w),
             Sessions | Layouts | SaveLayout => {
                 let source = if action == Sessions {
@@ -347,9 +354,7 @@ impl View {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let press = self
-            .repeats
-            .down(&event.keystroke.key, event.is_held, Instant::now());
+        let press = self.repeats.down(&event.keystroke.key, event.is_held);
         if press == Press::New {
             self.key_recipient = None;
         }
@@ -427,10 +432,7 @@ impl View {
                 Binding::Default => shortcut(k),
                 Binding::Action(a) => Some(a),
                 Binding::Pass => None,
-                Binding::Tab(n) => match desk.layout.tabs.get(n - 1) {
-                    Some(tab) if self.single.is_none() => Some(Action::Focus(tab.active)),
-                    _ => return,
-                },
+                Binding::Tab(n) => Some(Action::TabAt(n)),
             };
             if action.is_none()
                 && !matches!(self.mode, Mode::Grid(_))
@@ -594,7 +596,7 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         let k = &event.keystroke;
-        self.repeats.up(&k.key, Instant::now());
+        self.repeats.up(&k.key);
         let Some(id) = self.pressed.remove(&k.key) else {
             return;
         };
@@ -887,6 +889,12 @@ impl View {
                         self.flash("Paste cancelled", cx);
                     }
                 }
+                Target::Dismiss | Target::Cancel if self.menu == Some(Menu::Record) => {
+                    self.end_recording()
+                }
+                Target::EditShortcut(i) => self.record_shortcut(i, desk),
+                Target::ClearShortcut => self.prepare_removal(false, desk),
+                Target::ResetShortcut => self.prepare_removal(true, desk),
                 Target::Dismiss | Target::Cancel if self.menu == Some(Menu::Preferences) => {
                     self.finish_preferences(false, desk, cx)
                 }
@@ -956,7 +964,7 @@ impl View {
         if let Some(Target::Option(i)) = target {
             self.hover_option(i);
         }
-        if let Some(Target::MenuItem(i)) = target {
+        if let Some(Target::MenuItem(i) | Target::EditShortcut(i)) = target {
             self.choice = i;
         }
         if event.pressed_button.is_none() {
@@ -1144,6 +1152,9 @@ impl View {
         let delta = event.delta.pixel_delta(gpui::px(line));
         let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
         let dominant = if dx.abs() > dy.abs() { dx } else { dy };
+        if self.menu == Some(Menu::Record) || self.saving.is_some() {
+            return;
+        }
         if self.menu == Some(Menu::Preferences) {
             self.scroll_preferences(-dominant);
             cx.notify();

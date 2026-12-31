@@ -42,6 +42,7 @@ impl View {
         match self.menu? {
             Menu::Preferences => self.option_filter(),
             Menu::Commands
+            | Menu::Shortcuts
             | Menu::Switch
             | Menu::Rename(_)
             | Menu::Layouts

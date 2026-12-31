@@ -186,6 +186,7 @@ impl Editor {
 impl View {
     pub(super) fn show_menu(&mut self, menu: Menu, desk: &Workspace) {
         self.save_error = None;
+        self.recorder = None;
         self.menu = Some(menu);
         self.filter_origin = self.filtering().then(|| self.selected(desk));
         self.strip = false;
@@ -223,6 +224,7 @@ impl View {
 
     pub(super) fn hide_menu(&mut self, desk: &mut Workspace) {
         self.save_error = None;
+        self.recorder = None;
         self.cancel_field_paste();
         if let Some(Menu::Find(id)) = self.menu
             && let Some(t) = desk.terms.get_mut(&id)
@@ -234,7 +236,12 @@ impl View {
         self.hover = None;
     }
 
-    fn items(&self, desk: &Workspace) -> Vec<Command> {
+    pub(super) fn items(&self, desk: &Workspace) -> Vec<Command> {
+        if self.menu == Some(Menu::Shortcuts) {
+            let mut items = crate::commands::shortcut_commands();
+            desk.bindings.relabel(&mut items);
+            return filter(items, &self.edit.text);
+        }
         use Action::*;
         let mut items = commands(
             self.single.is_some(),
@@ -356,6 +363,8 @@ impl View {
     ) {
         match self.menu {
             Some(Menu::Preferences) => self.finish_preferences(true, desk, cx),
+            Some(Menu::Shortcuts) => self.record_shortcut(self.choice, desk),
+            Some(Menu::Record) => self.save_shortcut(cx),
             Some(Menu::Quit) => {
                 desk.quit(cx);
             }
@@ -404,6 +413,17 @@ impl View {
         let Some(menu) = self.menu else { return };
         if self.filtering() {
             return self.grid_find_key(k, w, desk, cx);
+        }
+        if menu == Menu::Record {
+            self.recorder_key(k, desk, cx);
+            return;
+        }
+        if matches!(menu, Menu::Commands | Menu::Shortcuts)
+            && k.modifiers == gpui::Modifiers::control()
+            && k.key == "k"
+        {
+            self.record_shortcut(self.choice, desk);
+            return;
         }
         if menu == Menu::Preferences {
             self.preference_key(k, desk, cx);
@@ -485,7 +505,17 @@ impl View {
         self.choice = self.choice.min(items.len().saturating_sub(1));
         let row = 32.;
         let head = if anchored { 7. } else { 53. };
-        let max_rows = ((area.h - head - 15.) / row).floor().clamp(1., 10.) as usize;
+        let footer = if !items.is_empty()
+            && matches!(menu, Menu::Commands | Menu::Shortcuts)
+            && area.h >= 260.
+        {
+            33.
+        } else {
+            0.
+        };
+        let max_rows = ((area.h - head - footer - 15.) / row)
+            .floor()
+            .clamp(1., 10.) as usize;
         let n = items.len().clamp(1, max_rows);
         let rect = match menu {
             Menu::Preferences | Menu::Find(_) | Menu::History => unreachable!(),
@@ -504,8 +534,9 @@ impl View {
                 456.,
                 head + n as f32 * row + 7.,
             ),
-            Menu::Commands => {
-                let mut r = area.center(462., head + n as f32 * row + 7.);
+            Menu::Record => area.center(414., 204.),
+            Menu::Commands | Menu::Shortcuts => {
+                let mut r = area.center(462., head + n as f32 * row + 7. + footer);
                 r.y = (self.size.h * 0.15).min(136.);
                 r
             }
@@ -523,6 +554,8 @@ impl View {
         if matches!(
             menu,
             Menu::Commands
+                | Menu::Shortcuts
+                | Menu::Record
                 | Menu::Switch
                 | Menu::Layouts
                 | Menu::Rename(_)
@@ -538,6 +571,7 @@ impl View {
         p.shadow(r, 10., 24., 0.35);
         p.panel(r, 10., t.panel(), Some(t.ink(0.17)));
         match menu {
+            Menu::Record => self.draw_recorder(p, r),
             Menu::Rename(_) | Menu::SaveLayout => {
                 p.text(
                     Rect::new(r.x + 18., r.y + 10., r.w - 36., 28.),
@@ -644,7 +678,11 @@ impl View {
                     let field = Rect::new(r.x + 8., r.y + 8., r.w - 16., 38.);
                     p.panel(field, 10., t.background, Some(t.ink(0.155)));
                     p.icon(
-                        Icon::Search,
+                        if menu == Menu::Shortcuts {
+                            Icon::Keyboard
+                        } else {
+                            Icon::Search
+                        },
                         Rect::new(field.x + 6., field.y, 27., field.h),
                         16.,
                         t.ink(0.68),
@@ -653,6 +691,7 @@ impl View {
                         p,
                         Rect::new(field.x + 34., field.y, field.w - 47., field.h),
                         match menu {
+                            Menu::Shortcuts => "Search keyboard shortcuts…",
                             Menu::Switch => "Go to terminal…",
                             Menu::Sessions => "Find or create a session…",
                             Menu::Layouts => "Open a saved layout…",
@@ -660,97 +699,131 @@ impl View {
                         },
                     ));
                 }
-                let start = self.menu_scroll.reveal(self.choice, items.len(), n);
-                let highlight = Rect::new(
-                    r.x + 7.,
-                    r.y + head + (self.choice - start) as f32 * row,
-                    r.w - 14.,
-                    row,
+                let rows = Rect::new(
+                    r.x + 1.,
+                    r.y + head,
+                    r.w - 2.,
+                    (r.h - head - footer - 4.).max(0.),
                 );
-                let hi = self.motion.rect(Key::Choice, highlight, highlight, 115.);
-                if items.is_empty() {
-                    let empty = match menu {
-                        Menu::Layouts if self.names.is_empty() => "No saved layouts yet",
-                        Menu::Sessions if self.edit.text.is_empty() => {
-                            "Type a name to start a session"
-                        }
-                        _ => "No results",
-                    };
-                    p.centered(highlight, empty, 13., W::NORMAL, t.ink(0.7));
-                } else {
-                    p.round(hi, 5., crate::theme::mix(t.panel(), t.accent, 0.18));
-                }
-                let number_w = p.number_width(desk.layout.address_digits()).max(26.);
-                for (i, item) in items.iter().enumerate().skip(start).take(n) {
-                    let b = Rect::new(
+                p.clip(rows, |p| {
+                    let start = self.menu_scroll.reveal(self.choice, items.len(), n);
+                    let highlight = Rect::new(
                         r.x + 7.,
-                        r.y + head + (i - start) as f32 * row,
+                        r.y + head + (self.choice - start) as f32 * row,
                         r.w - 14.,
                         row,
                     );
-                    let selected = i == self.choice;
-                    let fg = if matches!(item.action, Action::Quit | Action::Close) {
-                        // The highlight takes contrast away from the red.
-                        crate::theme::mix(t.ansi[1], t.text(), if selected { 0.2 } else { 0. })
-                    } else {
-                        t.text()
-                    };
-                    let muted = if selected { fg } else { t.ink(0.75) };
-                    let key = &item.shortcut;
-                    let key_w = p.measure(key, 12., W::MEDIUM).ceil() + 1.;
-                    p.text(
-                        Rect::new(b.right() - key_w - 10., b.y, key_w, b.h),
-                        key,
-                        12.,
-                        W::MEDIUM,
-                        muted,
-                    );
-                    let right = b.right() - key_w - 16.;
-                    if let Action::Focus(id) = item.action {
-                        let caption = desk.caption(id);
-                        let ink = if id == self.selected(desk) {
-                            t.accent
-                        } else {
-                            muted
+                    let hi = self.motion.rect(Key::Choice, highlight, highlight, 115.);
+                    if items.is_empty() {
+                        let empty = match menu {
+                            Menu::Layouts if self.names.is_empty() => "No saved layouts yet",
+                            Menu::Sessions if self.edit.text.is_empty() => {
+                                "Type a name to start a session"
+                            }
+                            _ => "No results",
                         };
-                        let leading = Rect::new(b.x + 5., b.y, number_w, b.h);
-                        p.number(leading, &caption.number, ink);
-                        if desk.settings.activity {
-                            p.activity(leading, desk.terms[&id].activity.mark());
-                        }
-                        let x = leading.right() + 9.;
-                        let title_w = p.text(
-                            Rect::new(x, b.y, right - x, b.h),
-                            &caption.title,
-                            13.5,
-                            W::MEDIUM,
-                            fg,
-                        );
-                        let detail_x = x + title_w + 10.;
-                        let detail = if caption.group.is_empty() {
-                            caption.detail
-                        } else {
-                            caption.group
-                        };
-                        p.text(
-                            Rect::new(detail_x, b.y, right - detail_x, b.h),
-                            &detail,
-                            13.,
-                            W::NORMAL,
-                            t.ink(if selected { 0.82 } else { 0.66 }),
-                        );
+                        p.centered(highlight, empty, 13., W::NORMAL, t.ink(0.7));
                     } else {
-                        let leading = Rect::new(b.x + 5., b.y, 26., b.h);
-                        p.icon(item.icon, leading, 16., muted);
-                        p.text(
-                            Rect::new(b.x + 35., b.y, right - b.x - 35., b.h),
-                            &item.title,
-                            13.5,
-                            W::MEDIUM,
-                            fg,
-                        );
+                        p.round(hi, 5., crate::theme::mix(t.panel(), t.accent, 0.18));
                     }
-                    self.hit(Target::MenuItem(i), b);
+                    let number_w = p.number_width(desk.layout.address_digits()).max(26.);
+                    for (i, item) in items.iter().enumerate().skip(start).take(n) {
+                        let b = Rect::new(
+                            r.x + 7.,
+                            r.y + head + (i - start) as f32 * row,
+                            r.w - 14.,
+                            row,
+                        );
+                        let selected = i == self.choice;
+                        let fg = if matches!(item.action, Action::Quit | Action::Close) {
+                            // The highlight takes contrast away from the red.
+                            crate::theme::mix(t.ansi[1], t.text(), if selected { 0.2 } else { 0. })
+                        } else {
+                            t.text()
+                        };
+                        let muted = if selected { fg } else { t.ink(0.75) };
+                        let editable =
+                            menu == Menu::Commands && shortcuts::target(item.action).is_some();
+                        let unassigned =
+                            item.shortcut.is_empty() && (menu == Menu::Shortcuts || editable);
+                        let key: &str = if unassigned { "Set…" } else { &item.shortcut };
+                        let key_w = (p.measure(key, 12., W::MEDIUM).ceil() + 1.).min(b.w * 0.52);
+                        let edit = Target::EditShortcut(i);
+                        let key_pad =
+                            Rect::new(b.right() - key_w - 17., b.y + 4., key_w + 14., b.h - 8.);
+                        let key_hot = editable && self.hover == Some(edit);
+                        if key_hot {
+                            p.round(key_pad, 4., t.raised());
+                        }
+                        p.text(
+                            Rect::new(b.right() - key_w - 10., b.y, key_w, b.h),
+                            if unassigned && editable && !(selected || key_hot) {
+                                ""
+                            } else {
+                                key
+                            },
+                            12.,
+                            W::MEDIUM,
+                            if key_hot { t.accent } else { muted },
+                        );
+                        let right = b.right() - key_w - 19.;
+                        if let Action::Focus(id) = item.action {
+                            let caption = desk.caption(id);
+                            let ink = if id == self.selected(desk) {
+                                t.accent
+                            } else {
+                                muted
+                            };
+                            let leading = Rect::new(b.x + 5., b.y, number_w, b.h);
+                            p.number(leading, &caption.number, ink);
+                            if desk.settings.activity {
+                                p.activity(leading, desk.terms[&id].activity.mark());
+                            }
+                            let x = leading.right() + 9.;
+                            let title_w = p.text(
+                                Rect::new(x, b.y, right - x, b.h),
+                                &caption.title,
+                                13.5,
+                                W::MEDIUM,
+                                fg,
+                            );
+                            let detail_x = x + title_w + 10.;
+                            let detail = if caption.group.is_empty() {
+                                caption.detail
+                            } else {
+                                caption.group
+                            };
+                            p.text(
+                                Rect::new(detail_x, b.y, right - detail_x, b.h),
+                                &detail,
+                                13.,
+                                W::NORMAL,
+                                t.ink(if selected { 0.82 } else { 0.66 }),
+                            );
+                        } else {
+                            let leading = Rect::new(b.x + 5., b.y, 26., b.h);
+                            if let Action::TabAt(number) = item.action {
+                                p.number(leading, &format!("{number:02}"), muted);
+                            } else {
+                                p.icon(item.icon, leading, 16., muted);
+                            }
+                            p.text(
+                                Rect::new(b.x + 35., b.y, right - b.x - 35., b.h),
+                                &item.title,
+                                13.5,
+                                W::MEDIUM,
+                                fg,
+                            );
+                        }
+                        self.hit(Target::MenuItem(i), b.intersect(rows));
+                        if editable {
+                            self.hit(edit, key_pad.intersect(rows));
+                        }
+                    }
+                });
+                if footer > 0. {
+                    let strip = Rect::new(r.x + 1., r.bottom() - footer - 1., r.w - 2., footer);
+                    self.draw_shortcut_hint(&items, p, strip);
                 }
             }
         }

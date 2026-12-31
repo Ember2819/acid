@@ -15,7 +15,6 @@
 //! While the mode is active, call [`CopyMode::sync`] under the *same* lock as each
 //! `renderable_content`, and make other changes to the view or selection through
 //! [`CopyMode::apply`].
-use std::time::{Duration, Instant};
 
 use alacritty_terminal::{
     Term,
@@ -428,9 +427,6 @@ fn command(k: &Keystroke) -> Option<Command> {
     })
 }
 
-/// X11 repeats a held key as a release and a press at the same moment. No finger is this fast.
-const BOUNCE: Duration = Duration::from_millis(10);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
     New,
@@ -440,41 +436,35 @@ pub enum Press {
     Muted,
 }
 
-/// Also recognize synthetic release/press pairs on older X servers.
-///
-/// Unlike [`CopyMode`] this belongs to a window. It needs to see every key, in any mode.
+/// Both Linux backends report repeats explicitly. Wayland generates them
+/// locally. X11 handles detectable repeat and legacy release/press pairs
+/// before delivery. The UI may receive two real taps in one frame.
 #[derive(Debug, Default)]
 pub struct Repeats {
     key: String,
-    released: Option<Instant>,
-    muted: bool,
 }
 
 impl Repeats {
-    pub fn down(&mut self, key: &str, held: bool, now: Instant) -> Press {
-        let released = self.released.take();
-        let bounced = released.is_some_and(|at| now.saturating_duration_since(at) < BOUNCE);
-        if self.key == key && (held || bounced) {
-            return if self.muted {
-                Press::Muted
-            } else {
-                Press::Repeat
-            };
+    pub fn down(&mut self, key: &str, held: bool) -> Press {
+        if !held {
+            key.clone_into(&mut self.key);
+            Press::New
+        } else if !key.is_empty() && self.key == key {
+            Press::Repeat
+        } else {
+            Press::Muted
         }
-        self.muted = false;
-        key.clone_into(&mut self.key);
-        Press::New
     }
 
-    pub fn up(&mut self, key: &str, now: Instant) {
+    pub fn up(&mut self, key: &str) {
         if self.key == key {
-            self.released = Some(now);
+            self.mute();
         }
     }
 
     /// Ignore the current key until it is pressed anew, including across modes.
     pub fn mute(&mut self) {
-        self.muted = true;
+        self.key.clear();
     }
 }
 
@@ -1059,31 +1049,26 @@ mod tests {
     }
 
     #[test]
-    fn repeats_on_both_platforms() {
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
+    fn only_an_actual_repeat_can_inherit_the_previous_keys_recipient() {
         let mut r = Repeats::default();
-        // Wayland reports them.
-        assert_eq!(r.down("y", false, at(0)), Press::New);
-        assert_eq!(r.down("y", true, at(500)), Press::Repeat);
+        assert_eq!(r.down("y", true), Press::Muted);
+        assert_eq!(r.down("y", false), Press::New);
+        assert_eq!(r.down("y", true), Press::Repeat);
         r.mute();
-        assert_eq!(r.down("y", true, at(540)), Press::Muted);
-        assert_eq!(r.down("y", true, at(580)), Press::Muted);
-        r.up("y", at(590));
-        assert_eq!(r.down("y", false, at(690)), Press::New);
-        assert_eq!(r.down("y", true, at(1190)), Press::Repeat);
-        // X11 releases and presses the key.
+        assert_eq!(r.down("y", true), Press::Muted);
+        r.up("y");
+        assert_eq!(r.down("y", false), Press::New);
+        r.up("x");
+        assert_eq!(r.down("y", true), Press::Repeat);
+        r.up("y");
+        assert_eq!(r.down("y", true), Press::Muted);
+        assert_eq!(r.down("escape", false), Press::New);
         r.mute();
-        for ms in [1230, 1270] {
-            r.up("y", at(ms));
-            assert_eq!(r.down("y", false, at(ms)), Press::Muted);
-        }
-        assert_eq!(r.down("x", false, at(1280)), Press::New);
-        r.up("y", at(1290));
-        assert_eq!(r.down("y", false, at(1291)), Press::New);
-        // A lost release must not swallow what is typed later.
+        r.up("escape");
+        assert_eq!(r.down("escape", false), Press::New);
+        // A lost release must not swallow the next real press.
         r.mute();
-        assert_eq!(r.down("y", false, at(5000)), Press::New);
+        assert_eq!(r.down("escape", false), Press::New);
     }
 
     #[test]

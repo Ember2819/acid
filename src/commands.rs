@@ -19,6 +19,8 @@ pub enum Action {
     Dock,
     Sidebar,
     Commands,
+    Shortcuts,
+    TabAt(usize),
     Preferences,
     Sessions,
     Session(usize),
@@ -218,6 +220,7 @@ pub fn commands(
     add(Smaller, "Decrease text size", "Ctrl −", Icon::Type);
     add(ResetFont, "Reset text size", "Ctrl 0", Icon::Type);
     add(Fullscreen, "Toggle fullscreen", "F11", Icon::Zoom);
+    add(Shortcuts, "Keyboard shortcuts", "", Icon::Keyboard);
     add(
         Motion,
         if reduced {
@@ -233,6 +236,32 @@ pub fn commands(
         add(Detach, "Detach session", "Ctrl Shift B", Icon::Dock);
     }
     add(Quit, "End session…", "Ctrl Shift Q", Icon::Power);
+    items
+}
+
+/// Include commands that only appear in other windows and every numbered tab.
+pub fn shortcut_commands() -> Vec<Command> {
+    let mut items = commands(false, false, false, false, false);
+    items.push(Command::new(
+        Action::Commands,
+        "Open command palette",
+        "",
+        Icon::Palette,
+    ));
+    items.push(Command::new(
+        Action::Dock,
+        "Return to main window",
+        "",
+        Icon::Dock,
+    ));
+    for n in 1..=9 {
+        items.push(Command::new(
+            Action::TabAt(n),
+            format!("Go to tab {n}"),
+            "",
+            Icon::Keyboard,
+        ));
+    }
     items
 }
 

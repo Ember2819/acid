@@ -202,7 +202,7 @@ impl Workspace {
         self.settings = settings;
     }
 
-    fn keys_path() -> PathBuf {
+    pub fn keys_path() -> PathBuf {
         crate::settings::config_dir().join("keys.toml")
     }
 

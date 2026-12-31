@@ -39,7 +39,8 @@
 //!   (ctrl-alt-h, j, k, l)
 //! - Views: `overview` (ctrl-shift-o), `go-to-terminal` (ctrl-shift-k), `float`
 //!   (ctrl-shift-space), `pop-out` (ctrl-alt-enter, which also returns the window), `dock`,
-//!   `fullscreen` (f11), `commands` (ctrl-shift-p, ctrl-?, f1), `preferences` (ctrl-,)
+//!   `fullscreen` (f11), `commands` (ctrl-shift-p, ctrl-?, f1), `preferences` (ctrl-,),
+//!   `keyboard-shortcuts`
 //! - Text: `copy` (ctrl-shift-c), `copy-mode` (ctrl-shift-m), `paste` (ctrl-shift-v), `select-all` (ctrl-shift-a), `find-all` (ctrl-shift-h), `find`
 //!   (ctrl-shift-f), `increase-text-size` (ctrl-+, ctrl-=), `decrease-text-size` (ctrl--),
 //!   `reset-text-size` (ctrl-0)
@@ -53,6 +54,8 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use gpui::{Keystroke, OperatingSystem};
 use toml_edit::Document;
+
+pub mod rebind;
 
 use crate::{
     commands::{Action, Command},
@@ -101,6 +104,7 @@ const ACTIONS: &[(&str, Action)] = &[
     ("dock", Action::Dock),
     ("fullscreen", Action::Fullscreen),
     ("commands", Action::Commands),
+    ("keyboard-shortcuts", Action::Shortcuts),
     ("preferences", Action::Preferences),
     ("copy", Action::Copy),
     ("copy-mode", Action::CopyMode),
@@ -257,7 +261,9 @@ impl Bindings {
     /// layout are left alone.
     pub fn relabel(&self, items: &mut [Command]) {
         for item in items {
-            if ACTIONS.iter().any(|(_, action)| *action == item.action) {
+            if let Action::TabAt(n) = item.action {
+                item.shortcut = self.tab_label(n);
+            } else if ACTIONS.iter().any(|(_, action)| *action == item.action) {
                 item.shortcut = self.label(item.action);
             }
         }
