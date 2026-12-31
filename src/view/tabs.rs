@@ -1,5 +1,8 @@
 //! A single rail shared by tab navigation and the live preview strip.
-use super::*;
+use super::{
+    glide::{Glide, Rail, Step},
+    *,
+};
 use crate::{icons::Icon, layout::Tab, theme::mix};
 use gpui::FontWeight as W;
 
@@ -107,6 +110,80 @@ impl Track {
 }
 
 impl View {
+    /// Scroll the rail in use while a dragged tab is held at one of its ends, moving
+    /// that tab along. Returns a tab to bring into view, if any.
+    fn auto_scroll(
+        &mut self,
+        key: Key,
+        area: Rect,
+        slot: f32,
+        max: f32,
+        desk: &mut Workspace,
+    ) -> Option<usize> {
+        let vertical = key == Key::SideScroll;
+        let position = |desk: &Workspace, id| desk.layout.tabs.iter().position(|t| t.id == id);
+        let drag = match self.drag {
+            Some(Drag::Tab(d)) if d.moved && d.vertical == vertical => Some(d),
+            _ => None,
+        };
+        let Some((d, from)) = drag.and_then(|d| Some((d, position(desk, d.id)?))) else {
+            // After a drop or a cancelled drag, come to rest with that tab in view.
+            let last = self.glide.take().filter(|g| g.active);
+            return if self.reveal_tab {
+                Some(desk.layout.index)
+            } else {
+                last.and_then(|g| position(desk, g.tab))
+            };
+        };
+        let (x, y) = d.current;
+        let (at, start, across, edge) = if vertical {
+            (y, d.start.1, x, area.right())
+        } else {
+            (x, d.start.0, y, area.bottom())
+        };
+        let (begin, length) = if vertical {
+            (area.y, area.h)
+        } else {
+            (area.x, area.w)
+        };
+        let rail = Rail {
+            start: begin,
+            length,
+            slot,
+            count: desk.layout.tabs.len(),
+            max,
+        };
+        // Forgive a little drift, but don't scroll on the way to a new window.
+        let at = (across < edge + 16. && !d.detached(x, y)).then_some(at);
+        let now = self.motion.now;
+        let mut glide = self
+            .glide
+            .filter(|g| g.tab == d.id)
+            .unwrap_or_else(|| Glide::new(d.id, now));
+        // The rail changed under the drag, for example with the window's size.
+        glide.active &= !self.reveal_tab;
+        let step = glide.step(rail, start, at, desk.reduced_motion, now);
+        self.glide = Some(glide);
+        match (step, at) {
+            (Step::By(by), Some(at)) => {
+                self.tab_offset = self.motion.glide(key, by, max);
+                let to = rail.index(at, self.tab_offset);
+                desk.layout.move_tab(from, to);
+                let forward = at > begin + length * 0.5;
+                self.motion.running |= if forward {
+                    self.tab_offset < max
+                } else {
+                    self.tab_offset > 0.
+                };
+                None
+            }
+            (step, _) => {
+                self.motion.running |= matches!(step, Step::Wait);
+                self.reveal_tab.then_some(from)
+            }
+        }
+    }
+
     pub(super) fn draw_toolbar(
         &mut self,
         desk: &mut Workspace,
@@ -163,10 +240,20 @@ impl View {
         let w = layout.width;
         let shift = if layout.arrows { ARROW } else { 0. };
         let track = Rect::new(start + shift, bar.y, w * layout.visible as f32, bar.h);
-        let index = desk.layout.index;
-        let offset = layout.start(self.tab_offset, count, self.reveal_tab.then_some(index));
         let max = (count - layout.visible) as f32 * w;
-        if !desk.sidebar || bar.w < 620. {
+        let in_use = !desk.sidebar || bar.w < 620.;
+        let reveal = if in_use {
+            self.auto_scroll(Key::Scroll, track, w, max, desk)
+        } else {
+            self.reveal_tab.then_some(desk.layout.index)
+        };
+        let index = desk.layout.index;
+        let offset = if in_use && self.glide.is_some_and(|g| g.active) {
+            self.tab_offset.clamp(0., max)
+        } else {
+            layout.start(self.tab_offset, count, reveal)
+        };
+        if in_use {
             self.max_offset = max;
             self.tab_offset = offset;
             self.tab_step = w;
@@ -228,7 +315,7 @@ impl View {
                 let dest = Rect::new(i as f32 * w, 0., w, track.h);
                 // Reorder by logical slots, not by last frame's moving labels.
                 // A mouse can send several events between two frames.
-                if !desk.sidebar || bar.w < 620. {
+                if in_use {
                     self.tab_slots
                         .push((i, track.intersect(dest.offset(left, track.y))));
                 }
@@ -307,7 +394,7 @@ impl View {
             .round()
     }
 
-    pub(super) fn draw_sidebar(&mut self, desk: &Workspace, p: &mut Paint, r: Rect) {
+    pub(super) fn draw_sidebar(&mut self, desk: &mut Workspace, p: &mut Paint, r: Rect) {
         p.round(r, 0., p.theme.base());
         p.round(
             Rect::new(r.right() - 1., r.y, 1., r.h),
@@ -348,14 +435,21 @@ impl View {
         }
         let items = Rect::new(r.x + 8., r.y + 53., r.w - 16., r.h - 105.);
         let item_h = 37.;
-        let hi_y = desk.layout.index as f32 * item_h;
         let max = (desk.layout.tabs.len() as f32 * item_h - items.h).max(0.);
+        let in_use = desk.sidebar && self.size.w >= 620.;
+        let reveal = if in_use {
+            self.auto_scroll(Key::SideScroll, items, item_h, max, desk)
+        } else {
+            self.reveal_tab.then_some(desk.layout.index)
+        };
+        let hi_y = desk.layout.index as f32 * item_h;
         let mut offset = self.tab_offset;
-        if self.reveal_tab {
-            offset = offset.min(hi_y).max(hi_y + item_h - items.h);
+        if let Some(index) = reveal {
+            let y = index as f32 * item_h;
+            offset = offset.min(y).max(y + item_h - items.h);
         }
         offset = offset.clamp(0., max);
-        if desk.sidebar && self.size.w >= 620. {
+        if in_use {
             self.tab_offset = offset;
             self.max_offset = max;
             self.tab_step = 0.;
@@ -372,7 +466,7 @@ impl View {
             p.round(Rect::new(hi.x, hi.cy() - 8., 2., 16.), 1., p.theme.accent);
             for (i, tab) in desk.layout.tabs.iter().enumerate() {
                 let slot = Rect::new(0., item_h * i as f32, items.w, 34.);
-                if desk.sidebar && self.size.w >= 620. {
+                if in_use {
                     self.tab_slots
                         .push((i, items.intersect(slot.offset(items.x, items.y - off))));
                 }

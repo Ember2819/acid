@@ -173,6 +173,26 @@ impl Motion {
         .alpha
     }
 
+    /// Move a value from where it is now to between 0 and `max`, and keep it there.
+    /// A target that changed on every frame would restart its animation each time.
+    pub fn glide(&mut self, key: Key, by: f32, max: f32) -> f32 {
+        let now = self.now;
+        let here = self.tracks.get(&key).map_or(0., |t| t.at(now).0.alpha);
+        let to = (here + by).clamp(0., max);
+        let pose = Pose::new(Rect::default(), to, 0.);
+        self.tracks.insert(
+            key,
+            Track {
+                start: pose,
+                end: pose,
+                since: now,
+                seconds: 0.,
+                touched: true,
+            },
+        );
+        to
+    }
+
     pub fn remove(&mut self, key: Key) {
         self.tracks.remove(&key);
     }
@@ -195,5 +215,26 @@ mod tests {
         assert_eq!(m.value(Key::Shade, 0., 250.), x);
         m.now += Duration::from_millis(260);
         assert_eq!(m.value(Key::Shade, 0., 250.), 0.);
+    }
+
+    #[test]
+    fn gliding_continues_from_an_animation_and_into_the_next() {
+        let mut m = Motion::default();
+        m.begin(false);
+        m.value(Key::Scroll, 0., 170.);
+        m.begin(false);
+        m.value(Key::Scroll, 400., 170.);
+        m.now += Duration::from_millis(40);
+        let x = m.value(Key::Scroll, 400., 170.);
+        assert!(x > 0. && x < 400.);
+        assert_eq!(m.glide(Key::Scroll, 7., 1000.), x + 7.);
+        assert_eq!(m.value(Key::Scroll, x + 7., 170.), x + 7.);
+        assert_eq!(m.glide(Key::Scroll, 5000., 1000.), 1000.);
+        assert_eq!(m.glide(Key::Scroll, -5000., 1000.), 0.);
+        // Settling on a tab afterwards is animated from there.
+        assert_eq!(m.value(Key::Scroll, 90., 170.), 0.);
+        m.now += Duration::from_millis(40);
+        let x = m.value(Key::Scroll, 90., 170.);
+        assert!(x > 0. && x < 90.);
     }
 }

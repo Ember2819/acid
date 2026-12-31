@@ -1,6 +1,7 @@
 mod arrange;
 mod controls;
 mod draw;
+mod glide;
 mod grid_find;
 mod history;
 mod ime;
@@ -17,9 +18,9 @@ use std::{
 
 use alacritty_terminal::index::Side;
 use gpui::{
-    App, AppContext, Bounds, Context, CursorStyle, Entity, FocusHandle, IntoElement, MouseButton,
-    Render, Window, WindowBounds, WindowDecorations, WindowKind, WindowOptions, canvas, div,
-    prelude::*, px, size,
+    App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, IntoElement,
+    MouseButton, MouseMoveEvent, Render, Window, WindowBounds, WindowDecorations, WindowKind,
+    WindowOptions, canvas, div, prelude::*, px, size,
 };
 
 use crate::{
@@ -259,6 +260,7 @@ struct View {
     hover_timer: Option<gpui::Task<()>>,
     strip: bool,
     tab_slots: Vec<(usize, Rect)>,
+    glide: Option<glide::Glide>,
     last_lifted_click: Option<Id>,
     tab_offset: f32,
     tab_step: f32,
@@ -356,6 +358,7 @@ impl View {
             hover_timer: None,
             strip: false,
             tab_slots: Vec::new(),
+            glide: None,
             last_lifted_click: None,
             tab_offset: 0.,
             tab_step: 0.,
@@ -505,6 +508,16 @@ impl Render for View {
                 MouseButton::Navigate(gpui::NavigationDirection::Forward),
                 cx.listener(Self::mouse_up),
             )
+            // The handlers above and below only hear of events inside the window.
+            // A tab can be dragged, and dropped, beyond it.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    if matches!(this.drag, Some(Drag::Tab(_))) {
+                        this.mouse_up(event, window, cx);
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .on_pinch(cx.listener(Self::pinch))
@@ -513,6 +526,17 @@ impl Render for View {
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
                         ime::register(&view, bounds, window, cx);
+                        let dragged = view.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture && !bounds.contains(&event.position)
+                            {
+                                dragged.update(cx, |this, cx| {
+                                    if matches!(this.drag, Some(Drag::Tab(_))) {
+                                        this.mouse_move(event, window, cx);
+                                    }
+                                });
+                            }
+                        });
                         view.update(cx, |this, cx| {
                             let workspace = this.workspace.clone();
                             workspace.update(cx, |desk, cx| {

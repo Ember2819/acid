@@ -51,6 +51,19 @@ def tab(number):
     return TAB_START + TAB_WIDTH * (number - 0.6), 22
 
 
+def full_bar(width=W):
+    """The left end, visible tabs and tab width of a bar with more tabs than fit."""
+    room = width - 123 - TAB_START - 46 - 2 * 24  # Two arrows, as in Track::fit.
+    visible = int(room // 128)
+    return TAB_START + 24, visible, room / visible
+
+
+def slot(number, width=W):
+    """Like tab(), but in the `number`th place that is visible in a full bar."""
+    left, _, each = full_bar(width)
+    return left + each * (number - 0.6), 22
+
+
 def new_tab_button(tabs):
     return TAB_START + TAB_WIDTH * tabs + 21, 22
 
@@ -395,6 +408,161 @@ def drag_tab_out_and_dock(desk):
     desk.until("the docked terminal to regain its size", lambda: two.size() == docked)
     mouse.click(*tab(1))
     app.expect_shell(one, where="in the other tab")
+
+
+def expect_slots(app, mouse, expected, point=slot):
+    """Clicking each visible place must select the given shell."""
+    for number, shell in expected.items():
+        mouse.click(*point(number))
+        try:
+            app.wait_selected(shell)
+        except Failure as error:
+            raise Failure(f"Visible tab {number}: {error}") from None
+
+
+def hold_at_end(desk, mouse, start, end):
+    """Drag a tab to `end`, wait there until the bar has come to rest, and drop it."""
+    with mouse.dragging(start, end):
+        time.sleep(0.25)  # The bar waits a moment before it moves.
+        settle(desk)
+
+
+def drag_past_both_ends(desk, settings):
+    app, mouse, shells = start(desk, "--tabs", "16", settings=settings)
+    one, two, three = shells[:3]
+    left, visible, each = full_bar()
+    mouse.click(*slot(2))
+    app.run("MARK=held")
+    app.expect_shell(two, "held", "before the drag")
+    hold_at_end(desk, mouse, slot(2), (left + each * visible + 50, 22))
+    app.expect_shell(two, "held", "after dragging its tab to the end")
+    # The last tabs are visible now, and the others kept their order.
+    expect_slots(app, mouse, {visible: two, visible - 1: shells[15], 1: shells[16 - visible + 1]})
+    hold_at_end(desk, mouse, slot(visible), (left - 20, 22))
+    app.expect_shell(two, "held", "after dragging its tab to the start")
+    expect_slots(app, mouse, {1: two, 2: one, 3: three})
+    equal(app.shells(), shells, "Running shells")
+
+
+@test
+def drag_tab_past_the_ends_of_a_full_bar(desk):
+    """Holding a tab at an end of a full bar scrolls it, taking the tab along."""
+    drag_past_both_ends(desk, settings="")
+
+
+@test
+def drag_tab_past_the_ends_with_animations(desk):
+    """The same with default motion, where the bar moves smoothly."""
+    drag_past_both_ends(desk, settings="# Defaults\n")
+
+
+@test
+def cancel_or_pass_the_end_of_a_full_bar(desk):
+    """Escape undoes a drag that scrolled. Passing the end, or leaving there, doesn't scroll."""
+    app, mouse, shells = start(desk, "--tabs", "16")
+    one, two, three, four = shells[:4]
+    left, visible, each = full_bar()
+    end = (left + each * visible + 50, 22)
+    with mouse.dragging(slot(2), end):
+        time.sleep(0.25)
+        settle(desk)
+        app.press("Escape")
+        settle(desk)
+        time.sleep(0.25)  # Still held at the end, but no longer dragging.
+        settle(desk)
+    app.wait_selected(two)
+    # The bar scrolled back only as far as needed to show the tab.
+    expect_slots(app, mouse, {1: two, 2: three, 3: four})
+    app.press("alt+1")
+    app.wait_selected(one)
+    settle(desk)
+
+    with mouse.dragging(slot(2), slot(2)):
+        mouse.burst(end, slot(4))
+    expect_slots(app, mouse, {1: one, 2: three, 3: four, 4: two})
+
+    # Past the corner of the bar into a window of its own.
+    last = shells[visible - 1]
+    mouse.click(*slot(visible))
+    mouse.drag(slot(visible), (end[0], 250))
+    r = app.wait_floating()["rect"]
+    app.wait_selected(last)
+    mouse.click(r["x"] + r["width"] - 22, r["y"] + 19)  # Its dock button.
+    desk.until("the floating window to close", lambda: not app.floating())
+    app.wait_main()
+    settle(desk)
+    expect_slots(app, mouse, {1: one, visible: last, visible - 1: shells[visible - 2]})
+    equal(app.shells(), shells, "Running shells")
+
+
+@test
+def drag_tab_past_the_ends_of_the_sidebar(desk):
+    """Vertical tabs scroll in the same way."""
+    count = 30
+    app, mouse, shells = start(desk, "--tabs", str(count))
+    one, two, three = shells[:3]
+    app.press("ctrl+shift+s")
+    settle(desk)
+    top, height, each = 53, H - 105, 37  # As in View::draw_sidebar.
+
+    def first(number):
+        return 80, top + each * (number - 0.5)
+
+    def last(number):
+        return 80, top + height - each * (count - number + 0.5)
+
+    hold_at_end(desk, mouse, first(2), (80, H - 6))
+    app.wait_selected(two)
+    expect_slots(app, mouse, {count: two, count - 1: shells[-1], count - 2: shells[-2]}, last)
+    hold_at_end(desk, mouse, last(count), (80, 4))
+    app.wait_selected(two)
+    expect_slots(app, mouse, {1: two, 2: one, 3: three}, first)
+    equal(app.shells(), shells, "Running shells")
+
+
+@test
+def drag_tab_beyond_the_window(desk):
+    """A tab dragged out of a small window still scrolls, and a drop there ends the drag."""
+    app, mouse, shells = start(desk, "--tabs", "10")
+    one, two, three = shells[:3]
+    width, height, x, y = 900, 500, 200, 200
+    desk.swaymsg(
+        f"[pid={app.process.pid}] floating enable, resize set {width} px {height} px, "
+        f"move absolute position {x} px {y} px"
+    )
+
+    def placed():
+        r = (app.floating() or {"rect": {}})["rect"]
+        return [r.get(k) for k in ("x", "y", "width", "height")] == [x, y, width, height]
+
+    desk.until("the window to be placed", placed)
+    settle(desk)
+    _, visible, _ = full_bar(width)
+
+    def inside(number):
+        a, b = slot(number, width)
+        return x + a, y + b
+
+    beyond = (x + width + 150, y + 22)
+    # Out in a single motion event, and dropped before the bar would move.
+    mouse.move(*inside(2))
+    settle(desk)
+    mouse.press()
+    settle(desk)
+    mouse.burst(beyond)
+    mouse.release()
+    time.sleep(0.4)
+    settle(desk)
+    mouse.click(*inside(3))
+    app.wait_selected(three)
+    expect_slots(app, mouse, {1: one, 2: two}, inside)
+
+    with mouse.dragging(inside(2), inside(2)):
+        mouse.burst(beyond)
+        time.sleep(0.25)
+        settle(desk)
+    expect_slots(app, mouse, {visible: two, visible - 1: shells[-1]}, inside)
+    equal(app.shells(), shells, "Running shells")
 
 
 @test
