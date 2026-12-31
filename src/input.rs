@@ -6,6 +6,9 @@ use alacritty_terminal::term::TermMode;
 use gpui::{Keystroke, Modifiers};
 use gpui_platform_linux::PhysicalKey;
 
+mod modifiers;
+pub use modifiers::ModifierKeys;
+
 /// Flags that change how a key is encoded. The remaining two only add detail to an escape code
 /// which one of these already asked for.
 const ENHANCED: TermMode = TermMode::DISAMBIGUATE_ESC_CODES
@@ -62,6 +65,7 @@ pub fn key_event(
         }
     }
 
+    let locks = physical.map_or(0, modifiers::locks);
     let phase = match (released, held) {
         (true, _) => Phase::Release,
         (_, true) if mode.contains(TermMode::REPORT_EVENT_TYPES) => Phase::Repeat,
@@ -72,12 +76,13 @@ pub fn key_event(
         return csi(
             &code.to_string(),
             suffix,
-            k.modifiers,
+            modifier_value(k.modifiers) + locks,
             phase,
             associated(text, mode),
         );
     }
-    let Some(key) = UnicodeKey::new(k, physical) else {
+    let alternate = mode.contains(TermMode::REPORT_ALTERNATE_KEYS);
+    let Some(key) = UnicodeKey::new(k, physical, alternate) else {
         return match text {
             Some(text) if !released => text_event(text, mode),
             _ => vec![],
@@ -88,7 +93,7 @@ pub fn key_event(
         return vec![];
     }
     let mut code = u32::from(key.code).to_string();
-    if mode.contains(TermMode::REPORT_ALTERNATE_KEYS) {
+    if alternate {
         if let Some(shifted) = key.shifted {
             code += &format!(":{}", u32::from(shifted));
         }
@@ -102,7 +107,13 @@ pub fn key_event(
         ..k.modifiers
     };
     let text = text.filter(|_| phase != Phase::Release);
-    csi(&code, 'u', modifiers, phase, associated(text, mode))
+    csi(
+        &code,
+        'u',
+        modifier_value(modifiers) + locks,
+        phase,
+        associated(text, mode),
+    )
 }
 
 /// Encode text that has no key of its own, such as an input method commit or a composed sequence.
@@ -110,47 +121,10 @@ pub fn text_event(text: &str, mode: TermMode) -> Vec<u8> {
     if mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC)
         && let Some(text) = associated(Some(text), mode)
     {
-        return csi("0", 'u', Modifiers::default(), Phase::Press, Some(text));
+        return csi("0", 'u', 1, Phase::Press, Some(text));
     }
     // An application that did not ask for text codes has no other way to receive this.
     text.as_bytes().to_vec()
-}
-
-/// Encode the modifier keys that differ between two modifier states.
-///
-/// GPUI does not deliver key events for modifiers, nor tell left from right, so the left key is
-/// reported. Empty unless the application asked for every key.
-pub fn modifiers_changed(old: Modifiers, new: Modifiers, mode: TermMode) -> Vec<u8> {
-    let mut bytes = vec![];
-    if !mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC) {
-        return bytes;
-    }
-    let mut now = old;
-    let mut change = |code: &str, pressed: bool, now: Modifiers| {
-        if pressed {
-            bytes.extend(csi(code, 'u', now, Phase::Press, None));
-        } else if mode.contains(TermMode::REPORT_EVENT_TYPES) {
-            bytes.extend(csi(code, 'u', now, Phase::Release, None));
-        }
-    };
-    // The reported state includes the effect of the event itself.
-    if old.shift != new.shift {
-        now.shift = new.shift;
-        change("57441", new.shift, now);
-    }
-    if old.control != new.control {
-        now.control = new.control;
-        change("57442", new.control, now);
-    }
-    if old.alt != new.alt {
-        now.alt = new.alt;
-        change("57443", new.alt, now);
-    }
-    if old.platform != new.platform {
-        now.platform = new.platform;
-        change("57444", new.platform, now);
-    }
-    bytes
 }
 
 /// GPUI's key name, with the raw characters that input methods commit given their usual names.
@@ -212,8 +186,11 @@ fn keypad_code(name: &str) -> Option<u32> {
 }
 
 /// The modifier parameter shared by xterm and kitty.
-fn modifier_value(m: Modifiers) -> u8 {
-    1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.control) + 8 * u8::from(m.platform)
+fn modifier_value(m: Modifiers) -> u16 {
+    1 + u16::from(m.shift)
+        + 2 * u16::from(m.alt)
+        + 4 * u16::from(m.control)
+        + 8 * u16::from(m.platform)
 }
 
 fn associated(text: Option<&str>, mode: TermMode) -> Option<&str> {
@@ -224,8 +201,7 @@ fn associated(text: Option<&str>, mode: TermMode) -> Option<&str> {
     })
 }
 
-fn csi(code: &str, suffix: char, m: Modifiers, phase: Phase, text: Option<&str>) -> Vec<u8> {
-    let modifier = modifier_value(m);
+fn csi(code: &str, suffix: char, modifier: u16, phase: Phase, text: Option<&str>) -> Vec<u8> {
     let mut out = String::from("\x1b[");
     let parameters = modifier != 1 || phase != Phase::Press || text.is_some();
     if code != "1" || parameters {
@@ -339,7 +315,7 @@ struct UnicodeKey {
 }
 
 impl UnicodeKey {
-    fn new(k: &Keystroke, physical: Option<PhysicalKey>) -> Option<Self> {
+    fn new(k: &Keystroke, physical: Option<PhysicalKey>, alternate: bool) -> Option<Self> {
         let key = key_character(name(k));
         let typed = k
             .key_char
@@ -347,7 +323,7 @@ impl UnicodeKey {
             .and_then(only_char)
             .filter(|c| !c.is_control());
         let mut shift = k.modifiers.shift;
-        let (symbol, base) = match (key, typed) {
+        let (symbol, mut base) = match (key, typed) {
             (Some(key), Some(typed)) if key.is_ascii() && !typed.is_ascii() => {
                 // GPUI replaced a letter such as `с` or `ä` by the PC-101 key in its place. It
                 // drops shift for punctuation, but the replacement still tells.
@@ -361,19 +337,25 @@ impl UnicodeKey {
         };
         let mut code = lower(symbol);
         let mut shifted = upper(code);
-        // The protocol names a key after its unshifted symbol, GPUI after what shift made of it.
-        // A composed character has no key, and XKB already looked up a Latin letter for ctrl.
+        // Without alternate codes preserve XKB's Latin shortcut fallback
+        // (Ctrl+C on ru,us). With them the client can match either layout.
+        // Composed text has no individual key or base layout position.
         if let (Some(key), Some(physical)) = (key, physical)
             && let Some(plain) = physical.unshifted
-            && (plain.is_ascii() || !symbol.is_ascii() || (physical.shift && !key.is_alphabetic()))
         {
-            shift = physical.shift;
-            code = lower(plain);
-            shifted = if lower(symbol) == code {
-                upper(code)
-            } else {
-                symbol
-            };
+            let shortcut = !plain.is_ascii() && symbol.is_ascii() && key.is_alphabetic();
+            if alternate || !shortcut {
+                shift = physical.shift;
+                code = lower(plain);
+                shifted = if shortcut || lower(symbol) == code {
+                    upper(code)
+                } else {
+                    symbol
+                };
+            }
+            if alternate {
+                base = physical.base_symbol().or(base).filter(|&c| c != code);
+            }
         }
         let shifted = Some(shifted).filter(|c| shift && *c != code);
         Some(Self {
@@ -438,10 +420,10 @@ fn legacy(k: &Keystroke, mode: TermMode) -> Vec<u8> {
         if application && modifier_value(m) == 1 {
             format!("\x1bO{suffix}").into_bytes()
         } else {
-            csi("1", suffix, m, Phase::Press, None)
+            csi("1", suffix, modifier_value(m), Phase::Press, None)
         }
     };
-    let tilde = |code: &str| csi(code, '~', m, Phase::Press, None);
+    let tilde = |code: &str| csi(code, '~', modifier_value(m), Phase::Press, None);
     let cursor = mode.contains(TermMode::APP_CURSOR);
     match name {
         "up" => return letter('A', cursor),
@@ -651,10 +633,11 @@ mod tests {
     /// A key as the platform describes it, for example `physical("shift", '1')`.
     fn physical(flags: &str, unshifted: char) -> Option<PhysicalKey> {
         Some(PhysicalKey {
-            code: 10,
+            code: 0,
             keypad: flags.contains("keypad"),
             shift: flags.contains("shift"),
             unshifted: Some(unshifted).filter(|c| *c != '\0'),
+            ..PhysicalKey::default()
         })
     }
 
@@ -718,6 +701,34 @@ mod tests {
         let k = stroke("!", "!");
         let bytes = key_event(&k, physical("", '1'), EVENTS, false, true);
         assert_eq!(bytes, b"\x1b[49;1:3u");
+    }
+
+    #[test]
+    fn alternate_keys_include_the_current_and_base_layouts() {
+        let at = |code, symbol, shift| {
+            Some(PhysicalKey {
+                code,
+                unshifted: Some(symbol),
+                shift,
+                ..Default::default()
+            })
+        };
+        check_physical(
+            DISAMBIGUATE | TermMode::REPORT_ALTERNATE_KEYS,
+            &[
+                ("ctrl-c", "", at(54, 'с', false), "\x1b[1089::99;5u"),
+                (
+                    "ctrl-shift-c",
+                    "",
+                    at(54, 'с', true),
+                    "\x1b[1089:1057:99;6u",
+                ),
+                ("ctrl-2", "", at(11, 'é', true), "\x1b[233:50:50;6u"),
+                ("ctrl-a", "", at(24, 'a', false), "\x1b[97::113;5u"),
+                ("ctrl-a", "", at(38, 'a', false), "\x1b[97;5u"),
+            ],
+        );
+        check_physical(FULL, &[("[", "[", at(17, '[', false), "\x1b[91::56;1;91u")]);
     }
 
     #[test]
@@ -1099,23 +1110,19 @@ mod tests {
     }
 
     #[test]
-    fn modifier_keys() {
-        let none = Modifiers::default();
-        let ctrl = Modifiers::control();
-        let both = Modifiers {
-            shift: true,
-            ..ctrl
-        };
-        assert_eq!(modifiers_changed(none, ctrl, EVENTS), b"");
-        assert_eq!(modifiers_changed(none, ctrl, ALL), b"\x1b[57442;5u");
-        assert_eq!(modifiers_changed(ctrl, none, ALL), b"");
-        assert_eq!(modifiers_changed(ctrl, ctrl, FULL), b"");
-        assert_eq!(modifiers_changed(ctrl, both, FULL), b"\x1b[57441;6u");
-        assert_eq!(modifiers_changed(both, ctrl, FULL), b"\x1b[57441;5:3u");
-        assert_eq!(
-            modifiers_changed(both, none, FULL),
-            b"\x1b[57441;5:3u\x1b[57442;1:3u"
-        );
+    fn lock_state_only_changes_enhanced_escape_sequences() {
+        let locks = Some(PhysicalKey {
+            caps_lock: true,
+            num_lock: true,
+            ..Default::default()
+        });
+        let report = |spec, text, mode| key_event(&stroke(spec, text), locks, mode, false, false);
+        assert_eq!(report("up", "", NONE), b"\x1b[A");
+        assert_eq!(report("up", "", DISAMBIGUATE), b"\x1b[1;193A");
+        assert_eq!(report("ctrl-a", "", DISAMBIGUATE), b"\x1b[97;197u");
+        assert_eq!(report("a", "A", DISAMBIGUATE), b"A");
+        assert_eq!(report("a", "A", ALL), b"\x1b[97;193u");
+        assert_eq!(report("enter", "", DISAMBIGUATE), b"\r");
     }
 
     fn pasted(text: &str, mode: TermMode) -> Vec<u8> {

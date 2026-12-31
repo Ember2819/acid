@@ -24,7 +24,10 @@ Release events can then use the same identity even after a modifier or
 layout change. This also preserves the distinction between Return and
 keypad Enter for clients using the
 [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/).
-Text entered via an input method can arrive without a physical key.
+Modifier presses and releases are delivered individually with the current
+mask. Aggregate updates from the compositor have no physical key, so two
+Shift keys held together remain distinct. Text entered via an input method
+can arrive without a physical key.
 
 ## Keyboard focus between windows
 

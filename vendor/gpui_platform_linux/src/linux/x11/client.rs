@@ -1218,16 +1218,21 @@ impl X11Client {
                 state.modifiers = modifiers;
                 state.pre_key_char_down.take();
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
-                let physical = PhysicalKey::new(&key_event_state, event.detail.into());
+                let physical = PhysicalKey::new(&key_event_state, event.detail.into(), true);
+                if physical.modifier.is_some() {
+                    let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                        modifiers,
+                        capslock: capslock_from_xkb(&key_event_state),
+                    });
+                    drop(state);
+                    physical.deliver(|| window.handle_input(input));
+                    return Some(());
+                }
 
                 let keystroke = {
                     let code = event.detail.into();
                     let mut keystroke = keystroke_from_xkb(&key_event_state, modifiers, code);
                     let keysym = key_event_state.key_get_one_sym(code);
-
-                    if keysym.is_modifier_key() {
-                        return Some(());
-                    }
 
                     if let Some(mut compose_state) = state.compose_state.take() {
                         compose_state.feed(keysym);
@@ -1287,19 +1292,19 @@ impl X11Client {
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
-                let physical = PhysicalKey::new(&key_event_state, event.detail.into());
+                let physical = PhysicalKey::new(&key_event_state, event.detail.into(), false);
+                if physical.modifier.is_some() {
+                    let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                        modifiers,
+                        capslock: capslock_from_xkb(&key_event_state),
+                    });
+                    drop(state);
+                    physical.deliver(|| window.handle_input(input));
+                    return Some(());
+                }
 
-                let keystroke = {
-                    let code = event.detail.into();
-                    let keystroke = keystroke_from_xkb(&key_event_state, modifiers, code);
-                    let keysym = key_event_state.key_get_one_sym(code);
-
-                    if keysym.is_modifier_key() {
-                        return Some(());
-                    }
-
-                    keystroke
-                };
+                let keystroke =
+                    keystroke_from_xkb(&key_event_state, modifiers, event.detail.into());
                 drop(state);
                 let input = PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke });
                 physical.deliver(|| window.handle_input(input));
@@ -1439,7 +1444,8 @@ impl X11Client {
                         state.xcb_connection.flush().log_err();
                     };
                 }
-                let pressed_button = pressed_button_from_mask(event.button_mask.first().copied().unwrap_or(0));
+                let pressed_button =
+                    pressed_button_from_mask(event.button_mask.first().copied().unwrap_or(0));
                 let position = point(
                     px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
                     px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
@@ -1482,7 +1488,8 @@ impl X11Client {
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
                 state.mouse_focused_window = None;
-                let pressed_button = pressed_button_from_mask(event.buttons.first().copied().unwrap_or(0));
+                let pressed_button =
+                    pressed_button_from_mask(event.buttons.first().copied().unwrap_or(0));
                 let position = point(
                     px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
                     px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),

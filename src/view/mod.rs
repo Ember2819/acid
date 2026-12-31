@@ -235,7 +235,7 @@ struct View {
     /// Repeats belong to the pane that received the original keystroke.
     key_recipient: Option<Id>,
     /// A release goes only to the terminal that received the corresponding press.
-    pressed: std::collections::HashMap<controls::KeyId, (Id, Keystroke, Option<PhysicalKey>)>,
+    pressed: controls::Pressed,
     modifiers: gpui::Modifiers,
     mouse_cell: Option<(Id, usize, usize)>,
     size: Rect,

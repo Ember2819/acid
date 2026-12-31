@@ -2900,6 +2900,54 @@ def many_terminals(desk):
 
 
 @test
+def keyboard_layout_and_keypad(desk):
+    """Enhanced keyboard reporting distinguishes shifted symbols and keypad navigation."""
+    from keyboard import exercise
+
+    exercise(desk, "\x1b[>1u", [
+        ("LCTL+LFSH+AE02", "\x1b[50;6u"),
+        ("LALT+LFSH+AB10", "\x1b[47;4u"),
+        ("KPEN", "\x1b[57414u"),
+        ("KP4", "\x1b[57417u"),
+        ("RTRN", "\r"),
+        ("LFSH+AE01", "!"),
+    ])
+    exercise(desk, "\x1b[>1u", [("LCTL+LFSH+AE02", "\x1b[233;6u")], "fr")
+    exercise(desk, "\x1b[>5u", [("LCTL+AB03", "\x1b[1089::99;5u")], "ru,us")
+    exercise(desk, "", [("LCTL+AD11", "ü"), ("LCTL+RALT+AE08", "\x1b")], "de")
+
+
+@test
+def keyboard_physical_releases(desk):
+    """Match composed text to its release even when Shift or the symbol changes."""
+    from keyboard import exercise
+
+    exercise(desk, "\x1b[>3u", [
+        ("LFSH+AE01/", "!\x1b[49;1:3u"),
+        ("KPEN", "\x1b[57414u\x1b[57414;1:3u"),
+        ("AC11", ""),
+        ("AD03", "é\x1b[233;1:3u"),
+    ], variant="intl")
+
+
+@test
+def keyboard_modifier_sides_and_locks(desk):
+    """Overlapping modifier keys are separate even if the combined mask stays the same."""
+    from keyboard import exercise
+
+    exercise(desk, "\x1b[>11u", [
+        ("LFSH+RTSH", "\x1b[57441;2u\x1b[57447;2u\x1b[57447;2:3u\x1b[57441;1:3u"),
+        ("RCTL", "\x1b[57448;5u\x1b[57448;1:3u"),
+        ("CAPS", "\x1b[57358;65u\x1b[57358;65:3u"),
+        ("UP", "\x1b[1;65A\x1b[1;65:3A"),
+        ("CAPS", "\x1b[57358;65u\x1b[57358;1:3u"),
+        ("NMLK", "\x1b[57360;129u\x1b[57360;129:3u"),
+        ("KP4", "\x1b[57403;129u\x1b[57403;129:3u"),
+        ("NMLK", "\x1b[57360;129u\x1b[57360;1:3u"),
+    ])
+
+
+@test
 def keyboard_mode_returns_with_the_original_program(desk):
     """A nested program must restore the shell's keyboard flags and Escape encoding."""
     app = desk.app()

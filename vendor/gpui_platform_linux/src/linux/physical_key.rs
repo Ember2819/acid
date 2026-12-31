@@ -4,7 +4,7 @@ use xkbcommon::xkb::{self, Keycode, State};
 
 /// What a GPUI keystroke leaves out about the key behind it. Terminal programs can ask to tell
 /// keypad keys apart, and for the unshifted symbol of a key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PhysicalKey {
     /// The XKB keycode, which stays the same until the key is released.
     pub code: u32,
@@ -14,6 +14,12 @@ pub struct PhysicalKey {
     pub shift: bool,
     /// The symbol without shift and caps lock, but with levels such as AltGr.
     pub unshifted: Option<char>,
+    /// Lock states before this event.
+    pub caps_lock: bool,
+    pub num_lock: bool,
+    /// Physical modifier press or release during a ModifiersChanged event.
+    /// A subsequent update of the aggregate flags has no physical key.
+    pub modifier: Option<(xkb::Keysym, bool)>,
 }
 
 thread_local! {
@@ -27,23 +33,35 @@ pub fn current_key() -> Option<PhysicalKey> {
 }
 
 impl PhysicalKey {
-    pub(crate) fn new(state: &State, code: Keycode) -> Self {
+    pub(crate) fn new(state: &State, code: Keycode, pressed: bool) -> Self {
         let sym = state.key_get_one_sym(code);
         let shift = state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE);
         let keypad = sym.is_keypad_key();
-        let unshifted = if !keypad
-            && (shift || state.mod_name_is_active(xkb::MOD_NAME_CAPS, xkb::STATE_MODS_EFFECTIVE))
-        {
+        let caps_lock = state.mod_name_is_active(xkb::MOD_NAME_CAPS, xkb::STATE_MODS_EFFECTIVE);
+        let num_lock = state.mod_name_is_active(xkb::MOD_NAME_NUM, xkb::STATE_MODS_EFFECTIVE);
+        let unshifted = if !keypad && (shift || caps_lock) {
             Self::without_shift(state, code)
         } else {
             sym
         };
         Self {
             code: code.raw(),
+            caps_lock,
+            num_lock,
+            modifier: sym.is_modifier_key().then_some((unshifted, pressed)),
             keypad,
             shift,
             // Unlike the key's text, its keysym is not affected by Ctrl.
             unshifted: char::from_u32(xkb::keysym_to_utf32(unshifted)).filter(|c| !c.is_control()),
+        }
+    }
+
+    /// Letter or symbol at this position on the unmodified PC-101 layout.
+    /// Keep it separate from the active layout, even for two Latin layouts.
+    pub fn base_symbol(self) -> Option<char> {
+        match self.code {
+            10..=21 => Some(b"1234567890-="[(self.code - 10) as usize] as char),
+            _ => super::platform::guess_ascii(Keycode::new(self.code), false),
         }
     }
 
@@ -102,7 +120,7 @@ mod tests {
             code = keymap.key_by_name(key).unwrap();
             state.update_key(code, xkb::KeyDirection::Down);
         }
-        PhysicalKey::new(&state, code)
+        PhysicalKey::new(&state, code, true)
     }
 
     #[test]
@@ -128,6 +146,16 @@ mod tests {
             assert!(!key.keypad);
         }
         assert_eq!(press("us", &["RTRN"]).unshifted, None);
+    }
+
+    #[test]
+    fn base_symbol_keeps_the_physical_position() {
+        let azerty = press("fr", &["AD01"]);
+        assert_eq!(azerty.unshifted, Some('a'));
+        assert_eq!(azerty.base_symbol(), Some('q'));
+        assert_eq!(press("de", &["RALT", "AE08"]).base_symbol(), Some('8'));
+        assert_eq!(press("ru,us", &["LCTL", "AB03"]).base_symbol(), Some('c'));
+        assert_eq!(press("us", &["KP4"]).base_symbol(), None);
     }
 
     #[test]

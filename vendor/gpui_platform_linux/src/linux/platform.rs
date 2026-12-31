@@ -1499,7 +1499,7 @@ pub(super) fn log_cursor_icon_warning(message: impl std::fmt::Display) {
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
-fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
+pub(super) fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
     let c = match (keycode.raw(), shift) {
         (24, _) => 'q',
         (25, _) => 'w',

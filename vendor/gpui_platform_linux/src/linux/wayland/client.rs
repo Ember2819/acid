@@ -2370,10 +2370,26 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 };
                 let keycode = Keycode::from(key + MIN_KEYCODE);
                 let keysym = keymap_state.key_get_one_sym(keycode);
-                let physical = PhysicalKey::new(keymap_state, keycode);
+                let physical = PhysicalKey::new(
+                    keymap_state,
+                    keycode,
+                    key_state == wl_keyboard::KeyState::Pressed,
+                );
+                if physical.modifier.is_some() {
+                    // A second Shift press does not change the aggregate flags.
+                    // Deliver the physical transition separately, with the current
+                    // flags. The compositor sends any new mask afterwards.
+                    let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                        modifiers: state.modifiers,
+                        capslock: state.capslock,
+                    });
+                    drop(state);
+                    physical.deliver(|| focused_window.handle_input(input));
+                    return;
+                }
 
                 match key_state {
-                    wl_keyboard::KeyState::Pressed if !keysym.is_modifier_key() => {
+                    wl_keyboard::KeyState::Pressed => {
                         let mut keystroke =
                             keystroke_from_xkb(keymap_state, state.modifiers, keycode);
                         if let Some(mut compose) = state.compose_state.take() {
@@ -2466,7 +2482,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                         drop(state);
                         physical.deliver(|| focused_window.handle_input(input));
                     }
-                    wl_keyboard::KeyState::Released if !keysym.is_modifier_key() => {
+                    wl_keyboard::KeyState::Released => {
                         let input = PlatformInput::KeyUp(KeyUpEvent {
                             keystroke: keystroke_from_xkb(keymap_state, state.modifiers, keycode),
                         });

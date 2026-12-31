@@ -3,7 +3,7 @@ use crate::{
     bindings::Binding,
     commands::shortcut,
     copy_mode::{Outcome, Press},
-    input::{key_event, modifiers_changed, mouse_bytes},
+    input::{ModifierKeys, key_event, mouse_bytes},
     layout::{Edge, neighbor},
     paste::Selection,
     prompts::Output,
@@ -19,7 +19,7 @@ use gpui::{
 /// GPUI can name the same key differently after a modifier or layout change.
 /// Input method and synthetic events may have no physical key.
 #[derive(Hash, PartialEq, Eq)]
-pub(super) enum KeyId {
+enum KeyId {
     Physical(u32),
     Logical(String),
 }
@@ -30,6 +30,19 @@ impl KeyId {
             Some(p) => Self::Physical(p.code),
             None => Self::Logical(k.key.clone()),
         }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Pressed {
+    keys: std::collections::HashMap<KeyId, (Id, Keystroke, Option<PhysicalKey>)>,
+    modifiers: ModifierKeys,
+}
+
+impl Pressed {
+    pub(super) fn clear(&mut self) {
+        self.keys.clear();
+        self.modifiers.clear();
     }
 }
 
@@ -637,6 +650,7 @@ impl View {
             let bytes = key_event(k, physical, mode, event.is_held, false);
             if !bytes.is_empty() && mode.contains(TermMode::REPORT_EVENT_TYPES) {
                 self.pressed
+                    .keys
                     .insert(KeyId::of(k, physical), (id, k.clone(), physical));
             }
             t.input(bytes);
@@ -653,17 +667,19 @@ impl View {
     ) {
         let k = &event.keystroke;
         self.repeats.up(&k.key);
-        if self.pressed.is_empty() {
+        if self.pressed.keys.is_empty() {
             return;
         }
         let current = gpui_platform_linux::current_key();
-        let Some((id, mut key, physical)) = self.pressed.remove(&KeyId::of(k, current)) else {
+        let Some((id, mut key, physical)) = self.pressed.keys.remove(&KeyId::of(k, current)) else {
             return;
         };
         // Use the symbol at the time of the press with the modifiers still held now.
         key.modifiers = k.modifiers;
         let physical = physical.map(|p| PhysicalKey {
             shift: current.map_or(k.modifiers.shift, |c| c.shift),
+            caps_lock: current.is_some_and(|c| c.caps_lock),
+            num_lock: current.is_some_and(|c| c.num_lock),
             ..p
         });
         if self.pty_focus == Some(id)
@@ -680,16 +696,19 @@ impl View {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(key) = gpui_platform_linux::current_key().filter(|k| k.modifier.is_some()) {
+            if let Some(id) = self.pty_focus
+                && !self.input_paused(self.workspace.read(cx))
+                && let Some(t) = self.workspace.read(cx).terms.get(&id)
+            {
+                t.write(self.pressed.modifiers.event(key, event.modifiers, t.mode()));
+            }
+            return;
+        }
         let old = std::mem::replace(&mut self.modifiers, event.modifiers);
         if links::reveals_links(old) != links::reveals_links(event.modifiers) {
             self.link_press = None;
             cx.notify();
-        }
-        if let Some(id) = self.pty_focus
-            && !self.input_paused(self.workspace.read(cx))
-            && let Some(t) = self.workspace.read(cx).terms.get(&id)
-        {
-            t.write(modifiers_changed(old, event.modifiers, t.mode()));
         }
     }
 
