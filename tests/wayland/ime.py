@@ -429,7 +429,7 @@ def compose_in_find(desk):
     opened = pixels(desk)
     ime.compose("おおさか")
     x, y, right, bottom = difference(opened, pixels(desk))
-    check(bottom - y < 40 and right - x < 200, f"Composing in the find bar changed {x, y, right, bottom}")
+    check(bottom <= pointer.BAR and right - x < 200, f"Composing in Find covered the terminal at {x, y, right, bottom}")
     ime.cancel()
     equal(difference(opened, pixels(desk)), None, "What is left of the composition in the find bar")
     ime.compose("おおさか")

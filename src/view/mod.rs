@@ -44,6 +44,8 @@ use crate::{
 
 pub use windows::open;
 
+const SIDEBAR_AT: f32 = 620.;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Mode {
     #[default]
@@ -522,6 +524,10 @@ impl View {
         }
     }
 
+    fn sidebar(&self, desk: &Workspace) -> bool {
+        desk.sidebar && self.size.w >= SIDEBAR_AT
+    }
+
     fn dismiss_hover(&mut self) {
         self.strip = false;
         self.hover_ready = false;
@@ -569,9 +575,8 @@ impl View {
                 this.hover_ready = true;
                 if tab.is_some() && this.mode == Mode::Tabs {
                     let desk = this.workspace.read(cx);
-                    this.strip = desk.settings.previews
-                        && desk.layout.tabs.len() > 1
-                        && (!desk.sidebar || this.size.w < 620.);
+                    this.strip =
+                        desk.settings.previews && desk.layout.tabs.len() > 1 && !this.sidebar(desk);
                 }
                 cx.notify();
             });

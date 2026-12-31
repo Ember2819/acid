@@ -16,6 +16,14 @@ use gpui::{
     ScrollEvent,
 };
 
+/// Keep fractional trackpad movement in the context that received it.
+fn scroll_lines(remainder: &mut f32, delta: f32, height: f32) -> i32 {
+    *remainder += delta;
+    let lines = (*remainder / height).trunc().clamp(-100., 100.) as i32;
+    *remainder %= height;
+    lines
+}
+
 impl View {
     pub(super) fn change_tab(&mut self, id: Id, desk: &mut Workspace) {
         if !desk.terms.contains_key(&id) {
@@ -209,7 +217,7 @@ impl View {
                 }
             }
             Sidebar => {
-                if self.size.w < 620. && !desk.sidebar {
+                if self.size.w < SIDEBAR_AT && !desk.sidebar {
                     self.flash("Widen the window to use vertical tabs", cx);
                 } else {
                     desk.sidebar = !desk.sidebar;
@@ -835,7 +843,7 @@ impl View {
                             id: tab_id,
                             original,
                             frame,
-                            vertical: desk.sidebar && self.size.w >= 620.,
+                            vertical: self.sidebar(desk),
                             start: (x, y),
                             current: (x, y),
                             moved: false,
@@ -1258,6 +1266,32 @@ impl View {
         }
         let (x, y) = (event.position.x.into(), event.position.y.into());
         let target = self.at(x, y);
+        if let Some(Menu::Find(id)) = self.menu {
+            // Find owns all input. Only read the chosen pane's scrollback,
+            // even when the foreground program requested mouse reporting.
+            if target == Some(Target::Dismiss)
+                && !event.modifiers.control
+                && let Some(s) = self.surface(id).filter(|s| s.body.contains(x, y))
+            {
+                let h = s.metrics.height;
+                let delta = event.delta.pixel_delta(px(h));
+                let dy = if event.modifiers.shift && delta.y == px(0.) {
+                    delta.x
+                } else {
+                    delta.y
+                };
+                let lines = scroll_lines(&mut self.history.wheel, dy.into(), h);
+                if lines != 0 {
+                    self.workspace.update(cx, |desk, cx| {
+                        if let Some(t) = desk.terms.get_mut(&id) {
+                            t.scroll(Scroll::Delta(lines));
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+            return;
+        }
         let line = match target {
             Some(Target::Pane(id) | Target::Scrollbar(id)) => {
                 self.surface(id).map_or(20., |s| s.metrics.height)
@@ -1345,11 +1379,11 @@ impl View {
                     .then(|| t.program_cell(col, row))
                     .flatten();
             let horizontal = program.is_some() && dx.abs() > dy.abs();
-            t.scroll_pixels += if horizontal { dx } else { dy };
-            let lines = (t.scroll_pixels / s.metrics.height)
-                .trunc()
-                .clamp(-100., 100.) as i32;
-            t.scroll_pixels %= s.metrics.height;
+            let lines = scroll_lines(
+                &mut t.scroll_pixels,
+                if horizontal { dx } else { dy },
+                s.metrics.height,
+            );
             if lines == 0 {
                 return;
             }

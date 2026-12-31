@@ -326,7 +326,7 @@ impl View {
         let shift = if layout.arrows { ARROW } else { 0. };
         let track = Rect::new(start + shift, bar.y, w * layout.visible as f32, bar.h);
         let max = (count - layout.visible) as f32 * w;
-        let in_use = !desk.sidebar || bar.w < 620.;
+        let in_use = !self.sidebar(desk);
         if in_use {
             self.follow_selected(desk);
         }
@@ -533,15 +533,18 @@ impl View {
             0.,
             p.theme.ink(0.065),
         );
-        let top = Rect::new(r.x + 8., r.y + 7., r.w - 16., 32.);
-        self.session(desk, p, Rect::new(top.x, top.y, top.w - 35., top.h), true);
-        self.tool(
-            p,
-            Action::New,
-            Icon::Plus,
-            Rect::new(top.right() - 32., top.y, 32., 32.),
-            17.,
-        );
+        let find = self.mode == Mode::Tabs && matches!(self.menu, Some(Menu::Find(_)));
+        if !find {
+            let top = Rect::new(r.x + 8., r.y + 7., r.w - 16., 32.);
+            self.session(desk, p, Rect::new(top.x, top.y, top.w - 35., top.h), true);
+            self.tool(
+                p,
+                Action::New,
+                Icon::Plus,
+                Rect::new(top.right() - 32., top.y, 32., 32.),
+                17.,
+            );
+        }
         let bottom = Rect::new(r.x + 8., r.bottom() - 43., r.w - 16., 32.);
         for (i, (action, icon)) in [
             (Action::Sidebar, Icon::Sidebar),
@@ -560,15 +563,20 @@ impl View {
                 17.,
             );
         }
-        let items = Rect::new(r.x + 8., r.y + 53., r.w - 16., r.h - 105.);
+        let top = self
+            .motion
+            .follow(Key::SideSearch, if find { 80. } else { 53. }, 140.);
+        let items = Rect::new(r.x + 8., r.y + top, r.w - 16., r.h - 52. - top);
         let item_h = 37.;
         let max = (desk.layout.tabs.len() as f32 * item_h - items.h).max(0.);
-        let in_use = desk.sidebar && self.size.w >= 620.;
+        let in_use = self.sidebar(desk);
         if in_use {
             self.follow_selected(desk);
         }
-        let reveal = if in_use {
+        let reveal = if in_use && !find {
             self.auto_scroll(Key::SideScroll, items, item_h, max, desk)
+        } else if find {
+            Some(desk.layout.index)
         } else {
             self.reveal_tab.then_some(desk.layout.index)
         };

@@ -1178,6 +1178,82 @@ def wheel_scrolls_history(desk):
 
 
 @test
+def find_scrolls_the_log(desk):
+    """Read around a hit without losing the query, the selected text or the terminal size."""
+    app, mouse, [shell] = start(desk)
+    show(app, "".join(f"{n}\n" for n in range(1, 501)))
+    initial = shell.size()
+
+    def line():
+        mouse.click(*at(shell, 0, 4), count=3)
+        return int(copied(app))
+
+    def find():
+        mouse.move(*at(shell, 3, 6))
+        mouse.wheel(200)
+        app.press("ctrl+shift+f")
+        app.type("499")
+        equal(copied(app), "499", "The selected hit")
+        equal(shell.size(), initial, "Find must not resize the program")
+
+    bottom = line()
+    find()
+    mouse.move(*at(shell, 2, 9))
+    mouse.wheel(-4)
+    equal(copied(app), "499", "The selected hit after scrolling up")
+    app.press("Escape")
+    up = line()
+    check(up < bottom, f"The wheel did not reveal the earlier log ({up} vs {bottom})")
+    find()
+    app.press("Page_Up")
+    equal(copied(app), "499", "The selected hit after Page Up")
+    app.press("Escape")
+    near(bottom - line(), initial[1], "Page Up in Find")
+    find()
+    app.press("Page_Up", "Page_Down", "Escape")
+    equal(line(), bottom, "Page Down in Find")
+
+
+@test
+def find_uses_the_tab_bar(desk):
+    """Stepping through the first rows keeps both the header and its buttons in place."""
+    app, mouse, [shell] = start(desk)
+    show(app, " " * 118 + "check-1\n" + " " * 118 + "check-2\n")
+    for side in (False, True):
+        if side:
+            app.press("ctrl+shift+s")
+            desk.until("a sidebar", lambda: shell.size()[0] < 140)
+        original = shell.size()
+        app.press("ctrl+shift+f", "alt+r")
+        app.type(r"check-[12]")
+        equal(copied(app), "check-2", "Bottom result")
+        end, y = (210, 58) if side else (W - 16, 22)
+        mouse.click(end - 43, y)
+        equal(copied(app), "check-1", "Up button")
+        mouse.click(end - 15, y)
+        equal(copied(app), "check-2", "Down button")
+        equal(shell.size(), original, "Search left the terminal in place")
+        app.press("Escape")
+    app.expect_shell(shell)
+
+
+@test
+def find_does_not_scroll_a_program(desk):
+    """The wheel and paging keys in Find never reach a mouse-reporting alternate screen."""
+    app, mouse, [shell] = start(desk)
+    program = Capture(app, r"\e[?1049h\e[?1002h\e[?1006h", r"\e[?1002l\e[?1006l\e[?1049l")
+    app.press("ctrl+shift+f")
+    app.type("find")
+    mouse.move(*at(shell, 2, 9))
+    mouse.wheel(-2)
+    mouse.wheel(1)
+    app.press("Page_Up", "Page_Down", "Escape")
+    program.expect("", "Input while finding text")
+    program.stop()
+    app.expect_shell(shell)
+
+
+@test
 def programs_receive_the_mouse(desk):
     """A program that asks for the mouse gets every event in the right cell."""
     app, mouse, [shell] = start(desk)

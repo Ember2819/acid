@@ -13,6 +13,7 @@ pub enum Key {
     Fan(Id),
     SideHighlight,
     SideScroll,
+    SideSearch,
     Highlight,
     Strip,
     Sidebar,

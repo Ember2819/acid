@@ -8,7 +8,7 @@ use crate::{
     text_index::{Hit as Match, Hits, Query, Syntax, TextIndex},
     theme::mix,
 };
-use alacritty_terminal::index::Line;
+use alacritty_terminal::{grid::Scroll, index::Line};
 use gpui::{ClipboardItem, FontWeight as W, Keystroke, TextAlign, point};
 use std::collections::HashMap;
 use std::sync::{
@@ -139,6 +139,7 @@ impl Matches {
 
 #[derive(Default)]
 pub(super) struct Search {
+    pub(super) wheel: f32,
     regex: bool,
     job: Option<Job>,
     dirty: bool,
@@ -469,6 +470,16 @@ impl View {
                 "tab" => self.choice = (self.choice + if m.shift { n - 1 } else { 1 }) % n,
                 _ => self.edit_query(k, desk, cx),
             }
+        } else if matches!(key, "pageup" | "pagedown") {
+            if let Some(Menu::Find(id)) = self.menu
+                && let Some(term) = desk.terms.get_mut(&id)
+            {
+                term.scroll(if key == "pageup" {
+                    Scroll::PageUp
+                } else {
+                    Scroll::PageDown
+                });
+            }
         } else if matches!(key, "up" | "down" | "enter") || (key == "g" && m.control) {
             self.step_search(key == "up" || m.shift, desk);
         } else {
@@ -485,13 +496,101 @@ impl View {
     }
 }
 
+/// Use the existing header. A floating search box can cover the very
+/// match we scrolled to, and reserving a terminal row would resize TUIs.
+pub(super) fn inline(head: Rect) -> Rect {
+    let height = (head.h - 8.).clamp(24., 34.);
+    let width = if head.w < 558. { head.w - 16. } else { 428. };
+    Rect::new(
+        head.right() - 8. - width,
+        head.cy() - height * 0.5,
+        width,
+        height,
+    )
+}
+
 impl View {
+    fn find_slot(&self, desk: &Workspace) -> (Rect, bool) {
+        if self.single.is_some() || matches!(self.mode, Mode::Lift(..)) {
+            if let Some(head) = self.hits.iter().rev().find(
+                |h| matches!(h.target, Target::Header(id) if self.menu == Some(Menu::Find(id))),
+            ) {
+                return (inline(head.bounds), false);
+            }
+        } else if self.sidebar(desk) {
+            return (
+                Rect::new(8., 7., draw::sidebar_width(self.size) - 16., 32.),
+                true,
+            );
+        }
+        (inline(Rect::new(0., 0., self.size.w, draw::BAR)), false)
+    }
+
+    /// While Find owns the keyboard, show which terminal it searches where
+    /// the tab strip normally sits. A pane header already has this label.
+    fn find_title(&self, desk: &Workspace, p: &mut Paint, end: f32) {
+        let t = p.theme;
+        let bar = Rect::new(0., 0., self.size.w, draw::BAR);
+        p.round(bar, 0., t.base());
+        p.round(Rect::new(0., bar.bottom() - 1., bar.w, 1.), 0., t.ink(0.06));
+        let Some(Menu::Find(id)) = self.menu else {
+            return;
+        };
+        if end < 96. || !desk.terms.contains_key(&id) {
+            return;
+        }
+        let label = desk.caption(id);
+        let mut x = 16.;
+        if end > 320. {
+            x += p.text(
+                Rect::new(x, 0., 128., bar.h),
+                &desk.name,
+                13.,
+                W::SEMIBOLD,
+                t.text(),
+            ) + 16.;
+            p.round(Rect::new(x, bar.cy() - 9., 1., 18.), 0., t.ink(0.16));
+            x += 16.;
+        }
+        if desk.settings.tab_numbers {
+            let w = p.number_width(label.number.len());
+            p.number(Rect::new(x, 0., w, bar.h), &label.number, t.accent);
+            x += w + 9.;
+        }
+        x += p.text(
+            Rect::new(x, 0., end - x - 12., bar.h),
+            &label.title,
+            13.,
+            W::SEMIBOLD,
+            t.text(),
+        ) + 11.;
+        if end - x > 70. {
+            let detail = if label.group.is_empty() {
+                &label.detail
+            } else {
+                &label.group
+            };
+            p.text(
+                Rect::new(x, 0., end - x - 12., bar.h),
+                detail,
+                13.,
+                W::NORMAL,
+                t.secondary(0.64),
+            );
+        }
+    }
+
     pub(super) fn draw_search(&mut self, desk: &Workspace, p: &mut Paint) {
         let all = self.menu == Some(Menu::History);
         let closed = matches!(self.menu, Some(Menu::Find(id)) if !desk.terms.contains_key(&id));
         let t = p.theme;
         let area = self.size.inset(12.);
-        let field_h = if all { 50. } else { 42. };
+        let (slot, stacked) = if all {
+            (Rect::default(), false)
+        } else {
+            self.find_slot(desk)
+        };
+        let field_h = if all { 50. } else { slot.h };
         let line_h = 34.;
         let results = self.history.found.kept;
         let available = ((area.h * 0.8 - field_h - 12.) / line_h)
@@ -503,22 +602,22 @@ impl View {
             let width = (area.w * 0.62).clamp(568., 718.);
             let mut rect = area.center(width, field_h + 7. + count as f32 * line_h);
             rect.y = (self.size.h * 0.15).min(136.);
-            rect
+            rect.clamp_inside(area)
         } else {
-            let height = if closed || self.history.error.is_some() {
-                field_h + 27.
-            } else {
-                field_h
-            };
-            Rect::new(area.right() - 420., area.y + 44., 420., height)
-        }
-        .clamp_inside(area);
-        let pose = self.motion.animate(
-            Key::Menu,
-            Pose::new(rect.scaled(0.98).offset(0., -5.), 0., 1.),
-            Pose::new(rect, 1., 1.),
-            145.,
-        );
+            slot
+        };
+        let pose = if all {
+            self.motion.animate(
+                Key::Menu,
+                Pose::new(rect.scaled(0.98).offset(0., -5.), 0., 1.),
+                Pose::new(rect, 1., 1.),
+                145.,
+            )
+        } else {
+            // Keep the field locked to the header while its pane moves.
+            let alpha = self.motion.value(Key::Menu, 1., 135.);
+            Pose::new(rect.offset(0., -3. * (1. - alpha)), alpha, 1.)
+        };
         let r = pose.rect.rounded();
         self.hit(Target::Dismiss, self.size);
         self.hit(Target::Menu, r);
@@ -527,10 +626,24 @@ impl View {
             p.round(self.size, 0., 0x020409);
         }
         p.alpha = pose.alpha;
-        p.shadow(r, 9., 22., 0.32);
-        p.panel(r, 9., t.panel(), Some(t.ink(0.16)));
+        if all {
+            p.shadow(r, 9., 22., 0.32);
+            p.panel(r, 9., t.panel(), Some(t.ink(0.16)));
+        } else {
+            if self.single.is_none() && self.mode == Mode::Tabs && !stacked {
+                self.find_title(desk, p, r.x);
+            }
+            p.panel(r, 6., t.panel(), Some(t.ink(0.17)));
+        }
         let row = Rect::new(r.x + 8., r.y, r.w - 16., field_h);
-        let mut end = row.right();
+        let tools = if stacked {
+            let controls = Rect::new(r.x, row.bottom() + 3., r.w, 32.);
+            self.hit(Target::Menu, controls);
+            controls
+        } else {
+            row
+        };
+        let mut end = tools.right();
         p.icon(
             Icon::Search,
             Rect::new(row.x, row.y, 26., row.h),
@@ -539,7 +652,7 @@ impl View {
         );
         let mut button = |view: &mut View, target, icon, on| {
             end -= 28.;
-            let b = Rect::new(end, row.cy() - 13., 26., 26.);
+            let b = Rect::new(end, tools.cy() - 13., 26., 26.);
             let ink = if on { t.accent } else { t.ink(0.79) };
             if on || view.hover == Some(target) {
                 p.round(
@@ -586,10 +699,16 @@ impl View {
                 format!("{} / {total}", total.saturating_sub(self.history.cursor))
             };
             let width = p.measure(&status, 12., W::MEDIUM).ceil() + 3.;
-            if end - width > row.x + 86. {
-                end -= width + 8.;
+            let left = if stacked { tools.x } else { row.x + 78. };
+            if end - width >= left {
+                end = (end - width - 8.).max(left);
                 p.text(
-                    Rect::new(end, row.y, width, row.h),
+                    Rect::new(
+                        if stacked { tools.x + 2. } else { end },
+                        tools.y,
+                        width,
+                        tools.h,
+                    ),
                     &status,
                     12.,
                     W::MEDIUM,
@@ -602,24 +721,37 @@ impl View {
         } else {
             "Find in terminal"
         };
+        let field_end = if stacked { row.right() } else { end - 7. };
         self.ime.field = Some(self.edit.draw(
             p,
-            Rect::new(row.x + 29., row.y, end - row.x - 36., row.h),
+            Rect::new(row.x + 29., row.y, field_end - row.x - 29., row.h),
             placeholder,
         ));
         let y = row.bottom();
-        if closed {
-            let message = Rect::new(row.x + 7., y - 3., row.w - 14., r.bottom() - y - 3.);
-            p.text(
-                message,
-                "Terminal closed  ·  Alt+A to search all terminals",
-                12.,
-                W::MEDIUM,
-                t.ink(0.78),
-            );
-        } else if let Some(error) = &self.history.error {
-            let message = Rect::new(row.x + 7., y - 3., row.w - 14., r.bottom() - y - 3.);
-            p.text(message, error, 12., W::MEDIUM, t.ansi[1]);
+        if closed || self.history.error.is_some() {
+            let message = if all {
+                Rect::new(row.x + 7., y - 3., row.w - 14., r.bottom() - y - 3.)
+            } else {
+                let w = r.w.max(318.);
+                let x = if stacked { r.x } else { r.right() - w };
+                let rect =
+                    Rect::new(x, tools.bottom() + 6., w, 32.).clamp_inside(self.size.inset(6.));
+                self.hit(Target::Menu, rect);
+                p.shadow(rect, 6., 14., 0.24);
+                p.panel(rect, 6., t.panel(), Some(t.ink(0.14)));
+                Rect::new(rect.x + 10., rect.y, rect.w - 20., rect.h)
+            };
+            if closed {
+                p.text(
+                    message,
+                    "Terminal closed  ·  Alt+A to search all terminals",
+                    12.,
+                    W::MEDIUM,
+                    t.ink(0.78),
+                );
+            } else if let Some(error) = &self.history.error {
+                p.text(message, error, 12., W::MEDIUM, t.ansi[1]);
+            }
         } else if all {
             p.round(Rect::new(r.x, y - 2., r.w, 1.), 0., t.ink(0.11));
             if results == 0 {

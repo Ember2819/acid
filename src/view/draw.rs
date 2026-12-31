@@ -8,9 +8,13 @@ use crate::{
 use alacritty_terminal::vte::ansi::NamedColor;
 use gpui::FontWeight as W;
 
-const BAR: f32 = 44.;
+pub(super) const BAR: f32 = 44.;
 const RADIUS: f32 = 8.;
 const SIDEBAR: f32 = 218.;
+
+pub(super) fn sidebar_width(area: Rect) -> f32 {
+    SIDEBAR.min(area.w * 0.35)
+}
 
 #[derive(Clone, Copy)]
 struct Frame<'a> {
@@ -245,7 +249,7 @@ impl View {
         let selected = self.selected(desk);
         let overview = self.mode != Mode::Tabs;
         let grid_progress = self.motion.value(Key::Grid, overview as u8 as f32, 250.);
-        let side = desk.sidebar && area.w >= 620.;
+        let side = self.sidebar(desk);
         let side_progress = self.motion.value(Key::Sidebar, side as u8 as f32, 235.);
         let want_strip = self.strip
             && desk.settings.previews
@@ -255,7 +259,7 @@ impl View {
         let strip_progress = self.motion.value(Key::Strip, want_strip as u8 as f32, 230.);
         let mut strip = None;
         let toolbar = Rect::new(0., 0., area.w, BAR);
-        let side_w = SIDEBAR.min(area.w * 0.35);
+        let side_w = sidebar_width(area);
         let toolbar_rect = if side {
             Rect::new(0., 0., side_w, area.h)
         } else {
@@ -954,7 +958,9 @@ impl View {
             let mut right = r.right() - 9. * detail;
             let mut buttons = vec![];
             let mut reveal = 1.;
-            if native || detached {
+            if (native || lift) && self.menu == Some(Menu::Find(id)) {
+                right = history::inline(head).x - 8.;
+            } else if native || detached {
                 buttons.push((Action::Dock, Icon::Dock));
             } else if !full {
                 if hot || selected {
@@ -1134,7 +1140,7 @@ impl View {
         }
         if target.tab().is_some() {
             if let Some((anchor, label)) = self.tab_hint.take() {
-                self.tooltip(p, anchor, &label, desk.sidebar && self.size.w >= 620.);
+                self.tooltip(p, anchor, &label, self.sidebar(desk));
             }
             return;
         }
