@@ -31,7 +31,23 @@ impl View {
         desk.focus(id);
     }
 
-    pub(super) fn lift(&mut self, id: Id) {
+    // The user chose to work here. Move ownership now so even a key in
+    // this batch reaches the shell. A Wayland compositor can decline to
+    // activate another surface, and the PTY is independent of both windows.
+    pub(super) fn bring_here(id: Id, desk: &mut Workspace, cx: &mut Context<Workspace>) {
+        if let Some(window) = desk.detached.remove(&id) {
+            if let Some(term) = desk.terms.get_mut(&id) {
+                term.focus(false);
+            }
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, w, _| w.remove_window());
+            });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn lift(&mut self, id: Id, desk: &mut Workspace, cx: &mut Context<Workspace>) {
+        Self::bring_here(id, desk, cx);
         self.pause_filter(id);
         let tile = if matches!(self.mode, Mode::Grid(_)) {
             self.positions
@@ -96,6 +112,14 @@ impl View {
         let catalog = std::mem::take(&mut self.catalog);
         self.menu = None;
         self.hover_timer = None;
+        if self.single.is_none()
+            && matches!(
+                action,
+                Find | CopyMode | Paste | SelectAll | PreviousPrompt | NextPrompt | SelectOutput
+            )
+        {
+            Self::bring_here(id, desk, cx);
+        }
         match action {
             New | Split(_) => {
                 let split = if let Split(axis) = action {
@@ -122,7 +146,7 @@ impl View {
             },
             Float => match self.mode {
                 Mode::Lift(..) => self.return_to_grid(id, desk),
-                _ => self.lift(id),
+                _ => self.lift(id, desk, cx),
             },
             BreakOut | JoinNext | Balance | Resize(_) => {
                 self.change_tab(id, desk);
@@ -155,7 +179,7 @@ impl View {
                 } else if desk.layout.current().tree.ids().len() > 1 {
                     self.zoomed = !self.zoomed;
                 } else {
-                    self.lift(id);
+                    self.lift(id, desk, cx);
                 }
             }
             NextAlert => {
@@ -173,12 +197,8 @@ impl View {
                 self.flash("No new alerts", cx);
             }
             Focus(target) => {
+                Self::bring_here(target, desk, cx);
                 self.change_tab(target, desk);
-                if let Some(handle) = desk.detached.get(&target).copied() {
-                    cx.defer(move |cx| {
-                        let _ = handle.update(cx, |_, w, _| w.activate_window());
-                    });
-                }
             }
             PopOut | Dock => {
                 if self.single.is_none() && self.mode != Mode::Tabs {
@@ -188,10 +208,8 @@ impl View {
                     if desk.main.is_some() || open_later(desk, cx, None) {
                         w.remove_window();
                     }
-                } else if let Some(win) = desk.detached.get(&id).copied() {
-                    cx.defer(move |cx| {
-                        let _ = win.update(cx, |_, w, _| w.remove_window());
-                    });
+                } else if desk.detached.contains_key(&id) {
+                    Self::bring_here(id, desk, cx);
                 } else if action == PopOut {
                     open_later(desk, cx, Some(id));
                 }
@@ -249,13 +267,13 @@ impl View {
             History => self.show_menu(Menu::History, desk),
             Find => {
                 if matches!(self.mode, Mode::Grid(_)) {
-                    self.lift(id);
+                    self.lift(id, desk, cx);
                 }
                 self.show_menu(Menu::Find(id), desk);
             }
             CopyMode => {
                 if matches!(self.mode, Mode::Grid(_)) {
-                    self.lift(id);
+                    self.lift(id, desk, cx);
                 }
                 self.pressed.clear();
                 desk.terms.get_mut(&id).unwrap().toggle_copy();
@@ -271,13 +289,13 @@ impl View {
             }
             Paste => {
                 if desk.paste(id, Selection::Clipboard, cx) && matches!(self.mode, Mode::Grid(_)) {
-                    self.lift(id);
+                    self.lift(id, desk, cx);
                 }
             }
             SelectAll => desk.terms.get_mut(&id).unwrap().select_all(),
             PreviousPrompt | NextPrompt | SelectOutput => {
                 if matches!(self.mode, Mode::Grid(_)) {
-                    self.lift(id);
+                    self.lift(id, desk, cx);
                 }
                 let t = desk.terms.get_mut(&id).unwrap();
                 let problem = match action {
@@ -477,7 +495,7 @@ impl View {
                     }
                     "space" => {
                         self.repeats.mute();
-                        self.lift(id);
+                        self.lift(id, desk, cx);
                     }
                     "tab" => {
                         let ids = desk.layout.all();
@@ -516,7 +534,11 @@ impl View {
                 return;
             }
             if self.single.is_none() && desk.detached.contains_key(&id) {
-                self.invoke(Action::Focus(id), w, desk, cx);
+                // Merely cycling tabs must not grab other native windows, or
+                // type into a background process. An explicit jump or click
+                // brings a pane back. Keep the mirror visibly read-only.
+                self.repeats.mute();
+                self.flash("Click the pane to bring it here", cx);
                 return;
             }
             let t = desk.terms.get_mut(&id).unwrap();
@@ -728,7 +750,9 @@ impl View {
                     self.invoke(Action::Close, w, desk, cx);
                 } else if double {
                     self.show_menu(Menu::Rename(id), desk);
-                } else if button == MouseButton::Left && !matches!(target, Target::Preview(_)) {
+                } else if button == MouseButton::Left && matches!(target, Target::Preview(_)) {
+                    Self::bring_here(id, desk, cx);
+                } else if button == MouseButton::Left {
                     let original = desk.layout.index;
                     if let Some(&(_, frame)) = self.tab_slots.iter().find(|(i, _)| *i == original) {
                         self.drag = Some(Drag::Tab(tabs::TabDrag {
@@ -781,12 +805,14 @@ impl View {
                     self.invoke(action, w, desk, cx);
                 }
                 Target::Thumbnail(id) => {
-                    if desk.detached.contains_key(&id) {
-                        self.invoke(Action::Focus(id), w, desk, cx);
+                    if desk.detached.contains_key(&id) && !matches!(self.mode, Mode::Grid(_)) {
+                        Self::bring_here(id, desk, cx);
+                        self.change_tab(id, desk);
                     } else if event.modifiers.shift {
                         self.mode = Mode::Grid(id);
                         self.invoke(Action::PopOut, w, desk, cx);
                     } else if double || event.modifiers.control {
+                        Self::bring_here(id, desk, cx);
                         self.change_tab(id, desk);
                     } else {
                         self.drag = Some(Drag::Arrange {
@@ -889,7 +915,7 @@ impl View {
                 Target::Confirm => self.accept_menu(w, desk, cx),
                 Target::FindNext(back) => self.step_search(back, desk),
                 Target::Regex => self.toggle_regex(desk),
-                Target::SearchScope => self.toggle_scope(desk),
+                Target::SearchScope => self.toggle_scope(desk, cx),
                 Target::Alert => {
                     desk.dismiss_message();
                 }
@@ -1113,9 +1139,14 @@ impl View {
                 if moved {
                     self.drop_pane(source, x, y, desk);
                 } else if matches!(self.mode, Mode::Grid(_)) {
-                    self.lift(source);
+                    self.lift(source, desk, cx);
                     self.last_lifted_click = Some(source);
                 }
+            }
+            Drag::Tab(d)
+                if !d.moved && !desk.layout.tabs.is_empty() && desk.layout.current().id == d.id =>
+            {
+                Self::bring_here(desk.layout.focused(), desk, cx);
             }
             Drag::Tab(d)
                 if d.detached(x, y)

@@ -807,6 +807,34 @@ def drag_pane_to_a_new_split(desk):
 
 
 @test
+def recall_a_floating_tile(desk):
+    """Shift-click toggles the external window. A normal click brings a live pane here."""
+    app, mouse, shells = start(desk, "--tabs", "4")
+    one = shells[0]
+    app.run("MARK=from_grid")
+    app.expect_shell(one, "from_grid")
+    mouse.click(*OVERVIEW_BUTTON)
+    for shortcut in (True, False):
+        with holding(desk, "shift"):
+            mouse.click(*TILES[0])
+        window = app.wait_floating()
+        app.expect_shell(one, "from_grid", "in a pop-out")
+        # Leave the top-left tile visible. Focus the overview without docking.
+        desk.swaymsg(f"[con_id={window['id']}] move position 655 410")
+        desk.swaymsg(f"[con_id={app.main()['id']}] focus")
+        desk.until("the overview to have focus", lambda: app.main()["focused"])
+        settle(desk)
+        if shortcut:
+            with holding(desk, "shift"):
+                mouse.click(*TILES[0])
+        else:
+            mouse.click(*TILES[0])
+        desk.until("docking from the tile", lambda: not app.floating())
+    app.expect_shell(one, "from_grid", "while enlarged")
+    equal(app.shells(), shells, "New shells after bringing a pane back")
+
+
+@test
 def click_overview_and_lift(desk):
     """A click enlarges exactly the clicked terminal, and only that one is resized."""
     app, mouse, shells = start(desk, "--tabs", "4")

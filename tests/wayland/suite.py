@@ -216,6 +216,76 @@ def named_split_search(desk):
 
 
 @test
+def overview_recalls_detached_terminals(desk):
+    """Reopen a floating pane here, keeping its job and the very first typed key."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.press("alt+2")
+    app.wait_selected(two)
+    app.run("MARK=second; count job &")
+    app.wait_progress("job")
+    app.press("ctrl+shift+o")
+    for attempt, keys in enumerate([("space",), ("Return",), ("ctrl+shift+space",)]):
+        app.press("ctrl+alt+Return")
+        app.wait_floating()
+        app.expect_shell(two, "second", "in its own window")
+        desk.swaymsg(f"[con_id={app.main()['id']}] focus")
+        desk.until("main overview to regain focus", lambda: app.main()["focused"])
+        if attempt == 2:
+            app.type("#2")
+        # Send the command together with the shortcut to expose any lost key.
+        desk.wtype(*app.chords(*keys), f"rec bring{attempt}", "-k", "Return")
+        desk.until("shell to return to this window", lambda: not app.floating())
+        equal(app.wait_file(f"rec-bring{attempt}").splitlines()[0], f"pid={two.pid}", "First key and shell")
+        app.expect_shell(two, "second", "in the original tab or lifted view")
+        app.wait_progress("job")
+        if attempt == 0:
+            app.press("Escape")
+        elif attempt == 1:
+            app.press("ctrl+shift+o")
+    equal(app.shells(), [one, two], "Recall started new shells")
+
+
+@test
+def search_and_switch_recall_a_floating_pane(desk):
+    """Explicit jumps bring a pane here. Cycling past it leaves its window alone."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.press("alt+2")
+    app.wait_selected(two)
+    app.run("MARK=second; seq -f 'match-%04g' 300; count job &")
+    app.wait_progress("job")
+    for history in (False, True):
+        app.press("ctrl+alt+Return")
+        app.wait_floating()
+        app.expect_shell(two, "second", "in the native window")
+        desk.swaymsg(f"[con_id={app.main()['id']}] focus")
+        desk.until("focused main window", lambda: app.main()["focused"])
+        app.press("ctrl+Page_Up")
+        app.wait_selected(one)
+        app.press("ctrl+Page_Down")
+        app.wait_selected(two)
+        app.press("ctrl+Page_Down")
+        app.wait_selected(one)
+        check(app.floating(), "Cycling tabs closed a pop-out")
+        if history:
+            app.press("ctrl+shift+h")
+            app.type("match-0243", enter=True)
+        else:
+            app.press("ctrl+shift+k")
+            app.type("#2", enter=True)
+        desk.until("pane returned to its tab", lambda: not app.floating())
+        app.wait_selected(two)
+        if history:
+            app.press("ctrl+shift+c")
+            desk.until("copied hit after reflow", lambda: desk.clipboard() == "match-0243")
+            app.press("Escape")
+        app.expect_shell(two, "second")
+        app.wait_progress("job")
+        equal(app.shells(), [one, two], "Recall changed shells")
+
+
+@test
 def native_popout_and_dock(desk):
     """Ctrl+Alt+Enter moves a running shell to a floating window and back."""
     app = desk.app("--tabs", "2")

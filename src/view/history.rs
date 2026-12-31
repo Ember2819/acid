@@ -320,13 +320,14 @@ impl View {
         self.update_search(desk);
     }
 
-    pub(super) fn toggle_scope(&mut self, desk: &mut Workspace) {
+    pub(super) fn toggle_scope(&mut self, desk: &mut Workspace, cx: &mut Context<Workspace>) {
         if self.single.is_some() {
             return;
         }
         self.update_search(desk);
         self.menu = if self.menu == Some(Menu::History) {
             let id = self.selected(desk);
+            Self::bring_here(id, desk, cx);
             if matches!(self.mode, Mode::Grid(_)) {
                 self.change_tab(id, desk);
             }
@@ -366,19 +367,13 @@ impl View {
             self.flash("Output changed · search refreshed", cx);
             return;
         }
+        Self::bring_here(id, desk, cx);
         self.change_tab(id, desk);
-        if let Some(handle) = desk.detached.get(&id).copied() {
-            self.hide_menu(desk);
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
-            });
-        } else {
-            // Re-query after the destination has been resized to its tab.
-            self.menu = Some(Menu::Find(id));
-            self.history.invalidate();
-            self.history.cursor = recent;
-            self.motion.remove(Key::Menu);
-        }
+        // Re-query after the destination has been resized to its tab.
+        self.menu = Some(Menu::Find(id));
+        self.history.invalidate();
+        self.history.cursor = recent;
+        self.motion.remove(Key::Menu);
         cx.notify();
     }
 
@@ -407,7 +402,7 @@ impl View {
             return self.toggle_regex(desk);
         }
         if m.alt && key == "a" {
-            return self.toggle_scope(desk);
+            return self.toggle_scope(desk, cx);
         }
         if key == "c" && m.control && m.shift {
             if let Some(Menu::Find(id)) = self.menu {

@@ -363,7 +363,15 @@ impl View {
                     );
                 }
             }
-            Some(Menu::Commands) => {}
+            Some(Menu::Commands) => {
+                if self.single.is_none()
+                    && desk.detached.contains_key(&self.selected(desk))
+                    && let Some(command) = items.iter_mut().find(|item| item.action == PopOut)
+                {
+                    command.title = "Return to main window".to_owned();
+                    command.icon = Icon::Dock;
+                }
+            }
             _ => return vec![],
         }
         desk.bindings.relabel(&mut items);

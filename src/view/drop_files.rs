@@ -92,7 +92,7 @@ impl View {
                 return;
             }
             match self.mode {
-                Mode::Grid(_) => self.lift(id),
+                Mode::Grid(_) => self.lift(id, desk, cx),
                 Mode::Tabs if self.single.is_none() => desk.focus(id),
                 _ => {}
             }

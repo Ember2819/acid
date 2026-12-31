@@ -194,10 +194,10 @@ impl View {
             self.mode = Mode::Grid(id);
             if action == Some(Action::PopOut) {
                 self.invoke(Action::PopOut, w, desk, cx);
-            } else if key == "enter" || desk.detached.contains_key(&id) {
+            } else if key == "enter" {
                 self.invoke(Action::Focus(id), w, desk, cx);
             } else {
-                self.lift(id);
+                self.lift(id, desk, cx);
             }
             return;
         }

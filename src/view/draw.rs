@@ -554,10 +554,11 @@ impl View {
                 Some(key) => key,
                 None => "Space",
             };
+            let separate = desk.detached.contains_key(&self.selected(desk));
             let entries = [
-                (enlarge, "Enlarge"),
-                ("Enter", "Open tab"),
-                ("Shift + click", "Pop out"),
+                (enlarge, if separate { "Enlarge here" } else { "Enlarge" }),
+                ("Enter", if separate { "Open here" } else { "Open tab" }),
+                ("Shift + click", if separate { "Dock" } else { "Pop out" }),
                 ("Esc", if filtered { "Clear filter" } else { "Go back" }),
             ];
             let width: f32 = entries
@@ -953,7 +954,9 @@ impl View {
             if right - x > 44. && (r.w > 254. || full || detached) {
                 p.text(
                     Rect::new(x, head.y, right - x - 5., head.h),
-                    if detached {
+                    if full && detached {
+                        "Click to bring here"
+                    } else if detached {
                         "In own window"
                     } else if !label.group.is_empty() && (!full || native || lift) {
                         &label.group
