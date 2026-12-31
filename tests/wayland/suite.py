@@ -158,8 +158,9 @@ def overview_filter(desk):
     app.expect_shell(three, where="in the numbered result's pop-out")
     app.press("ctrl+alt+Return")
     app.wait_main()
+    app.expect_shell(three, where="after docking the filtered result")
     check(app.file("rec-leaked") is None, "An unmatched query ran in a shell")
-    app.press("ctrl+shift+k")
+    app.press("ctrl+shift+o", "ctrl+shift+k")
     app.type("#1")
     app.press("ctrl+shift+space")
     app.expect_shell(one, where="after enlarging a filtered preview")
@@ -449,10 +450,16 @@ def dock_with_another_app_on_the_same_monitor(desk):
     app.press("alt+1")
     app.wait_selected(one)
 
-    other = desk.app(attach_keyboard=False)
-    other.launch()
-    desk.swaymsg(f"[con_id={pop['id']}] focus")
-    app.wait_floating()
+    # A busy renderer can receive both focus changes in one event batch.
+    # Hold this app briefly to reproduce it, without slowing the compositor.
+    app.process.send_signal(signal.SIGSTOP)
+    try:
+        other = desk.app(attach_keyboard=False)
+        other.launch()
+        desk.swaymsg(f"[con_id={pop['id']}] focus")
+        app.wait_floating()
+    finally:
+        app.process.send_signal(signal.SIGCONT)
     app.press("ctrl+alt+Return")
     desk.until("the activation request", lambda: app.main()["urgent"])
     app.expect_shell(two, where="with a neighbor on the same output")

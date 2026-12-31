@@ -160,22 +160,21 @@ impl View {
     pub(super) fn dock_focus(&mut self, active: bool, cx: &mut Context<Self>) {
         if active {
             self.workspace.clone().update(cx, |desk, cx| {
-                self.from_main = desk.main_blur.take().is_some();
+                self.from_main = desk.main.is_some_and(|main| {
+                    gpui_platform_linux::keyboard_focus_from() == Some(main.window_id())
+                });
                 self.finish_dock(desk, cx);
             });
         } else {
-            // A direct focus transfer delivers leave and enter together.
-            // Expire that evidence before a later visit, even on the same
-            // output. Another application might then be next in line.
-            if self.single.is_none() {
-                self.workspace.update(cx, |desk, cx| {
-                    desk.main_blur = Some(cx.spawn(async |weak, cx| {
-                        let _ = weak.update(cx, |desk, _| desk.main_blur = None);
-                    }));
-                });
-            }
+            self.from_main = false;
             self.dock_close = None;
         }
+    }
+
+    /// A grid filter can be suspended by change_tab. Never let the same
+    /// Return that invoked Dock accept a dialog over the main terminal.
+    pub(super) fn can_receive_dock(&self) -> bool {
+        self.single.is_none() && (self.menu.is_none() || self.filtering())
     }
 
     /// Request focus while the pop-out still owns the press that allows
@@ -198,7 +197,7 @@ impl View {
             let main = gpui::WindowHandle::<Self>::new(main.window_id());
             let here = window.display(cx).map(|d| d.id());
             let local = main.update(cx, |view, w, cx| {
-                if view.menu.is_some() {
+                if !view.can_receive_dock() {
                     return None;
                 }
                 w.activate_window();
@@ -248,8 +247,7 @@ impl View {
     }
 
     pub(super) fn finish_dock(&mut self, desk: &mut Workspace, cx: &mut Context<Workspace>) {
-        if self.single.is_none()
-            && self.menu.is_none()
+        if self.can_receive_dock()
             && let Some(id) = desk.docking.take()
             && desk.detached.contains_key(&id)
         {

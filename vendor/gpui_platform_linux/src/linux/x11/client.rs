@@ -804,8 +804,27 @@ impl X11Client {
                 break;
             }
 
+            let mut departure = None;
             for event in events.into_iter() {
                 let mut state = self.0.borrow_mut();
+                // Adjacent normal focus events in one batch can signal
+                // a direct transfer between two of our X11 windows.
+                // Never join separate batches, pointer grabs or later visits.
+                let previous = departure.take();
+                let _source = match &event {
+                    Event::FocusOut(out) if out.mode == xproto::NotifyMode::NORMAL => {
+                        departure = state
+                            .windows
+                            .get(&out.event)
+                            .map(|window| (window.handle().window_id(), out.sequence));
+                        None
+                    }
+                    Event::FocusIn(into) if into.mode == xproto::NotifyMode::NORMAL => {
+                        let from = previous.filter(|(_, seq)| *seq == into.sequence);
+                        Some(crate::linux::focus_source(from.map(|(id, _)| id)))
+                    }
+                    _ => None,
+                };
                 if !state.has_xim() {
                     drop(state);
                     self.handle_event(event);

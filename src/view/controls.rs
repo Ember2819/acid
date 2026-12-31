@@ -655,8 +655,7 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         self.link_press = None;
-        if self.single.is_none() && self.menu.is_none() && self.workspace.read(cx).docking.is_some()
-        {
+        if self.can_receive_dock() && self.workspace.read(cx).docking.is_some() {
             self.workspace
                 .clone()
                 .update(cx, |desk, cx| self.finish_dock(desk, cx));

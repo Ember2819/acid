@@ -15,6 +15,19 @@ A GPU window can fail during creation. Only treat an unwind as a connection
 error if that display connection failed. Other panics propagate. A stopped
 X11 clipboard cannot be reused on the next server.
 
+## Keyboard focus between windows
+
+During an activation callback, `keyboard_focus_from` reports a likely direct
+transfer from another window of this client. This lets a transient window
+distinguish a trip from its parent from a return through a different app,
+even when the event queue has backed up. It does not predict compositor
+focus policy. The hint expires before the next dispatch.
+
+Wayland requires the same keyboard, a short serial gap as observed on
+Hyprland and Sway, and no intervening toplevel configuration. X11 requires
+consecutive normal focus events with matching request sequence numbers.
+Unknown transitions leave the hint empty.
+
 ## Wayland
 
 - The Wayland keymap state backports Benjamin Houx’s

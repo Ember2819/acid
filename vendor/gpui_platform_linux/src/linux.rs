@@ -34,6 +34,23 @@ use std::rc::Rc;
 
 use gpui::{ClipboardItem, ClipboardReadError, Task, WindowingModes};
 
+thread_local! {
+    static FOCUS_FROM: std::cell::Cell<Option<gpui::WindowId>> = const { std::cell::Cell::new(None) };
+}
+
+/// During a window activation callback only, the previous surface when
+/// the compositor appears to have transferred focus directly between two
+/// windows of this client. This is a hint, never an activation token.
+pub fn keyboard_focus_from() -> Option<gpui::WindowId> {
+    FOCUS_FROM.get()
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn focus_source(from: Option<gpui::WindowId>) -> impl Drop {
+    let previous = FOCUS_FROM.replace(from);
+    gpui_util::defer(move || FOCUS_FROM.set(previous))
+}
+
 /// An external owner can keep producing data indefinitely. Reject the entire
 /// transfer if it exceeds the limit, so a partial command never reaches the PTY.
 #[cfg(any(feature = "wayland", feature = "x11"))]

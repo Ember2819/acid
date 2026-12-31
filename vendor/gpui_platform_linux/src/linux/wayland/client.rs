@@ -411,6 +411,8 @@ pub(crate) struct WaylandClientState {
     buttons_pressed: Vec<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
+    // Only adjacent focus events in one dispatch can form a direct transfer.
+    keyboard_departure: Option<(gpui::WindowId, ObjectId, u32)>,
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
     cursor_hidden_window: Option<WaylandWindowStatePtr>,
@@ -1193,6 +1195,7 @@ impl WaylandConnection {
             buttons_pressed: Vec::new(),
             mouse_focused_window: None,
             keyboard_focused_window: None,
+            keyboard_departure: None,
             loop_handle: handle.clone(),
             enter_token: None,
             cursor_style: None,
@@ -1299,7 +1302,13 @@ impl WaylandConnection {
         client.register_source(
             handle.insert_source(WaylandSource::new(conn, event_queue), {
                 let mut client = pointer;
-                move |_, queue, _| queue.dispatch_pending(&mut client)
+                move |_, queue, _| {
+                    let result = queue.dispatch_pending(&mut client);
+                    if let Some(state) = client.try_get_client() {
+                        state.borrow_mut().keyboard_departure = None;
+                    }
+                    result
+                }
             }),
             "failed to register Wayland connection source",
         )?;
@@ -1787,6 +1796,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                     if let Some(wl_pointer) = state.wl_pointer.take() {
                         wl_pointer.release();
                     }
+                    state.keyboard_departure = None;
                     if let Some(wl_keyboard) = state.wl_keyboard.take() {
                         wl_keyboard.release();
                     }
@@ -1998,6 +2008,11 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ObjectId> for WaylandClientStatePtr {
     ) {
         let client = this.get_client();
         let mut state = client.borrow_mut();
+        // A renderer stall can queue a trip through a different client
+        // between leave and enter. Its activation changes our toplevel state.
+        if matches!(event, xdg_toplevel::Event::Configure { .. }) {
+            state.keyboard_departure = None;
+        }
         let Some(window) = get_window(&mut state, surface_id) else {
             return;
         };
@@ -2148,6 +2163,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                     wl_keyboard.release();
                 }
 
+                state.keyboard_departure = None;
                 state.wl_keyboard = Some(keyboard);
             }
             if capabilities.contains(wl_seat::Capability::Pointer) {
@@ -2182,7 +2198,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
     fn event(
         this: &mut Self,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         event: wl_keyboard::Event,
         _: &(),
         _: &Connection,
@@ -2218,17 +2234,35 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 }
                 this.handle_keyboard_layout_change();
             }
-            wl_keyboard::Event::Enter { surface, .. } => {
+            wl_keyboard::Event::Enter {
+                surface, serial, ..
+            } => {
+                // Sway and Hyprland issue one to three consecutive serials
+                // per direct transfer. Treat wider gaps as ambiguous even
+                // when the compositor coalesces its configure events.
+                let from = state
+                    .keyboard_departure
+                    .take()
+                    .and_then(|(id, source, left)| {
+                        (source == keyboard.id() && matches!(serial.wrapping_sub(left), 1..=3))
+                            .then_some(id)
+                    });
                 state.keyboard_focused_window = get_window(&mut state, &surface.id());
                 state.enter_token = Some(());
 
                 if let Some(window) = state.keyboard_focused_window.clone() {
                     drop(state);
+                    let _source = crate::linux::focus_source(from);
                     window.set_focused(true);
                 }
             }
-            wl_keyboard::Event::Leave { surface, .. } => {
+            wl_keyboard::Event::Leave {
+                surface, serial, ..
+            } => {
                 let keyboard_focused_window = get_window(&mut state, &surface.id());
+                state.keyboard_departure = keyboard_focused_window
+                    .as_ref()
+                    .map(|window| (window.handle().window_id(), keyboard.id(), serial));
                 state.keyboard_focused_window = None;
                 state.enter_token.take();
                 state.keymap.mask = None;
