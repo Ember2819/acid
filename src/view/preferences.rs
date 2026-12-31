@@ -338,7 +338,6 @@ impl View {
         let row = if area.h >= 740. { 40. } else { 36. };
         let section = 31.;
         let n = FIELDS.len();
-        self.menu_len = n;
         self.choice = self.choice.min(n - 1);
         let position = |i: usize| {
             i as f32 * row + section * (1. + (i >= 6) as u8 as f32 + (i >= 11) as u8 as f32)

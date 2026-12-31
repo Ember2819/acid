@@ -8,6 +8,42 @@ use crate::{
 use gpui::{ClipboardItem, FontWeight as W, Keystroke};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Keep the list still when moving the highlight within the visible rows.
+/// A trackpad can send many fractional deltas per row.
+#[derive(Default)]
+pub(super) struct ListScroll {
+    start: usize,
+    total: usize,
+    rows: usize,
+    pixels: f32,
+}
+
+impl ListScroll {
+    pub fn reveal(&mut self, choice: usize, total: usize, rows: usize) -> usize {
+        self.total = total;
+        self.rows = rows;
+        self.start = self
+            .start
+            .min(choice)
+            .max((choice + 1).saturating_sub(rows))
+            .min(total.saturating_sub(rows));
+        self.start
+    }
+
+    pub fn scroll(&mut self, choice: &mut usize, delta: f32) {
+        self.pixels += delta;
+        let steps = (self.pixels / 28.) as isize;
+        self.pixels -= 28. * steps as f32;
+        self.start = self
+            .start
+            .saturating_add_signed(steps)
+            .min(self.total.saturating_sub(self.rows));
+        *choice = choice
+            .saturating_add_signed(steps)
+            .min(self.total.saturating_sub(1));
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     text: String,
@@ -136,6 +172,7 @@ impl View {
     pub(super) fn show_menu(&mut self, menu: Menu, desk: &Workspace) {
         self.menu = Some(menu);
         self.strip = false;
+        self.menu_scroll = Default::default();
         self.choice = if menu == Menu::Switch {
             desk.layout
                 .all()
@@ -425,7 +462,6 @@ impl View {
         let area = self.size.inset(9.);
         let anchored = matches!(menu, Menu::Context(_) | Menu::Tab(_));
         let items = self.items(desk);
-        self.menu_len = items.len();
         self.choice = self.choice.min(items.len().saturating_sub(1));
         let row = 32.;
         let head = if anchored { 7. } else { 53. };
@@ -604,7 +640,7 @@ impl View {
                         },
                     ));
                 }
-                let start = self.choice.saturating_sub(n - 1);
+                let start = self.menu_scroll.reveal(self.choice, items.len(), n);
                 let highlight = Rect::new(
                     r.x + 7.,
                     r.y + head + (self.choice - start) as f32 * row,
@@ -698,5 +734,38 @@ impl View {
             }
         }
         p.alpha = 1.;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ListScroll;
+
+    #[test]
+    fn changing_the_highlight_does_not_move_rows_under_the_pointer() {
+        let mut view = ListScroll::default();
+        assert_eq!(view.reveal(18, 100, 10), 9);
+        assert_eq!(view.reveal(14, 100, 10), 9);
+        assert_eq!(view.reveal(9, 100, 10), 9);
+        assert_eq!(view.reveal(8, 100, 10), 8);
+        assert_eq!(view.reveal(2, 4, 4), 0);
+        assert_eq!(view.reveal(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn trackpad_motion_scrolls_in_whole_rows() {
+        let mut view = ListScroll::default();
+        let mut choice = 0;
+        view.reveal(choice, 20, 10);
+        for delta in [0., 6., 10., 10.] {
+            view.scroll(&mut choice, delta);
+            assert_eq!(choice, 0);
+        }
+        view.scroll(&mut choice, 4.);
+        assert_eq!((view.start, choice), (1, 1));
+        view.scroll(&mut choice, 28. * 50.);
+        assert_eq!((view.start, choice), (10, 19));
+        view.scroll(&mut choice, -28. * 50.);
+        assert_eq!((view.start, choice), (0, 0));
     }
 }

@@ -1085,8 +1085,7 @@ impl View {
             return;
         }
         if self.menu.is_some() {
-            let i = self.choice as i32 - dominant.signum() as i32;
-            self.choice = (i.max(0) as usize).min(self.menu_len.saturating_sub(1));
+            self.menu_scroll.scroll(&mut self.choice, -dominant);
             cx.notify();
             return;
         }

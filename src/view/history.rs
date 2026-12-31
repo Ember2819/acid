@@ -9,7 +9,7 @@ use crate::{
     theme::mix,
 };
 use alacritty_terminal::index::Line;
-use gpui::{ClipboardItem, FontWeight as W, Keystroke};
+use gpui::{ClipboardItem, FontWeight as W, Keystroke, TextAlign, point};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -249,6 +249,7 @@ impl View {
             term.clear_selection();
         }
         self.choice = 0;
+        self.menu_scroll = Default::default();
         self.history.invalidate();
     }
 
@@ -385,16 +386,16 @@ impl View {
         let t = p.theme;
         let area = self.size.inset(12.);
         let field_h = if all { 50. } else { 42. };
-        let line_h = 42.;
+        let line_h = 34.;
         let results = self.history.found.kept;
         let available = ((area.h * 0.8 - field_h - 12.) / line_h)
             .floor()
-            .clamp(1., 8.) as usize;
+            .clamp(1., 10.) as usize;
         let count = results.clamp(1, available);
         self.choice = self.choice.min(results.saturating_sub(1));
-        self.menu_len = results;
         let rect = if all {
-            let mut rect = area.center(568., field_h + 7. + count as f32 * line_h);
+            let width = (area.w * 0.62).clamp(568., 718.);
+            let mut rect = area.center(width, field_h + 7. + count as f32 * line_h);
             rect.y = (self.size.h * 0.15).min(136.);
             rect
         } else {
@@ -525,7 +526,7 @@ impl View {
                     t.ink(0.68),
                 );
             } else {
-                let start = self.choice.saturating_sub(count - 1);
+                let start = self.menu_scroll.reveal(self.choice, results, count);
                 let result_row = |i: usize| {
                     Rect::new(row.x, y + 2. + line_h * (i - start) as f32, row.w, line_h)
                 };
@@ -534,6 +535,7 @@ impl View {
                 let address_w = p.number_width(desk.layout.address_digits()).max(28.);
                 p.clip(r.inset(2.), |p| {
                     p.round(hi, 5., mix(t.panel(), t.accent, 0.15));
+                    let mut group = None;
                     for i in start..start + count {
                         let Some((id, _, hit)) = self.history.found.at(i) else {
                             break;
@@ -542,25 +544,30 @@ impl View {
                         if !desk.terms.contains_key(&id) {
                             continue;
                         }
-                        let caption = desk.caption(id);
-                        let ink = if i == self.choice {
-                            t.accent
-                        } else {
-                            t.ink(0.67)
-                        };
-                        p.number(
-                            Rect::new(b.x + 3., b.y, address_w, b.h),
-                            &caption.number,
-                            ink,
-                        );
-                        let name_w = (b.w * 0.24).min(115.);
-                        p.text(
-                            Rect::new(b.x + address_w + 7., b.y, name_w, b.h),
-                            &caption.title,
-                            13.,
-                            W::MEDIUM,
-                            t.text(),
-                        );
+                        let name_w = (b.w * 0.22).min(120.);
+                        // Keep the first visible result labeled even when the
+                        // beginning of its group has already scrolled away.
+                        if group != Some(id) {
+                            group = Some(id);
+                            let caption = desk.caption(id);
+                            let ink = if i == self.choice {
+                                t.accent
+                            } else {
+                                t.ink(0.67)
+                            };
+                            p.number(
+                                Rect::new(b.x + 4., b.y, address_w, b.h),
+                                &caption.number,
+                                ink,
+                            );
+                            p.text(
+                                Rect::new(b.x + address_w + 11., b.y, name_w, b.h),
+                                &caption.title,
+                                13.,
+                                W::MEDIUM,
+                                t.text(),
+                            );
+                        }
                         let code_x = b.x + name_w + address_w + 20.;
                         let code = Rect::new(code_x, b.y, b.right() - code_x - 10., b.h);
                         snippet(p, code, hit);
@@ -574,25 +581,68 @@ impl View {
 }
 
 fn snippet(p: &mut Paint, bounds: Rect, hit: &Match) {
+    if bounds.w < 24. {
+        return;
+    }
     let t = p.theme;
-    let before = &hit.snippet[..hit.highlight.start];
-    let needle = &hit.snippet[hit.highlight.clone()];
-    let lead = p.measure(before, 13., W::NORMAL);
-    let width = p.measure(needle, 13., W::NORMAL);
-    let shift = (lead - (bounds.w - width - 8.).clamp(0., bounds.w * 0.42)).max(0.);
-    let x = bounds.x - shift;
-    p.clip(bounds, |p| {
+    let line = p.mono_line(&hit.snippet, 13., t.ink(0.94));
+    // Use the positions from the run that is actually being painted. Shaping
+    // the two halves separately drifts around fallback and combining glyphs.
+    let a = f32::from(line.x_for_index(hit.highlight.start));
+    let b = f32::from(line.x_for_index(hit.highlight.end));
+    let lead = a.min(b);
+    let width = (b - a).abs();
+    let extent = f32::from(line.width);
+    let mut clip = bounds;
+    let mut x = bounds.x;
+    if extent > bounds.w {
+        // Show as much context as fits. Snap both edges to glyph starts so
+        // the crop never cuts a double-width character in half.
+        let pad = 13.;
+        let room = (bounds.w - 2. * pad - width).max(0.);
+        let desired = (lead - room * 0.42).clamp(0., extent - bounds.w + pad);
+        let positions = || {
+            line.runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|glyph| f32::from(glyph.position.x))
+        };
+        let first = positions()
+            .find(|&at| at >= desired)
+            .unwrap_or(lead)
+            .min(lead);
+        let ellipsis = |p: &mut Paint, x| {
+            p.centered(
+                Rect::new(x, bounds.y, pad, bounds.h),
+                "…",
+                12.,
+                W::NORMAL,
+                t.ink(0.65),
+            );
+        };
+        if first > 0. {
+            ellipsis(p, bounds.x);
+            clip.x += pad;
+            x = (clip.x - first).round();
+        }
+        clip.w = bounds.right() - clip.x;
+        if x + extent > bounds.right() + 0.5 {
+            let limit = bounds.right() - x - pad;
+            let last = positions()
+                .take_while(|&at| at <= limit)
+                .last()
+                .unwrap_or(first);
+            clip.w = (x + last - clip.x).max(0.);
+            ellipsis(p, clip.right());
+        }
+    }
+    p.clip(clip, |p| {
         p.round(
             Rect::new(x + lead - 1., bounds.cy() - 9., width + 2., 18.),
             2.,
             mix(t.panel(), t.accent, 0.28),
         );
-        p.text(
-            Rect::new(x, bounds.y, bounds.w + shift, bounds.h),
-            &hit.snippet,
-            13.,
-            W::NORMAL,
-            t.ink(0.92),
-        );
+        let origin = point(px(x), px((bounds.cy() - 10.).round()));
+        let _ = line.paint(origin, px(20.), TextAlign::Left, None, p.window, p.cx);
     });
 }

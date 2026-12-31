@@ -389,17 +389,20 @@ impl Paint<'_> {
             .max(18.)
     }
 
-    pub fn number(&mut self, r: Rect, text: &str, color: u32) {
+    pub fn mono_line(&self, text: &str, size: f32, color: u32) -> ShapedLine {
         let run = TextRun {
             len: text.len(),
             font: self.fonts.mono.clone(),
             color: ink(color, self.alpha),
             ..Default::default()
         };
-        let line =
-            self.window
-                .text_system()
-                .shape_line(text.to_owned().into(), px(12.), &[run], None);
+        self.window
+            .text_system()
+            .shape_line(text.to_owned().into(), px(size), &[run], None)
+    }
+
+    pub fn number(&mut self, r: Rect, text: &str, color: u32) {
+        let line = self.mono_line(text, 12., color);
         let origin = point(
             px((r.cx() - f32::from(line.width) * 0.5).round()),
             px((r.cy() - 10.).round()),
