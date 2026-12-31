@@ -187,6 +187,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             State::Escape => self.advance_esc(performer, byte),
             State::EscapeIntermediate => self.advance_esc_intermediate(performer, byte),
             State::OscString => self.advance_osc_string(performer, byte),
+            State::OscEscape => self.advance_osc_escape(performer, byte),
             State::OscIgnore => self.advance_osc_ignore(performer, byte),
             State::SosPmApcString => self.anywhere(performer, byte),
             State::Ground => unreachable!(),
@@ -415,21 +416,23 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     #[inline(always)]
     fn advance_osc_string<P: Perform>(&mut self, performer: &mut P, byte: u8) {
         match byte {
-            0x00..=0x06 | 0x08..=0x17 | 0x19 | 0x1C..=0x1F => (),
+            0x00..=0x06 | 0x08..=0x17 | 0x19 | 0x1C..=0x1F => {
+                // Silently joining the halves of a URI can change the destination.
+                if self.osc_num_params > 0 && &self.osc_raw[..self.osc_params[0].1] == b"8" {
+                    self.discard_osc(performer);
+                    self.state = State::OscIgnore;
+                }
+            },
             0x07 => {
                 self.osc_end(performer, byte);
                 self.state = State::Ground
             },
             0x18 | 0x1A => {
-                self.osc_end(performer, byte);
+                self.discard_osc(performer);
                 performer.execute(byte);
                 self.state = State::Ground
             },
-            0x1B => {
-                self.osc_end(performer, byte);
-                self.reset_params();
-                self.state = State::Escape
-            },
+            0x1B => self.state = State::OscEscape,
             0x3B => {
                 // The last parameter takes the rest of the string, semicolons included.
                 if self.osc_num_params == MAX_OSC_PARAMS - 1 {
@@ -440,6 +443,21 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             },
             _ => self.action_osc_put(performer, byte),
         }
+    }
+
+    // ESC is only the first half of ST. Wait for the backslash even if
+    // the PTY splits the two bytes across reads. A different escape sequence
+    // cancels the command and must still be parsed in its own right.
+    #[inline]
+    fn advance_osc_escape<P: Perform>(&mut self, performer: &mut P, byte: u8) {
+        if byte == b'\\' {
+            self.osc_end(performer, 0x1B);
+        } else {
+            self.discard_osc(performer);
+        }
+        self.reset_params();
+        self.state = State::Escape;
+        self.advance_esc(performer, byte);
     }
 
     #[inline(always)]
@@ -560,19 +578,20 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         #[cfg(not(feature = "std"))]
         let full = self.osc_raw.is_full();
         if full {
-            return self.osc_overflow(performer);
+            self.discard_osc(performer);
+            self.state = State::OscIgnore;
+            return;
         }
         self.osc_raw.push(byte);
     }
 
-    /// Drop an OSC that is too long, and ignore the rest of it.
+    /// Discard an unfinished command without dispatching a partial payload.
     #[cold]
-    fn osc_overflow<P: Perform>(&mut self, performer: &mut P) {
+    fn discard_osc<P: Perform>(&mut self, performer: &mut P) {
         let command = if self.osc_num_params == 0 { 0 } else { self.osc_params[0].1 };
         performer.osc_ignored(&self.osc_raw[..command]);
         self.osc_raw = Default::default();
         self.osc_num_params = 0;
-        self.state = State::OscIgnore;
     }
 
     fn osc_end<P: Perform>(&mut self, performer: &mut P, byte: u8) {
@@ -769,6 +788,7 @@ enum State {
     Escape,
     EscapeIntermediate,
     OscString,
+    OscEscape,
     OscIgnore,
     SosPmApcString,
     #[default]
@@ -821,8 +841,8 @@ pub trait Perform {
     /// command, including any further semicolons.
     fn osc_dispatch(&mut self, _params: &[&[u8]], _bell_terminated: bool) {}
 
-    /// Called instead of `osc_dispatch` when an operating system command is too
-    /// long, with its first parameter. The rest of the command is discarded.
+    /// Called with the first parameter instead of `osc_dispatch` when an
+    /// operating system command overflows or is canceled.
     fn osc_ignored(&mut self, _command: &[u8]) {}
 
     /// A final character has arrived for a CSI sequence
@@ -973,13 +993,14 @@ mod tests {
     #[test]
     fn parse_osc_max_params() {
         let params = ";".repeat(params::MAX_PARAMS + 1);
-        let input = format!("\x1b]{}\x1b", &params[..]).into_bytes();
+        let input = format!("\x1b]{}\x1b\\", &params[..]).into_bytes();
         let mut dispatcher = Dispatcher::default();
         let mut parser = Parser::new();
 
         parser.advance(&mut dispatcher, &input);
 
-        assert_eq!(dispatcher.dispatched.len(), 1);
+        assert_eq!(dispatcher.dispatched.len(), 2);
+        assert_eq!(dispatcher.dispatched[1], Sequence::Esc(vec![], false, b'\\'));
         match &dispatcher.dispatched[0] {
             Sequence::Osc(params, _) => {
                 assert_eq!(params.len(), MAX_OSC_PARAMS);
@@ -1042,11 +1063,12 @@ mod tests {
                     let mut sequences = dispatcher.dispatched.into_iter();
                     match sequences.next() {
                         Some(Sequence::Osc(params, bell)) => {
+                            assert_ne!(end, "\x18");
                             assert_eq!((excess, bell), (0, end == "\x07"));
                             assert_eq!(params[1..].join(&b';'), fill);
                         },
                         Some(Sequence::OscIgnored(command)) => {
-                            assert!(excess > 0);
+                            assert!(excess > 0 || end == "\x18");
                             assert_eq!(command, b"8");
                         },
                         _ => panic!("expected osc sequence"),
@@ -1095,12 +1117,44 @@ mod tests {
     }
 
     #[test]
+    fn osc_canceled_before_terminator() {
+        let ignored = || Sequence::OscIgnored(b"8".to_vec());
+        for cancel in [0x18, 0x1A] {
+            let mut dispatcher = Dispatcher::default();
+            let mut parser = Parser::new();
+            parser.advance(&mut dispatcher, b"\x1b]8;;partial");
+            parser.advance(&mut dispatcher, &[cancel, b'x']);
+            assert_eq!(
+                dispatcher.dispatched,
+                [ignored(), Sequence::Execute(cancel), Sequence::Print('x')]
+            );
+        }
+
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+        parser.advance(&mut dispatcher, b"\x1b]8;;partial\x1b");
+        assert!(dispatcher.dispatched.is_empty());
+        parser.advance(&mut dispatcher, b"[42m\x1b]8;;partial\x1b]2;new\x07");
+        assert_eq!(
+            dispatcher.dispatched,
+            [
+                ignored(),
+                Sequence::Csi(vec![vec![42]], vec![], false, 'm'),
+                ignored(),
+                Sequence::Osc(vec![b"2".to_vec(), b"new".to_vec()], true),
+            ]
+        );
+    }
+
+    #[test]
     fn osc_c0_st_terminated() {
         const INPUT: &[u8] = b"\x1b]11;ff/00/ff\x1b\\";
         let mut dispatcher = Dispatcher::default();
         let mut parser = Parser::new();
 
-        parser.advance(&mut dispatcher, INPUT);
+        parser.advance(&mut dispatcher, &INPUT[..INPUT.len() - 1]);
+        assert!(dispatcher.dispatched.is_empty());
+        parser.advance(&mut dispatcher, &INPUT[INPUT.len() - 1..]);
 
         assert_eq!(dispatcher.dispatched.len(), 2);
         match &dispatcher.dispatched[0] {

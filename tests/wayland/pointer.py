@@ -372,6 +372,23 @@ def ctrl_click_links(desk):
 
 
 @test
+def ctrl_click_interrupted_links(desk):
+    """Neither a canceled address nor its URL-shaped label may open."""
+    app, mouse, shell = link_terminal(desk)
+    lines = [
+        f"\x1b]8;;https://partial.invalid/{end}https://label.invalid/\x1b]8;;\a"
+        for end in ("\x18", "\x1a", "\x1b[0m", "\tjoined\a")
+    ]
+    valid = "https://complete.invalid/"
+    show(app, "\n".join(lines + [osc_link(valid)]) + "\n")
+    with holding(desk, "ctrl"):
+        for row in range(len(lines)):
+            mouse.click(*at(shell, 4, row))
+        mouse.click(*at(shell, 4, len(lines)))
+    equal(app.wait_file("opened"), valid + "\n", "Only a complete link opens")
+
+
+@test
 def ctrl_click_link_cancellation(desk):
     """Dragging, changing the link or letting go of Ctrl cancels the press."""
     app, mouse, shell = link_terminal(desk)

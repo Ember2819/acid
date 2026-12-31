@@ -1702,6 +1702,20 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_links_never_inherit_or_open_a_different_url() {
+        for end in ["\x18", "\x1a", "\x1b[1m", "\tend\x07", "\r\nend\x1b\\"] {
+            let msg = format!(
+                "\x1b]8;;https://old.invalid/\x07A\x1b]8;;https://partial.invalid/{end}\
+                 https://label.invalid/\x1b]8;;\x1b\\ https://whole.invalid/"
+            );
+            let t = term(80, 2, &msg);
+            assert_eq!(link(&t, 0, 0).unwrap().url, "https://old.invalid/");
+            assert!(link(&t, 0, 6).is_none(), "{end:?}");
+            assert_eq!(link(&t, 0, 30).unwrap().url, "https://whole.invalid/");
+        }
+    }
+
+    #[test]
     fn link_bounds_are_checked() {
         let t = term(20, 2, "https://a.com");
         assert_eq!(link(&t, 2, 0), None);
