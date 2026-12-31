@@ -1046,7 +1046,7 @@ impl View {
                 }
             }
             Drag::Tab(mut d) => {
-                d.moved |= (x - d.start.0).hypot(y - d.start.1) > 5.;
+                d.moved |= d.past_threshold(x, y);
                 d.current = (x, y);
                 if d.moved {
                     self.strip = false;
@@ -1143,17 +1143,13 @@ impl View {
                     self.last_lifted_click = Some(source);
                 }
             }
-            Drag::Tab(d)
-                if !d.moved && !desk.layout.tabs.is_empty() && desk.layout.current().id == d.id =>
-            {
-                Self::bring_here(desk.layout.focused(), desk, cx);
-            }
-            Drag::Tab(d)
-                if d.detached(x, y)
-                    && !desk.layout.tabs.is_empty()
-                    && desk.layout.current().id == d.id =>
-            {
-                self.invoke(Action::PopOut, w, desk, cx);
+            Drag::Tab(d) if !desk.layout.tabs.is_empty() && desk.layout.current().id == d.id => {
+                // A release may carry the only pointer position past the drag threshold.
+                if d.detached(x, y) {
+                    self.invoke(Action::PopOut, w, desk, cx);
+                } else if !d.moved && !d.past_threshold(x, y) {
+                    Self::bring_here(desk.layout.focused(), desk, cx);
+                }
             }
             _ => {}
         });

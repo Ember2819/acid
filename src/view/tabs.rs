@@ -28,6 +28,10 @@ pub(super) struct TabDrag {
 }
 
 impl TabDrag {
+    pub(super) fn past_threshold(&self, x: f32, y: f32) -> bool {
+        (x - self.start.0).hypot(y - self.start.1) > 5.
+    }
+
     pub(super) fn detached(&self, x: f32, y: f32) -> bool {
         if self.vertical {
             x - self.start.0 > 170.
