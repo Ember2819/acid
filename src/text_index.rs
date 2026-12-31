@@ -5,7 +5,7 @@
 //! thread. Points use Alacritty's coordinates at capture time, so call
 //! [`Hit::resolve`] before jumping to a hit in a terminal that may have
 //! printed more since. Nothing here opens links or touches the network.
-use std::{borrow::Cow, collections::VecDeque, ops::Range};
+use std::{borrow::Cow, collections::VecDeque, ops::Range, sync::OnceLock};
 
 use alacritty_terminal::{
     grid::{Dimensions, Grid},
@@ -303,6 +303,7 @@ struct Run {
 pub struct TextIndex {
     /// Lines are separated by '\n'. Soft-wrapped rows are joined directly.
     text: String,
+    composed: OnceLock<Option<String>>,
     rows: Vec<Row>,
     runs: Vec<Run>,
     top: Line,
@@ -336,12 +337,33 @@ impl TextIndex {
         }
         Self {
             text: String::from_utf8(text).expect("rows are encoded from chars"),
+            composed: OnceLock::new(),
             rows,
             runs,
             top,
             columns: grid.columns(),
             history: grid.history_size(),
         }
+    }
+
+    /// None means the original buffer is already NFC. Do this on a search
+    /// worker after releasing the grid lock, never on the redraw path.
+    fn composed(&self) -> Option<&String> {
+        self.composed
+            .get_or_init(|| match Form::Composed.normalize(&self.text) {
+                Cow::Borrowed(_) => None,
+                Cow::Owned(text) => Some(text),
+            })
+            .as_ref()
+    }
+
+    /// Prepare the snapshot for repeated searches. Count both spellings
+    /// and spare capacity before deciding whether to keep it.
+    pub fn cache_bytes(&self) -> usize {
+        self.text.capacity()
+            + self.composed().map_or(0, String::capacity)
+            + self.rows.capacity() * size_of::<Row>()
+            + self.runs.capacity() * size_of::<Run>()
     }
 
     /// Finds every match but keeps only the newest `limit`.
@@ -384,11 +406,16 @@ impl TextIndex {
             !cancelled()
         };
         if query.form != Form::Raw {
-            let text = query.form.normalize(&self.text);
-            if cancelled() || !scan(0, &text) {
+            let alternate = match query.form {
+                Form::Composed => self.composed().map(|s| Cow::Borrowed(s.as_str())),
+                // A query starting with a combining mark is unusual. Only
+                // allocate a decomposition for the lifetime of that query.
+                form => Some(form.normalize(&self.text)),
+            };
+            if cancelled() || !scan(0, alternate.as_deref().unwrap_or(&self.text)) {
                 return None;
             }
-            if let Cow::Owned(text) = text {
+            if let Some(text) = alternate {
                 restore_offsets(&self.text, &text, kept.make_contiguous());
             }
         } else {
@@ -1104,6 +1131,30 @@ mod tests {
         assert_eq!(literal(&t, "끝"), [(0, 10, 0, 11)]);
         let t = term(36, 2, "한 \u{1112}\u{1161}\u{11ab}");
         assert_eq!(literal(&t, "한"), [(0, 0, 0, 1), (0, 3, 0, 4)]);
+    }
+
+    #[test]
+    fn a_search_cache_counts_normalized_text_only_when_different() {
+        for sample in ["café", "cafe\u{301}", "한", "hello"] {
+            let t = term(24, 2, sample);
+            let index = TextIndex::capture(t.grid());
+            assert!(index.composed.get().is_none());
+            let base = index.text.capacity()
+                + index.rows.capacity() * size_of::<Row>()
+                + index.runs.capacity() * size_of::<Run>();
+            let bytes = index.cache_bytes();
+            assert_eq!(bytes > base, sample.contains('\u{301}'));
+            let ready = index.composed().map(|s| s.as_ptr());
+            for (text, syntax) in [
+                ("é", Syntax::Literal),
+                ("é", Syntax::Regex),
+                ("\u{301}", Syntax::Literal),
+            ] {
+                index.search(&Query::new(text, syntax).unwrap(), 2);
+                assert_eq!(index.cache_bytes(), bytes);
+                assert_eq!(index.composed().map(|s| s.as_ptr()), ready);
+            }
+        }
     }
 
     #[test]

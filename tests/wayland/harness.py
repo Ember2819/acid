@@ -143,6 +143,16 @@ class Shell(Process):
     def __repr__(self):
         return f"<pane {self.pane}, shell {self.pid}>"
 
+    def emit(self, text):
+        """Print to a test shell's PTY without focusing it or sending it input."""
+        data = text.encode()
+        fd = os.open(f"/proc/{self.pid}/fd/0", os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            check(self.alive() and os.isatty(fd), f"No live test terminal for {self}")
+            equal(os.write(fd, data), len(data), "PTY output")
+        finally:
+            os.close(fd)
+
     def size(self):
         """(columns, rows) as the kernel reports them for this shell's terminal."""
         fd = os.open(f"/proc/{self.pid}/fd/0", os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)

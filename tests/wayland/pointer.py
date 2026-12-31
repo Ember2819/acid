@@ -393,11 +393,7 @@ def ctrl_click_link_cancellation(desk):
     # Change the destination without a keyboard event or pointer movement.
     with holding(desk, "ctrl"):
         mouse.press()
-        fd = os.open(f"/proc/{shell.pid}/fd/0", os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
-        try:
-            os.write(fd, ("\x1b[H" + osc_link("https://other.invalid/changed")).encode())
-        finally:
-            os.close(fd)
+        shell.emit("\x1b[H" + osc_link("https://other.invalid/changed"))
         settle(desk)
         mouse.release()
     equal(app.file("opened"), None, "Output changed during the click")

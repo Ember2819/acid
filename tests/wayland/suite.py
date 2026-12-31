@@ -1089,6 +1089,28 @@ def search_accents_and_copy(desk):
 
 
 @test
+def search_rechecks_hidden_output(desk):
+    """An idle tab can change twice without ever being on screen between writes."""
+    app = desk.app("--tabs", "3")
+    one, two, three = app.launch()
+    two.emit("\r\nknown-pane\r\n")
+    three.emit("\r\nold-message\r\n")
+    app.press("ctrl+shift+h")
+    app.type("known-pane", enter=True)
+    app.wait_selected(two)
+    # No keyboard or focus change for three between the workspace queries.
+    three.emit("\r\nnew-message-in-scroll")
+    three.emit("back\r\n")
+    app.press("alt+a", "ctrl+a")
+    app.type("new-message-in-scrollback", enter=True)
+    app.wait_selected(three)
+    app.press("ctrl+shift+c")
+    desk.until("latest hidden output", lambda: desk.clipboard() == "new-message-in-scrollback")
+    app.press("Escape")
+    equal(app.shells(), [one, two, three], "Search kept every shell alive")
+
+
+@test
 def search_during_output(desk):
     """Matches still refer to their original text after scrollback grows."""
     app = desk.app()

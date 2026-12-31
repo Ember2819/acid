@@ -10,7 +10,7 @@ use std::{
     process::ExitStatus,
     sync::{
         Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -70,6 +70,9 @@ struct Mailbox {
     /// The UI already knows the snapshot is stale. Re-arm once it reads
     /// the current screen or checks the foreground process.
     unseen: AtomicBool,
+    /// A background search can read a pane that has no visible surface. Every
+    /// update must count even when multiple frame notifications are coalesced.
+    revision: AtomicU64,
 }
 
 /// Allow a full 64 KiB burst of cursor position requests. Programs that
@@ -130,7 +133,12 @@ impl EventListener for Proxy {
                 return;
             }
             Event::MouseCursorDirty | Event::CursorBlinkingChange => return,
-            Event::Wakeup if self.mailbox.unseen.swap(true, Ordering::AcqRel) => return,
+            Event::Wakeup => {
+                self.mailbox.revision.fetch_add(1, Ordering::Release);
+                if self.mailbox.unseen.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+            }
             _ => {}
         }
         let mut pending = self.mailbox.pending.lock().unwrap();
@@ -266,11 +274,18 @@ impl Screen {
 /// Cheap handle for extracting history on a background executor. Only the
 /// conversion to plain text holds the PTY lock. Regex compilation, matching
 /// and snippet construction never do.
-pub struct SearchSource(Arc<FairMutex<Term<Proxy>>>);
+pub struct SearchSource {
+    term: Arc<FairMutex<Term<Proxy>>>,
+    mailbox: Arc<Mailbox>,
+}
 
 impl SearchSource {
+    pub fn revision(&self) -> u64 {
+        self.mailbox.revision.load(Ordering::Acquire)
+    }
+
     pub fn capture(&self) -> TextIndex {
-        TextIndex::capture(self.0.lock().grid())
+        TextIndex::capture(self.term.lock().grid())
     }
 }
 
@@ -532,6 +547,7 @@ impl Terminal {
             let mut grid = self.term.lock();
             self.replies.settings.lock().unwrap().0 = size;
             grid.resize(size);
+            self.mailbox.revision.fetch_add(1, Ordering::Release);
         }
         self.cache = None;
         if self.master.is_some() {
@@ -764,7 +780,9 @@ impl Terminal {
     pub fn configure(&mut self, mut options: Config) {
         self.history_limit = self.history_limit.max(options.scrolling_history);
         options.scrolling_history = self.history_limit;
-        self.term.lock().set_options(options);
+        let mut term = self.term.lock();
+        term.set_options(options);
+        self.mailbox.revision.fetch_add(1, Ordering::Release);
         self.cache = None;
     }
 
@@ -826,7 +844,10 @@ impl Terminal {
     }
 
     pub fn search_source(&self) -> SearchSource {
-        SearchSource(self.term.clone())
+        SearchSource {
+            term: self.term.clone(),
+            mailbox: self.mailbox.clone(),
+        }
     }
 
     pub fn reveal(&mut self, hit: &Hit) -> bool {
@@ -1237,8 +1258,11 @@ printf 'BYE'; exit 0"#);
         t.input(b"one\r".to_vec());
         wait("the first line", || t.contains("<one>"));
         wait("news of the first line", || output(&mut t));
+        let search = t.search_source();
+        let revision = search.revision();
         t.input(b"two\r".to_vec());
         wait("the second line", || t.contains("<two>"));
+        assert_ne!(search.revision(), revision);
         assert!(rx.is_empty(), "nobody looked at the first line yet");
         // A snapshot includes output that was not reported, and asks for more.
         let shown = |t: &mut Terminal, text: &str| {

@@ -1,15 +1,16 @@
 //! Search one pane or an entire workspace. Capture one PTY at a time on the
-//! background executor, discard its index immediately and keep bounded results.
+//! background executor. Keep a bounded set of snapshots only while searching.
 use super::*;
 use crate::{
     icons::Icon,
     motion::Pose,
     terminal::{Screen, SearchSource},
-    text_index::{Hit as Match, Hits, Query, Syntax, row_spans},
+    text_index::{Hit as Match, Hits, Query, Syntax, TextIndex, row_spans},
     theme::mix,
 };
 use alacritty_terminal::index::Line;
 use gpui::{ClipboardItem, FontWeight as W, Keystroke, TextAlign, point};
+use std::collections::HashMap;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -18,6 +19,7 @@ use std::sync::{
 const SINGLE_LIMIT: usize = 20_000;
 const ALL_LIMIT: usize = 3_000;
 const PER_PANE: usize = 300;
+const INDEX_BUDGET: usize = 24 * 1024 * 1024;
 
 struct Job {
     stop: Arc<AtomicBool>,
@@ -27,6 +29,56 @@ struct Job {
 impl Drop for Job {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Reuse idle panes across edits of the same query. Each worker gets a cheap
+/// snapshot of this map, so cancelling it never leaves a lock or a partial
+/// cache on the UI thread. Entries own no PTYs or terminal handles.
+#[derive(Clone, Default)]
+struct IndexCache {
+    panes: HashMap<Id, (u64, Arc<TextIndex>)>,
+    bytes: usize,
+}
+
+impl IndexCache {
+    /// Wait briefly for a burst of keystrokes to settle. Long histories that
+    /// we would have to read again benefit from a longer pause between scans.
+    fn delay(&self, sources: &[(Id, SearchSource)]) -> Duration {
+        let cold = sources
+            .iter()
+            .filter(|(id, source)| {
+                self.panes
+                    .get(id)
+                    .is_none_or(|(revision, _)| *revision != source.revision())
+            })
+            .count();
+        Duration::from_millis(match cold {
+            0 => 14,
+            1..=3 => 28,
+            _ => 54,
+        })
+    }
+
+    fn index(&mut self, id: Id, source: &SearchSource) -> Arc<TextIndex> {
+        // Sample before capture. Output that races a capture can cause one
+        // extra read, but cannot give an old snapshot a new revision.
+        let revision = source.revision();
+        if let Some((stamp, index)) = self.panes.get(&id)
+            && *stamp == revision
+        {
+            return index.clone();
+        }
+        if let Some((_, old)) = self.panes.remove(&id) {
+            self.bytes -= old.cache_bytes();
+        }
+        let index = Arc::new(source.capture());
+        let cost = index.cache_bytes();
+        if cost <= INDEX_BUDGET - self.bytes && source.revision() == revision {
+            self.panes.insert(id, (revision, index.clone()));
+            self.bytes += cost;
+        }
+        index
     }
 }
 
@@ -43,6 +95,7 @@ impl Matches {
         all: bool,
         query: &Query,
         stop: &AtomicBool,
+        cache: &mut IndexCache,
     ) -> Option<Self> {
         let mut found = Self::default();
         // Leave room for every pane, even when a common word appears in
@@ -57,7 +110,11 @@ impl Matches {
             if cancelled() {
                 return None;
             }
-            let hits = source.capture().search_until(query, limit, cancelled)?;
+            let index = cache.index(id, &source);
+            if cancelled() {
+                return None;
+            }
+            let hits = index.search_until(query, limit, cancelled)?;
             if !hits.list.is_empty() {
                 found.total += hits.total;
                 found.kept += hits.list.len();
@@ -88,6 +145,7 @@ pub(super) struct Search {
     copy: bool,
     error: Option<String>,
     found: Matches,
+    cache: IndexCache,
     cursor: usize,
 }
 
@@ -95,6 +153,7 @@ impl Search {
     fn invalidate(&mut self) {
         *self = Self {
             regex: self.regex,
+            cache: std::mem::take(&mut self.cache),
             dirty: true,
             ..Self::default()
         };
@@ -200,20 +259,22 @@ impl View {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let token = stop.clone();
+        let mut cache = self.history.cache.clone();
+        let delay = cache.delay(&sources);
         let task = cx.spawn(async move |view, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(if all { 62 } else { 28 }))
-                .await;
-            let result = cx
+            cx.background_executor().timer(delay).await;
+            let (result, cache) = cx
                 .background_executor()
                 .spawn(async move {
-                    let query = Query::new(&text, syntax)?;
-                    Ok::<_, String>(Matches::scan(sources, all, &query, &token))
+                    let result = Query::new(&text, syntax)
+                        .map(|query| Matches::scan(sources, all, &query, &token, &mut cache));
+                    (result, cache)
                 })
                 .await;
             let _ = view.update(cx, |this, cx| {
                 let search = &mut this.history;
                 search.job = None;
+                search.cache = cache;
                 match result {
                     Ok(Some(found)) => {
                         search.cursor = search.cursor.min(found.kept.saturating_sub(1));
@@ -646,4 +707,52 @@ fn snippet(p: &mut Paint, bounds: Rect, hit: &Match) {
         let origin = point(px(x), px((bounds.cy() - 10.).round()));
         let _ = line.paint(origin, px(20.), TextAlign::Left, None, p.window, p.cx);
     });
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+    use crate::{
+        terminal::{Size, Terminal},
+        theme::Theme,
+    };
+
+    #[test]
+    fn queries_reuse_the_index_only_until_the_pane_changes() {
+        let (tx, _rx) = async_channel::unbounded();
+        let mut term = Terminal::spawn(
+            1,
+            "/tmp".into(),
+            &["sh".into(), "-c".into(), "read -r line".into()],
+            Size::default(),
+            Theme::default(),
+            tx,
+        )
+        .unwrap();
+        let src = term.search_source();
+        let mut search = Search::default();
+        let initial = search.cache.index(1, &src);
+        search.invalidate();
+        assert!(Arc::ptr_eq(&initial, &search.cache.index(1, &src)));
+        term.resize(Size {
+            columns: 42,
+            ..Size::default()
+        });
+        let resized = search.cache.index(1, &src);
+        assert!(!Arc::ptr_eq(&initial, &resized));
+        assert_eq!(search.cache.bytes, resized.cache_bytes());
+        // Simulate enough other panes to leave only one byte of capacity.
+        let mut full = IndexCache {
+            bytes: INDEX_BUDGET - 1,
+            ..Default::default()
+        };
+        let uncached = full.index(1, &src);
+        assert!(!Arc::ptr_eq(&uncached, &full.index(1, &src)));
+        assert!(full.panes.is_empty());
+        let weak = Arc::downgrade(&resized);
+        drop(resized);
+        assert!(weak.upgrade().is_some());
+        drop(search);
+        assert!(weak.upgrade().is_none());
+    }
 }
