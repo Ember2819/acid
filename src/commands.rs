@@ -1,4 +1,5 @@
 use crate::{
+    agents::Provider,
     icons::Icon,
     layout::{Axis, Edge, Id},
 };
@@ -7,6 +8,10 @@ use gpui::Keystroke;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     New,
+    Agents,
+    StartAgent(Provider),
+    NewTeam,
+    Manager,
     Overview,
     Split(Axis),
     Zoom,
@@ -170,6 +175,17 @@ pub fn commands(
         add(Layouts, "Open saved layout…", "", Icon::Layout);
         add(Switch, "Go to terminal", "Ctrl Shift K", Icon::Search);
         add(NextAlert, "Next alert", "", Icon::Right);
+        add(Agents, "Agents and teams", "Ctrl Shift L", Icon::Agents);
+        add(NewTeam, "New agent team", "", Icon::Agents);
+        add(Manager, "Go to manager", "", Icon::Agents);
+        for provider in Provider::ALL {
+            add(
+                StartAgent(provider),
+                &format!("Open {}", provider.label()),
+                "",
+                Icon::Plus,
+            );
+        }
         add(
             History,
             "Find in all terminals",
@@ -309,6 +325,7 @@ pub fn shortcut(k: &Keystroke) -> Option<Action> {
     if m.shift {
         Some(match key {
             "t" => New,
+            "l" => Agents,
             "y" => BreakOut,
             "j" => JoinNext,
             "i" => Balance,

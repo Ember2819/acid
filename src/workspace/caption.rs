@@ -33,14 +33,20 @@ impl Workspace {
 
     pub fn describe(&self, id: Id, tab: usize, pane: Option<usize>) -> Caption {
         let t = &self.terms[&id];
-        Caption::new(
+        let mut caption = Caption::new(
             tab,
             pane,
             &self.layout.tabs[tab].name,
             &t.process,
-            t.label(),
+            self.interactive_agents
+                .get(&id)
+                .map_or_else(|| t.label(), |p| p.label()),
             t.path(),
-        )
+        );
+        if let Some(member) = self.member(id) {
+            caption.detail = format!("{}  ·  {}", member.provider.label(), member.phase.label());
+        }
+        caption
     }
 }
 

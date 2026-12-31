@@ -1110,6 +1110,93 @@ def held_eof_stops_when_the_shell_exits(desk):
         app.expect_shell(expected[0], where="after a held Ctrl+D")
 
 
+@contextmanager
+def offline_agents(desk):
+    """Only run the local fixtures, including in the interactive PTY."""
+    with tempfile.TemporaryDirectory(dir=desk.root) as directory:
+        for name in ("codex", "claude", "opencode"):
+            stub = Path(directory) / name
+            shutil.copyfile(Path(__file__).with_name("agent_fixture.py"), stub)
+            stub.chmod(0o700)
+        with patch.dict(desk.env, PATH=f"{directory}:/usr/bin:/bin"):
+            yield
+
+
+def agent_call(app, pane, index):
+    return json.loads(app.wait_file(f"call-{pane}-{index}"))
+
+
+@test
+def agents_interactive(desk):
+    """Launch directly in a PTY, close it, then open another from the GUI."""
+    with offline_agents(desk):
+        app = desk.app("--agent", "opencode", "-d", str(desk.dirs["home"]))
+        app.wait_main()
+        equal(json.loads(app.wait_file("pty-1")), ["opencode", [], str(desk.dirs["home"]), True], "Interactive CLI")
+        app.press("ctrl+shift+l", "Down", "Return")
+        equal(json.loads(app.wait_file("pty-2"))[0], "claude", "CLI selected in launcher")
+        app.type("quit", enter=True)
+        desk.until("the first tab to resume", lambda: len(descendants(app.process.pid)) == 1)
+        app.type("here", enter=True)
+        equal(json.loads(app.wait_file("typed-1")), "here", "Keystrokes in first PTY")
+
+
+@test
+def agents_team(desk):
+    """Run providers in parallel, route one peer note and resume each CLI by ID."""
+    with offline_agents(desk), patch.dict(desk.env, MT_AGENT_DELAY="0.22"):
+        app = desk.app("--team", "codex", "--worker", "claude")
+        app.wait_main()
+        check(not list(app.dir.glob("call-*")), "Team creation made a model call")
+        app.type("parallel review")
+        app.press("shift+Return")
+        app.type("in read-only mode", enter=True)
+        manager = agent_call(app, 1, 1)
+        equal(manager["input"]["user"], "parallel review\nin read-only mode", "Manager message")
+        check("read-only" in manager["argv"] and "parallel review" not in str(manager["argv"]), "Prompt or sandbox")
+        app.press("ctrl+shift+b")
+        desk.until("the manager to detach", lambda: not app.windows())
+        app.wait_file("done-1-2")
+        worker = agent_call(app, 3, 1)
+        equal(worker["cmd"], "claude", "Worker CLI")
+        check("dontAsk" in worker["argv"] and "Read,Glob,Grep" in worker["argv"], "Worker permissions")
+        note = agent_call(app, 3, 2)
+        equal(note["input"]["notes"][0][0], 1, "Peer sender")
+        check(worker["session"] in note["argv"], "Peer delivery lost its context")
+        summary = agent_call(app, 1, 2)
+        equal(len(summary["input"]["reports"]), 3, "Reports including peer reply")
+        check(manager["session"] in summary["argv"], "Manager context")
+        desk.run(app.args)
+        app.wait_main()
+        app.press("ctrl+shift+l", "Down", "Return")
+        desk.until("the worker from the map", lambda: app.main()["name"].startswith("Cache policy "))
+        app.type("Only this worker", enter=True)
+        direct = agent_call(app, 2, 2)
+        equal(direct["step"], "direct", "Direct worker question")
+        check(agent_call(app, 2, 1)["session"] in direct["argv"], "Direct reply lost worker context")
+        check(not app.file("call-1-3"), "Direct question also sent to manager")
+
+
+@test
+def agents_cancel(desk):
+    """Stop both workers and their child processes, and reject late reports."""
+    with offline_agents(desk):
+        app = desk.app()
+        shell, = app.launch()
+        app.press("ctrl+shift+l", "Tab", "ctrl+Return")
+        desk.until("the manager", lambda: app.main()["name"].startswith("Manager "))
+        app.type("pause here", enter=True)
+        tasks = [Process(pid) for pane in (3, 4) for pid in json.loads(app.wait_file(f"blocked-{pane}-1"))]
+        check(all(t.alive() for t in tasks), "Worker did not start")
+        app.press("ctrl+c")
+        desk.until("worker process groups to stop", lambda: not any(t.alive() for t in tasks))
+        check(not app.file("call-2-2"), "Cancelled reports reached the manager")
+        app.type("hello again", enter=True)
+        equal(agent_call(app, 2, 2)["input"]["user"], "hello again", "Next brief after Stop")
+        app.press("alt+1")
+        app.expect_shell(shell, where="after cancelling an agent team")
+
+
 @test
 def detach_and_reopen(desk):
     """With no window left, jobs continue and a second launch shows the same session."""

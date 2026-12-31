@@ -17,7 +17,7 @@ pub(super) struct Pending {
 }
 
 impl Editor {
-    pub(super) fn draw_paste_status(&self, p: &mut Paint, r: Rect) -> Rect {
+    pub(in crate::view) fn draw_paste_status(&self, p: &mut Paint, r: Rect) -> Rect {
         let note = if self.paste_failed {
             "Paste failed"
         } else if self.paste.as_ref().is_some_and(|read| read.slow) {
@@ -44,7 +44,8 @@ impl View {
         }
         match self.menu? {
             Menu::Preferences => self.option_filter(),
-            Menu::Commands
+            Menu::Message(_)
+            | Menu::Commands
             | Menu::Shortcuts
             | Menu::Switch
             | Menu::Rename(_)
@@ -128,10 +129,15 @@ impl View {
         let menu = self.menu;
         let Some(field) = self.field() else { return };
         field.paste_failed = false;
+        let message = field.message;
         let task = cx.spawn(async move |_, cx| {
             let text = paste::receive(
                 read,
-                |s| clean_label(&s),
+                if message {
+                    |s| Editor::sanitized(&s, true)
+                } else {
+                    |s| clean_label(&s)
+                },
                 cx,
                 |cx| {
                     let _ = window.update(cx, |view, _, cx| {
@@ -154,7 +160,7 @@ impl View {
                     return;
                 };
                 let len = if field.all { 0 } else { field.text.len() };
-                if text.is_empty() || len + text.len() > 512 {
+                if text.is_empty() || len + text.len() > field.limit() {
                     field.paste_failed = true;
                     return;
                 }

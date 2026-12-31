@@ -16,6 +16,8 @@ macro_rules! icons {
 icons! {
     Left: r#"<path d="m12.5 4.5-5.5 5.5 5.5 5.5"/>"#,
     Right: r#"<path d="m7.5 4.5 5.5 5.5-5.5 5.5"/>"#,
+    Agents: r#"<circle cx="4" cy="10" r="2.15"/><circle cx="15.8" cy="4.5" r="2.15"/><circle cx="15.8" cy="15.5" r="2.15"/><path d="M6.2 10c4.6 0 2.6-5.5 7.45-5.5M6.2 10c4.6 0 2.6 5.5 7.45 5.5"/>"#,
+    Send: r#"<path d="M10 16.7V3.5M4 9.5l6-6 6 6" stroke-width="1.9"/>"#,
     Sessions: r#"<path d="M2 12V5a2 2 0 0 1 2-2h9"/><rect x="5.5" y="6.6" width="12.5" height="10.4" rx="2.6"/>"#,
     Layout: r#"<rect x="1.8" y="2.8" width="16.4" height="14.4" rx="2.8"/><path d="M9 3v14m.5-7h8"/>"#,
     Save: r#"<path d="M3 3h11l3 3v11H3zM6 3v5h7V3M6 17v-5h8v5"/>"#,

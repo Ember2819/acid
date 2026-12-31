@@ -20,6 +20,24 @@ Use the **arrow keys** to choose a terminal. Press **Space** to enlarge it and t
 
 Use **Ctrl+Alt+Enter** or **Shift+click** on a tile to give the terminal its own native window. Press **Ctrl+Alt+Enter** again there to dock it. If the compositor prevents a focus change, focus the main window to complete the move. Placement and floating behavior follow the window manager.
 
+## AI agents
+
+Press **Ctrl+Shift+L** or right-click **+**. Choose **Terminal** for an interactive Codex, Claude Code, OpenCode, Copilot, Pi or Gemini CLI tab. Multi Term uses the executables on your PATH and their existing sign-ins.
+
+Choose **New team** to pick a manager, a worker CLI and one to four workers. Mix Codex and Claude Code as needed. Press **Ctrl+Enter** to create the team. Type in the manager tab and press **Enter** to submit, or **Shift+Enter** for another line. Opening a team makes no model requests. Submitted work uses your providers’ accounts and can incur charges.
+
+```sh
+multi-term --agent claude
+multi-term --team codex --worker claude --workers 2 -s review
+multi-term -s review
+```
+
+From a managed tab, **Ctrl+Shift+L** opens **Team map**. Select any thread to inspect its transcript or send a direct follow-up. The manager can answer directly or dispatch parallel work. Workers can exchange one round of notes before the manager summarizes. A brief can use up to two CLI turns per worker plus two manager turns. Each turn has a 30-minute limit. **Ctrl+C** or the square stop button interrupts the current round.
+
+Teams start read-only. **Edit files** or `--allow-edits` gives workers write access in the same project. The manager remains read-only. Review changes and use trusted projects and CLI configurations. The manager receives the submitted text and worker reports. Multi Term does not forward other terminals’ screen contents or clipboard data automatically.
+
+**Ctrl+Shift+B** detaches a named session. Reconnect with `multi-term -s NAME` to keep the same threads and work in progress. The default session for `--agent claude` is `claude`, and for `--team codex` it is `team-codex`. An existing session always reopens as it was. Use another name or the in-app launcher for a new team. Ending the session or rebooting clears the in-memory team. Each CLI may keep its own history.
+
 ## Everyday controls
 
 Hover over a top tab to [preview the visible terminals](docs/previews.png). Click a preview to switch to it. You can adjust the delay or turn previews off in Preferences.
@@ -29,6 +47,7 @@ Press **F1** to search commands and see the current shortcuts. Open **Keyboard s
 | Action | Default shortcut |
 | --- | --- |
 | Show all terminals | Ctrl+Shift+O |
+| Agent launcher · Team map | Ctrl+Shift+L |
 | Jump to a terminal | Ctrl+Shift+K |
 | New tab · Rename tab | Ctrl+Shift+T · Ctrl+Shift+R |
 | Next tab · Previous tab | Ctrl+Tab · Ctrl+Shift+Tab |

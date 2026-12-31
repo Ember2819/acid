@@ -229,6 +229,17 @@ impl View {
         let old = self.ime.placed.take().map(|old| (old.cell, old.x));
         let theme = p.theme;
         let (cell, area, font, size, bg, fg) = match owner {
+            Some(Owner::Terminal(id)) if desk.member(id).is_some() => {
+                let Some(field) = field else { return };
+                (
+                    field.caret,
+                    field.area,
+                    p.fonts.ui.clone(),
+                    14.,
+                    theme.background,
+                    theme.text(),
+                )
+            }
             Some(Owner::Terminal(id)) => {
                 let Some(surface) = self.surfaces.iter().find(|s| s.id == id) else {
                     return;
@@ -397,12 +408,15 @@ impl EntityInputHandler for View {
             self.dismiss_hover();
             let workspace = self.workspace.clone();
             workspace.update(cx, |desk, cx| match owner {
-                Owner::Terminal(id) => {
+                Owner::Terminal(id) if desk.member(id).is_none() => {
                     if let Some(t) = desk.terms.get_mut(&id) {
                         t.input(text_event(&text, t.mode()));
                     }
                 }
-                Owner::Menu(_) => {
+                Owner::Menu(_) | Owner::Terminal(_) => {
+                    if let Owner::Terminal(id) = owner {
+                        self.show_menu(Menu::Message(id), desk);
+                    }
                     // The text may spell the name of a key, so it cannot be the key as well.
                     let k = Keystroke {
                         modifiers: Default::default(),

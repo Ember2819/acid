@@ -1,4 +1,5 @@
 mod activity;
+mod agents;
 mod bindings;
 mod blueprint;
 mod commands;

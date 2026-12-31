@@ -329,7 +329,6 @@ impl SearchSource {
 
 pub struct Terminal {
     term: Arc<FairMutex<Term<Proxy>>>,
-    tx: EventLoopSender,
     mailbox: Arc<Mailbox>,
     replies: Arc<Replies>,
     master: Option<Arc<File>>,
@@ -339,6 +338,7 @@ pub struct Terminal {
     copy: Option<CopyMode>,
     /// Only the boundary matters. Never store the text typed into a PTY.
     unfinished_input: bool,
+    last_message: Option<crate::agents::Tone>,
     history_limit: usize,
     /// Input held back by a paste which is still being read.
     held: RefCell<Queue<gpui::Task<()>>>,
@@ -366,25 +366,18 @@ impl Terminal {
     /// wait for all interactive shells in parallel, without blocking a close.
     pub fn shutdown(&mut self) -> Option<Weak<()>> {
         drop(self.master.take()?);
+        let tx = self.replies.output.get()?;
         if self.custom_command || replaced(self.pid, self.shell) {
-            let _ = self.tx.send(Msg::Shutdown);
+            let _ = tx.send(Msg::Shutdown);
             return None;
         }
         let token = Arc::new(());
         let done = Arc::downgrade(&token);
-        self.tx.send(Msg::ShutdownShell(token)).ok()?;
+        tx.send(Msg::ShutdownShell(token)).ok()?;
         Some(done)
     }
 
-    pub fn spawn(
-        id: Id,
-        cwd: PathBuf,
-        command: &[String],
-        size: Size,
-        theme: Theme,
-        sender: Sender<Id>,
-    ) -> Result<Self> {
-        crate::resources::terminal()?;
+    fn buffer(id: Id, cwd: PathBuf, size: Size, theme: Theme, sender: Sender<Id>) -> (Self, Proxy) {
         let mailbox = Arc::<Mailbox>::default();
         let replies = Arc::new(Replies {
             output: OnceLock::new(),
@@ -405,11 +398,96 @@ impl Terminal {
             &size,
             proxy.clone(),
         )));
+        let terminal = Self {
+            term,
+            mailbox,
+            replies,
+            master: None,
+            pid: 0,
+            shell: None,
+            cache: None,
+            copy: None,
+            unfinished_input: false,
+            last_message: None,
+            history_limit: 0,
+            held: RefCell::default(),
+            paste_error: None,
+            size,
+            cwd,
+            process: String::new(),
+            title: String::new(),
+            activity: Activity::default(),
+            custom_command: false,
+            exited: None,
+            scroll_pixels: 0.,
+        };
+        (terminal, proxy)
+    }
+
+    /// Headless agents already use stdin/stdout for their CLI protocol.
+    /// Give each one a real Alacritty grid for scrollback, selection, search,
+    /// resize and previews, with no extra shell capable of executing messages.
+    pub fn transcript(id: Id, cwd: PathBuf, size: Size, theme: Theme, sender: Sender<Id>) -> Self {
+        Self::buffer(id, cwd, size, theme, sender).0
+    }
+
+    pub fn is_transcript(&self) -> bool {
+        self.replies.output.get().is_none()
+    }
+
+    pub fn append_message(&mut self, tone: crate::agents::Tone, text: &str) {
+        use crate::agents::Tone;
+        debug_assert!(self.is_transcript());
+        let style = match tone {
+            Tone::Heading => "\x1b[1;36m",
+            Tone::You => "\x1b[1;34mYou\x1b[0m  ",
+            Tone::Message => "\x1b[0m",
+            Tone::Note => "\x1b[2m",
+            Tone::Error => "\x1b[31m",
+        };
+        let mut line = String::with_capacity(text.len() + 40);
+        // Leave the cursor at the end of the reply. Even a tiny float
+        // should show text instead of two empty trailing rows.
+        if let Some(last) = self.last_message.replace(tone) {
+            line.push_str("\r\n");
+            if !matches!(last, Tone::Heading) && !matches!((last, tone), (Tone::Note, Tone::Note)) {
+                line.push_str("\r\n");
+            }
+        }
+        line.push_str("\x1b[?25l");
+        line.push_str(style);
+        // Only app-owned formatting reaches the parser. A tool's answer must
+        // never set a title, send a reply, alter the clipboard or erase history.
+        for ch in text.chars() {
+            match ch {
+                '\n' => line.push_str("\r\n"),
+                '\t' => line.push_str("    "),
+                c if !c.is_control() => line.push(c),
+                _ => {}
+            }
+        }
+        line.push_str("\x1b[0m");
+        let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+        parser.advance(&mut *self.term.lock(), line.as_bytes());
+        self.cache = None;
+        self.mailbox.revision.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn spawn(
+        id: Id,
+        cwd: PathBuf,
+        command: &[String],
+        size: Size,
+        theme: Theme,
+        sender: Sender<Id>,
+    ) -> Result<Self> {
+        crate::resources::terminal()?;
+        let (mut terminal, proxy) = Self::buffer(id, cwd, size, theme, sender);
         let shell = command
             .split_first()
             .map(|(bin, args)| tty::Shell::new(bin.clone(), args.to_vec()));
         let options = tty::Options {
-            working_directory: Some(cwd.clone()),
+            working_directory: Some(terminal.cwd.clone()),
             shell,
             env: [
                 ("TERM".into(), "xterm-256color".into()),
@@ -436,51 +514,36 @@ impl Terminal {
                 }
             })
             .map_err(|e| anyhow!("Cannot start another terminal reader · {e}"))?;
-        let pty = tty::new(&options, size.winsize(), id)
-            .map_err(|err| anyhow!("Could not start a terminal in {} · {err}", cwd.display()))?;
+        let pty = tty::new(&options, size.winsize(), id).map_err(|err| {
+            anyhow!(
+                "Could not start a terminal in {} · {err}",
+                terminal.cwd.display()
+            )
+        })?;
         let pid = pty.child().id();
         let master = Arc::new(pty.file().try_clone()?);
         let shell = exe_id(pid);
         if command.is_empty()
             && let Some(executable) = shell
         {
-            let _ = mailbox.shell.set(InteractiveShell {
+            let _ = terminal.mailbox.shell.set(InteractiveShell {
                 master: Arc::downgrade(&master),
                 pid,
                 executable,
             });
         }
-        let driver = EventLoop::new(term.clone(), proxy, pty, true, false)?;
+        let driver = EventLoop::new(terminal.term.clone(), proxy, pty, true, false)?;
         let tx = driver.channel();
         // A TUI may query the terminal before even the first GPUI frame.
         // Connect the writer before the parser can consume the first byte.
-        replies.output.get_or_init(|| tx.clone());
+        terminal.replies.output.get_or_init(|| tx);
         start
             .send(driver)
             .map_err(|_| anyhow!("Terminal reader stopped during startup"))?;
-        let mut terminal = Self {
-            term,
-            tx,
-            mailbox,
-            replies,
-            master: Some(master),
-            pid,
-            shell,
-            cache: None,
-            copy: None,
-            unfinished_input: false,
-            history_limit: 0,
-            held: RefCell::default(),
-            paste_error: None,
-            size,
-            cwd,
-            process: String::new(),
-            title: String::new(),
-            activity: Activity::default(),
-            custom_command: !command.is_empty(),
-            exited: None,
-            scroll_pixels: 0.,
-        };
+        terminal.master = Some(master);
+        terminal.pid = pid;
+        terminal.shell = shell;
+        terminal.custom_command = !command.is_empty();
         terminal.refresh_process();
         Ok(terminal)
     }
@@ -616,8 +679,10 @@ impl Terminal {
             self.mailbox.revision.fetch_add(1, Ordering::Release);
         }
         self.cache = None;
-        if self.master.is_some() {
-            let _ = self.tx.send(Msg::Resize(size.winsize()));
+        if self.master.is_some()
+            && let Some(tx) = self.replies.output.get()
+        {
+            let _ = tx.send(Msg::Resize(size.winsize()));
         }
     }
 
@@ -753,7 +818,7 @@ impl Terminal {
     }
 
     pub fn label(&self) -> &str {
-        if short_title(&self.title) {
+        if short_title(&self.title) || (self.is_transcript() && visible_label(&self.title)) {
             &self.title
         } else if self.process.is_empty() {
             "Terminal"
@@ -795,8 +860,11 @@ impl Terminal {
             Input::Paste(text, _) => encode_paste(text, self.mode()),
             Input::Typed(bytes) | Input::Report(bytes) => bytes,
         };
-        if self.master.is_some() && !bytes.is_empty() {
-            let _ = self.tx.send(Msg::Input(bytes.into()));
+        if self.master.is_some()
+            && !bytes.is_empty()
+            && let Some(tx) = self.replies.output.get()
+        {
+            let _ = tx.send(Msg::Input(bytes.into()));
         }
     }
 
@@ -1331,6 +1399,21 @@ stty sane; read -r _"#);
         assert!(t.contains("BOUNDED"));
         assert!(t.contains("5]11;rgb:1313/1616/1d1d1typed"));
         t.input(b"\r".to_vec());
+    }
+
+    #[test]
+    fn transcripts_cannot_execute_terminal_controls_or_write_the_clipboard() {
+        let (tx, _rx) = async_channel::unbounded();
+        let mut t = Terminal::transcript(5, "/tmp".into(), Size::default(), Theme::default(), tx);
+        t.append_message(crate::agents::Tone::Heading, "Manager");
+        t.append_message(
+            crate::agents::Tone::Message,
+            "\x1b[2J\x1b]2;overridden\x07\x1b]52;c;YQ==\x07\nReview complete",
+        );
+        let changes = t.take_changes();
+        assert!(changes.title.is_none() && changes.clipboard.is_none());
+        assert!(t.contains("Manager") && t.contains("Review complete"));
+        assert!(t.is_transcript() && !t.accepts_paste() && !t.busy());
     }
 
     #[test]

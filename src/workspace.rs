@@ -26,6 +26,7 @@ use crate::{
     viewport::Viewport,
 };
 
+mod agents;
 mod caption;
 mod documents;
 
@@ -33,6 +34,8 @@ pub use documents::Documents;
 
 pub struct Workspace {
     pub layout: Layout,
+    pub teams: Vec<crate::agents::Team>,
+    pub interactive_agents: HashMap<Id, crate::agents::Provider>,
     pub terms: HashMap<Id, Terminal>,
     closing: Vec<Weak<()>>,
     pub main: Option<AnyWindowHandle>,
@@ -81,6 +84,7 @@ pub struct Workspace {
 /// has successfully created the native surface and its renderer.
 pub enum Startup {
     Layout(Blueprint),
+    Agent(crate::agents::Start),
     Tabs { count: usize, command: Vec<String> },
 }
 
@@ -92,6 +96,7 @@ impl Workspace {
     ) -> Result<(Entity<Self>, Startup)> {
         let startup = match opts.layout {
             Some(name) => Startup::Layout(Blueprint::load(&name)?),
+            None if opts.agent.is_some() => Startup::Agent(opts.agent.unwrap()),
             None => Startup::Tabs {
                 count: opts.count,
                 command: opts.command,
@@ -117,6 +122,8 @@ impl Workspace {
             previews,
             bindings,
             layout: Layout::default(),
+            teams: Vec::new(),
+            interactive_agents: HashMap::new(),
             terms: HashMap::new(),
             closing: Vec::new(),
             main: None,
@@ -173,10 +180,18 @@ impl Workspace {
             })
             .detach();
             cx.on_app_quit(|desk, cx| {
+                let jobs: Vec<_> = desk
+                    .teams
+                    .iter_mut()
+                    .filter_map(|t| t.running.take())
+                    .collect();
                 let mut closing = std::mem::take(&mut desk.closing);
                 closing.extend(desk.terms.values_mut().filter_map(Terminal::shutdown));
                 let executor = cx.background_executor().clone();
                 async move {
+                    for job in jobs {
+                        job.cancel().await;
+                    }
                     // Bound the whole session, regardless of the number of panes.
                     let end = Instant::now() + Duration::from_millis(100);
                     while closing.iter().any(|reader| reader.strong_count() > 0)
@@ -203,6 +218,9 @@ impl Workspace {
             Startup::Layout(saved) => {
                 let stage = self.stage_layout(saved, viewport, Default::default());
                 self.append_layout(stage()?);
+            }
+            Startup::Agent(agent) => {
+                self.start_agent(agent, self.directory.clone(), viewport)?;
             }
             Startup::Tabs { count, command } => {
                 crate::resources::batch(count)?;
@@ -361,7 +379,7 @@ impl Workspace {
         .detach();
     }
 
-    pub fn add(&mut self, split: Option<Axis>, viewport: Viewport) -> Result<Id> {
+    pub fn new_directory(&mut self) -> PathBuf {
         let mut cwd = self.directory.clone();
         if self.settings.inherit_directory {
             let parent = self.terms.get_mut(&self.layout.focused()).unwrap();
@@ -373,6 +391,11 @@ impl Workspace {
         if !cwd.is_dir() {
             cwd = std::env::home_dir().unwrap_or_else(|| "/".into());
         }
+        cwd
+    }
+
+    pub fn add(&mut self, split: Option<Axis>, viewport: Viewport) -> Result<Id> {
+        let cwd = self.new_directory();
         let id = self.next_id;
         self.next_id += 1;
         let size = if let Some(axis) = split {
@@ -413,6 +436,7 @@ impl Workspace {
     }
 
     pub fn close(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.remove_agent(id, cx);
         if let Some(mut terminal) = self.terms.remove(&id)
             && let Some(reader) = terminal.shutdown()
         {
@@ -498,12 +522,15 @@ impl Workspace {
             return false;
         };
         let changes = term.take_changes();
-        let custom_command = term.custom_command;
+        let custom_command = term.custom_command && !self.interactive_agents.contains_key(&id);
         let interrupted = changes.exit && term.interrupted_input();
+        let agent_failed = self.interactive_agents.contains_key(&id)
+            && term.exited.is_some_and(|status| !status.success());
         let command_status = term.exited.filter(|_| custom_command);
         let visible = self.visible.contains(&id) || self.detached.contains_key(&id);
         let mut repaint = changes.bell && term.activity.ring();
         if let Some(title) = changes.title
+            && !term.is_transcript()
             && title != term.title
         {
             term.title = title;
@@ -523,6 +550,11 @@ impl Workspace {
             }
         }
         if changes.exit {
+            // Keep launch and sign-in errors readable even when the agent
+            // exits before the first frame. A shortcut is not a session's -e.
+            if agent_failed {
+                return true;
+            }
             if let Some(status) = command_status {
                 let code = status
                     .code()

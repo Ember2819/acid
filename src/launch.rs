@@ -9,7 +9,10 @@
 //! returns one byte once the UI has handled the request or the session has
 //! reported why it can't. If the owner exits before answering, a launch can
 //! start the session itself.
-use crate::blueprint::Blueprint;
+use crate::{
+    agents::{Provider, Setup, Start},
+    blueprint::Blueprint,
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
@@ -45,11 +48,19 @@ Usage: multi-term [OPTIONS] [-- COMMAND [ARGS...]]
   -d, --directory DIR  Initial working directory for a new session
   -t, --tabs N         Start a new session with N shells
   -o, --overview       Start in the live overview
+      --agent NAME     Open an interactive CLI (codex, claude, opencode, copilot, pi, gemini)
+      --team NAME      Start a manager and workers using codex or claude
+      --workers N      Use 1 to 4 workers (default 2)
+      --worker NAME    Worker CLI for --team (defaults to the manager CLI)
+      --allow-edits    Let managed workers edit this project (default read-only)
       --ephemeral      Start independently, exit when the last window closes
       --hold           Keep a command's output open after the program exits
   -e, -- COMMAND ...   Run a program independently and return its exit status
   -V, --version        Print the version
   -h, --help           Show this message
+
+Agent sessions default to the CLI name, or team-CLI for a managed team.
+Use -s NAME for another session. Ctrl+Shift+L opens agents in a running window.
 
 A layout opens fresh shells in its saved folders. If the session is running,
 the same command reconnects to it and leaves its terminals alone.
@@ -76,6 +87,7 @@ pub struct Options {
     pub ephemeral: bool,
     pub hold: bool,
     pub command: Vec<String>,
+    pub agent: Option<Start>,
 }
 
 #[derive(Debug)]
@@ -126,6 +138,10 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
     let mut ephemeral = false;
     let mut hold = false;
     let mut command = Vec::new();
+    let mut agent = None;
+    let mut worker: Option<Provider> = None;
+    let mut workers = None;
+    let mut edits = false;
     while let Some(arg) = args.next() {
         // Long options also accept --option=value.
         let bytes = arg.as_bytes();
@@ -168,6 +184,28 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
                         .context("Choose between 1 and 128 initial tabs")?,
                 );
             }
+            b"--team" | b"--agent" => {
+                ensure!(agent.is_none(), "Choose one of --agent or --team");
+                let provider: Provider = text(value("an agent CLI")?)?.parse()?;
+                agent = Some(if flag == b"--agent" {
+                    Start::Interactive(provider)
+                } else {
+                    Start::Team(Setup {
+                        manager: provider,
+                        worker: provider,
+                        ..Setup::default()
+                    })
+                });
+            }
+            b"--worker" => worker = Some(text(value("a worker CLI")?)?.parse()?),
+            b"--workers" => {
+                workers = Some(
+                    text(value("a worker count")?)?
+                        .parse::<usize>()
+                        .context("Expected a worker count")?,
+                )
+            }
+            b"--allow-edits" => edits = true,
             b"-o" | b"--overview" => overview = true,
             b"--ephemeral" => ephemeral = true,
             b"--hold" => hold = true,
@@ -193,6 +231,29 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
         !hold || !command.is_empty(),
         "Use --hold with -- COMMAND or -e COMMAND"
     );
+    if let Some(Start::Team(ref mut setup)) = agent {
+        setup.worker = worker.unwrap_or(setup.manager);
+        setup.count = workers.unwrap_or(setup.count);
+        setup.edits = edits;
+        setup.validate()?;
+    } else {
+        ensure!(
+            worker.is_none() && workers.is_none() && !edits,
+            "Use --workers, --worker and --allow-edits with --team"
+        );
+    }
+    if agent.is_some() {
+        if name.is_none() {
+            name = agent.map(|start| match start {
+                Start::Interactive(provider) => provider.command().to_owned(),
+                Start::Team(setup) => format!("team-{}", setup.manager.command()),
+            });
+        }
+        ensure!(
+            command.is_empty() && count.is_none() && layout.is_none(),
+            "Use --agent or --team without a command, --tabs or --layout"
+        );
+    }
     if let Some(saved) = &layout {
         ensure!(
             directory.is_none() && count.is_none() && command.is_empty(),
@@ -226,6 +287,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
         ephemeral,
         hold,
         command,
+        agent,
     }))
 }
 
@@ -731,6 +793,7 @@ mod tests {
             ephemeral: false,
             hold: false,
             command: vec![],
+            agent: None,
         }
     }
 
@@ -1226,6 +1289,43 @@ line
         match parse(args).unwrap() {
             Action::Run(options) => options,
             action => panic!("{action:?}"),
+        }
+    }
+
+    #[test]
+    fn agent_launches_are_explicit_and_bounded() {
+        let a = run(&["--agent", "claude"]);
+        assert_eq!(a.name, "claude");
+        assert_eq!(a.agent, Some(Start::Interactive(Provider::Claude)));
+        let b = run(&[
+            "--team=codex",
+            "--worker",
+            "claude",
+            "--workers=4",
+            "--allow-edits",
+        ]);
+        assert_eq!(b.name, "team-codex");
+        assert_eq!(
+            b.agent,
+            Some(Start::Team(Setup {
+                manager: Provider::Codex,
+                worker: Provider::Claude,
+                count: 4,
+                edits: true
+            }))
+        );
+        assert_eq!(run(&["--team", "claude", "-s", "demo"]).name, "demo");
+        for args in [
+            &["--agent", "bad program"][..],
+            &["--team", "pi"],
+            &["--team", "codex", "--workers", "0"],
+            &["--team", "claude", "--workers", "5"],
+            &["--agent", "claude", "--allow-edits"],
+            &["--agent", "codex", "--", "sh"],
+            &["--team", "codex", "--agent", "claude"],
+            &["--workers", "1"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
         }
     }
 

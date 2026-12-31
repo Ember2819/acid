@@ -120,6 +120,20 @@ impl View {
             self.select_match(ids, desk);
         }
         let selected = self.selected(desk);
+        if let Some(Menu::Message(id)) = self.menu
+            && (id != selected
+                || desk.member(id).is_none()
+                || matches!(self.mode, Mode::Grid(_))
+                || (self.single.is_none() && desk.detached.contains_key(&id)))
+        {
+            self.hide_menu(desk);
+        }
+        self.agents
+            .drafts
+            .retain(|id, _| desk.member(*id).is_some());
+        self.agents
+            .layouts
+            .retain(|id, _| desk.member(*id).is_some());
         let held = p.window.is_window_active() && self.holding(desk);
         let focused = p.window.is_window_active()
             && !held
@@ -583,7 +597,22 @@ impl View {
         if filtered {
             self.draw_filter(Rect::new(x + 38., y, end - x - 79., 32.), desk, p);
         } else {
-            let nav = Rect::new(x + 38., y, (bar.w - 2. * x - 205.).clamp(46., 230.), 32.);
+            let room = if bar.w > 380. { 39. } else { 0. };
+            if room > 0. {
+                self.tool(
+                    p,
+                    Action::Agents,
+                    Icon::Agents,
+                    Rect::new(end - 104., y, 32., 32.),
+                    18.,
+                );
+            }
+            let nav = Rect::new(
+                x + 38.,
+                y,
+                (bar.w - 2. * x - 205. - room).clamp(46., 230.),
+                32.,
+            );
             let width = p.text(nav, &desk.name, 15., W::SEMIBOLD, theme.text());
             let count = desk.terms.len();
             let label = if count == 1 {
@@ -595,7 +624,7 @@ impl View {
             let here = &desk.terms[&desk.layout.focused()];
             if count > 1 && desk.terms.values().all(|t| t.cwd == here.cwd) {
                 let folder = here.path();
-                let available = end - x - 117. - p.measure(&label, 13., W::NORMAL);
+                let available = end - x - 117. - room - p.measure(&label, 13., W::NORMAL);
                 if !folder.is_empty() && p.measure(&folder, 13., W::NORMAL) <= available {
                     x += p.text(
                         Rect::new(x, y, available, 32.),
@@ -607,10 +636,10 @@ impl View {
                     shared_folder = Some(folder);
                 }
             }
-            if end - x > 170. {
+            if end - x > 170. + room {
                 p.round(Rect::new(x, nav.cy() - 7., 1., 14.), 0., theme.ink(0.2));
                 p.text(
-                    Rect::new(x + 15., y, end - x - 102., 32.),
+                    Rect::new(x + 15., y, end - x - 102. - room, 32.),
                     &label,
                     13.,
                     W::NORMAL,
@@ -726,7 +755,10 @@ impl View {
         let exited = desk.terms[&id].exited;
         // A held command has no live PTY to reflow. Give its status a final
         // line of its own so even the last line of output can be selected.
-        let footer = if full && !detached && exited.is_some() && target.h - header >= 96. {
+        let managed = desk.member(id).is_some();
+        let footer = if managed && full && !detached {
+            self.agent_footer_height(id, target.w, target.h - header, p)
+        } else if full && !detached && exited.is_some() && target.h - header >= 96. {
             32.
         } else {
             0.
@@ -926,6 +958,10 @@ impl View {
             }
             self.hit(Target::Pane(id), Rect::new(r.x, r.y, r.w, r.h - footer));
             self.hit(Target::Header(id), head);
+            if managed && footer > 0. && !animate {
+                let strip = Rect::new(r.x, r.bottom() - footer, r.w, footer);
+                self.draw_agent_footer(id, strip, active, desk, p);
+            }
             if !animate && self.menu.is_none() {
                 let term = &desk.terms[&id];
                 let cursor = (screen.cursor.1 + 1) as f32 * sized.height;
@@ -1189,7 +1225,8 @@ impl View {
             return;
         };
         let (label, fixed) = match action {
-            Action::New => ("New tab", None),
+            Action::New => ("New tab · Right-click for agents", None),
+            Action::Agents => ("Agents and teams", None),
             Action::Commands => ("Commands", None),
             Action::Overview if self.mode != Mode::Tabs => ("Return to tabs", Some("Esc")),
             Action::Overview => ("All terminals", None),

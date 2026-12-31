@@ -1,3 +1,4 @@
+mod agents;
 mod arrange;
 mod catalog;
 mod controls;
@@ -84,6 +85,8 @@ impl Hold {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
+    Agents,
+    Message(Id),
     Commands,
     Shortcuts,
     Record,
@@ -104,6 +107,7 @@ enum Menu {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
+    Agent(agents::Hit),
     Action(Action),
     PaneAction(Id, Action),
     Tab(Id),
@@ -151,7 +155,7 @@ impl Target {
 
     fn cursor(self) -> CursorStyle {
         match self {
-            Self::Pane(_) => CursorStyle::IBeam,
+            Self::Pane(_) | Self::Agent(agents::Hit::Compose(_)) => CursorStyle::IBeam,
             Self::Header(_)
             | Self::Move
             | Self::Strip
@@ -277,6 +281,7 @@ struct View {
     preferences: Option<preferences::Original>,
     recorder: Option<shortcuts::Recorder>,
     edit: menu::Editor,
+    agents: agents::Ui,
     filter_origin: Option<Id>,
     paused_filter: Option<grid_find::PausedFilter>,
     ime: ime::Composition,
@@ -389,6 +394,7 @@ impl View {
             preferences: None,
             recorder: None,
             edit: menu::Editor::default(),
+            agents: agents::Ui::default(),
             filter_origin: None,
             paused_filter: None,
             ime: ime::Composition::default(),

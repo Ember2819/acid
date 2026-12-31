@@ -404,6 +404,15 @@ impl View {
             Rect::new(track.right() + shift + 5., y, 32., 32.),
             17.,
         );
+        if right - track.right() - shift >= 78. {
+            self.tool(
+                p,
+                Action::Agents,
+                Icon::Agents,
+                Rect::new(track.right() + shift + 40., y, 32., 32.),
+                18.,
+            );
+        }
         // Both highlight and tabs are animated in track coordinates. Translating
         // them by the same scroll offset keeps the highlight behind its label.
         // The rail itself fades in after the overview. Only a new tab slides.
@@ -562,6 +571,7 @@ impl View {
             (Action::Split(Axis::Columns), Icon::Columns),
             (Action::Overview, Icon::Grid),
             (Action::Commands, Icon::More),
+            (Action::Agents, Icon::Agents),
         ]
         .into_iter()
         .enumerate()

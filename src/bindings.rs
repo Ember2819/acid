@@ -33,6 +33,8 @@
 //!   (ctrl-shift-tab, ctrl-pageup), `move-tab-left` (ctrl-shift-pageup), `move-tab-right`
 //!   (ctrl-shift-pagedown), `rename-tab` (ctrl-shift-r), `tab-1` to `tab-9` (alt-1 to alt-9),
 //!   `toggle-sidebar` (ctrl-shift-s)
+//! - Agents: `agents` (ctrl-shift-l), `new-team`, `manager`, `codex`, `claude`, `opencode`,
+//!   `copilot`, `pi`, `gemini`
 //! - Panes: `split-right` (ctrl-shift-d), `split-down` (ctrl-shift-e), `zoom-pane`
 //!   (ctrl-shift-enter), `balance-splits` (ctrl-shift-i), `move-to-new-tab` (ctrl-shift-y),
 //!   `join-next-tab` (ctrl-shift-j), `resize-left`, `resize-down`, `resize-up`, `resize-right`
@@ -58,6 +60,7 @@ use toml_edit::Document;
 pub mod rebind;
 
 use crate::{
+    agents::Provider,
     commands::{Action, Command},
     layout::{Axis, Edge},
 };
@@ -80,6 +83,15 @@ pub struct Bindings(Vec<(Keystroke, Binding)>);
 
 const ACTIONS: &[(&str, Action)] = &[
     ("new-tab", Action::New),
+    ("agents", Action::Agents),
+    ("new-team", Action::NewTeam),
+    ("manager", Action::Manager),
+    ("codex", Action::StartAgent(Provider::Codex)),
+    ("claude", Action::StartAgent(Provider::Claude)),
+    ("opencode", Action::StartAgent(Provider::OpenCode)),
+    ("copilot", Action::StartAgent(Provider::Copilot)),
+    ("pi", Action::StartAgent(Provider::Pi)),
+    ("gemini", Action::StartAgent(Provider::Gemini)),
     ("next-tab", Action::Next),
     ("previous-tab", Action::Previous),
     ("move-tab-left", Action::MoveLeft),
@@ -132,6 +144,7 @@ const ACTIONS: &[(&str, Action)] = &[
 /// test keeps the two in step.
 const STANDARD: &[(&str, Action)] = &[
     ("ctrl-shift-t", Action::New),
+    ("ctrl-shift-l", Action::Agents),
     ("ctrl-tab", Action::Next),
     ("ctrl-pagedown", Action::Next),
     ("ctrl-shift-tab", Action::Previous),

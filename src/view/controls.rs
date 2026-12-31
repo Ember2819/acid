@@ -99,7 +99,11 @@ impl View {
         if self.single.is_some()
             && matches!(
                 action,
-                New | Overview
+                New | Agents
+                    | StartAgent(_)
+                    | NewTeam
+                    | Manager
+                    | Overview
                     | Split(_)
                     | BreakOut
                     | JoinNext
@@ -129,6 +133,7 @@ impl View {
         {
             return;
         }
+        self.save_draft();
         self.cancel_field_paste();
         self.dismiss_hover();
         self.drag = None;
@@ -152,6 +157,17 @@ impl View {
             Self::bring_here(id, desk, cx);
         }
         match action {
+            Agents | NewTeam => self.open_launcher(action == NewTeam, desk),
+            StartAgent(provider) => {
+                self.start_agent(crate::agents::Start::Interactive(provider), w, desk)
+            }
+            Manager => {
+                if let Some(t) = desk.team(id).or_else(|| desk.teams.last()) {
+                    self.open_member(t.manager(), desk, cx);
+                } else {
+                    self.open_launcher(true, desk);
+                }
+            }
             New | Split(_) => {
                 let split = if let Split(axis) = action {
                     Some(axis)
@@ -335,6 +351,22 @@ impl View {
             Paste if desk.terms[&id].copy_status().is_some() => {
                 self.flash("Leave copy mode to paste", cx);
             }
+            Paste if desk.member(id).is_some() => {
+                if matches!(self.mode, Mode::Grid(_)) {
+                    self.lift(id, desk, cx);
+                }
+                self.show_menu(Menu::Message(id), desk);
+                self.menu_key(
+                    &Keystroke {
+                        modifiers: gpui::Modifiers::control(),
+                        key: "v".into(),
+                        key_char: None,
+                    },
+                    w,
+                    desk,
+                    cx,
+                );
+            }
             Paste => {
                 if desk.paste(id, Selection::Clipboard, cx) && matches!(self.mode, Mode::Grid(_)) {
                     self.lift(id, desk, cx);
@@ -373,7 +405,7 @@ impl View {
                 desk.reduced_motion = !desk.reduced_motion;
             }
             Close => {
-                if desk.terms[&id].busy() {
+                if desk.busy(id) {
                     self.show_menu(Menu::Confirm(id), desk);
                 } else {
                     desk.close(id, cx);
@@ -445,6 +477,38 @@ impl View {
                 }
                 self.repeats.mute();
                 return;
+            }
+            if let Some(Menu::Message(owner)) = self.menu {
+                // Drafts follow their own pane. An ordinary workspace shortcut
+                // can still switch tabs, pop out, search, or stop a session.
+                if owner != id || desk.member(id).is_none() {
+                    self.hide_menu(desk);
+                    self.repeats.mute();
+                    return;
+                }
+                let shortcut = match desk.bindings.resolve(k) {
+                    Binding::Default => shortcut(k),
+                    Binding::Action(a) => Some(a),
+                    Binding::Tab(n) => Some(Action::TabAt(n)),
+                    Binding::Pass => None,
+                };
+                if shortcut.is_some_and(|action| action != Action::Paste)
+                    || matches!(key, "pageup" | "pagedown")
+                {
+                    self.hide_menu(desk);
+                } else if shortcut == Some(Action::Paste) {
+                    self.menu_key(
+                        &Keystroke {
+                            modifiers: gpui::Modifiers::control(),
+                            key: "v".into(),
+                            key_char: None,
+                        },
+                        w,
+                        desk,
+                        cx,
+                    );
+                    return;
+                }
             }
             if let Some(before) = self.menu {
                 self.menu_key(k, w, desk, cx);
@@ -607,6 +671,27 @@ impl View {
                 // brings a pane back. Keep the mirror visibly read-only.
                 self.repeats.mute();
                 self.flash("Click the pane to bring it here", cx);
+                return;
+            }
+            if desk.member(id).is_some() && desk.terms[&id].copy_status().is_none() {
+                let scroll = match key {
+                    "pageup" => Some(Scroll::PageUp),
+                    "pagedown" => Some(Scroll::PageDown),
+                    "home" if m.shift => Some(Scroll::Top),
+                    "end" if m.shift => Some(Scroll::Bottom),
+                    _ => None,
+                };
+                if let Some(scroll) = scroll {
+                    desk.terms.get_mut(&id).unwrap().scroll(scroll);
+                } else if key == "c" && m == gpui::Modifiers::control() {
+                    desk.stop_team(id, cx);
+                } else if key != "escape" {
+                    self.show_menu(Menu::Message(id), desk);
+                    self.menu_key(k, w, desk, cx);
+                    if self.menu.is_none() {
+                        self.repeats.mute();
+                    }
+                }
                 return;
             }
             let t = desk.terms.get_mut(&id).unwrap();
@@ -776,9 +861,19 @@ impl View {
         if self.restoring.is_some() && !matches!(target, Target::Dismiss | Target::Cancel) {
             return;
         }
-        self.cancel_field_paste();
+        if !matches!(target, Target::Agent(agents::Hit::Submit(_))) {
+            self.cancel_field_paste();
+        }
         let workspace = self.workspace.clone();
         workspace.update(cx, |desk, cx| {
+            if matches!(self.menu, Some(Menu::Message(_)))
+                && !matches!(
+                    target,
+                    Target::Agent(agents::Hit::Submit(_) | agents::Hit::Compose(_))
+                )
+            {
+                self.hide_menu(desk);
+            }
             if desk.terms.is_empty() {
                 return;
             }
@@ -877,10 +972,7 @@ impl View {
                 };
                 let id = tab.active;
                 // Closing a tab in the background is no reason to leave this one.
-                if button == MouseButton::Middle
-                    && id != desk.layout.focused()
-                    && !desk.terms[&id].busy()
-                {
+                if button == MouseButton::Middle && id != desk.layout.focused() && !desk.busy(id) {
                     desk.close(id, cx);
                     return;
                 }
@@ -910,6 +1002,10 @@ impl View {
                 }
                 return;
             }
+            if button == MouseButton::Right && target == Target::Action(Action::New) {
+                self.invoke(Action::Agents, w, desk, cx);
+                return;
+            }
             if button == MouseButton::Right
                 && let Target::Header(id) | Target::Thumbnail(id) = target
             {
@@ -926,6 +1022,12 @@ impl View {
                 return;
             }
             match target {
+                Target::Agent(hit) => {
+                    self.agent_click(hit, w, desk, cx);
+                    if let agents::Hit::Compose(id) = hit {
+                        self.place_agent_caret(id, x, y);
+                    }
+                }
                 Target::ScrollTabs(forward) => {
                     let step = if forward {
                         self.tab_step
@@ -1377,7 +1479,7 @@ impl View {
             cx.notify();
             return;
         }
-        if self.menu.is_some() {
+        if self.menu.is_some() && !matches!(self.menu, Some(Menu::Message(_))) {
             self.menu_scroll.scroll(&mut self.choice, -dominant);
             cx.notify();
             return;
