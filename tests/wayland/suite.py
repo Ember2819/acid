@@ -348,6 +348,20 @@ def held_shortcuts_are_single_actions(desk):
 
 
 @test
+def held_eof_stops_when_the_shell_exits(desk):
+    """A held Ctrl+D ends one shell, never the one that receives focus next."""
+    app = desk.app("--tabs", "3")
+    first, second, third = app.launch()
+    app.press("ctrl+shift+d")
+    split = app.wait_shells(4)[-1]
+    app.wait_selected(split)
+    for expected in ([first, second, third], [second, third]):
+        desk.wtype("-M", "ctrl", "-P", "d", "-s", "1000", "-p", "d", "-m", "ctrl")
+        equal(app.wait_shells(len(expected)), expected, "Surviving shells after Ctrl+D")
+        app.expect_shell(expected[0], where="after a held Ctrl+D")
+
+
+@test
 def detach_and_reopen(desk):
     """With no window left, jobs continue and a second launch shows the same session."""
     app = desk.app("--tabs", "2")

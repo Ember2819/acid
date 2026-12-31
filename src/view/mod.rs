@@ -247,6 +247,8 @@ struct View {
     zoomed: bool,
     pty_focus: Option<Id>,
     repeats: crate::copy_mode::Repeats,
+    /// Repeats belong to the pane that received the original keystroke.
+    key_recipient: Option<Id>,
     pressed: std::collections::HashMap<String, Id>,
     modifiers: gpui::Modifiers,
     mouse_cell: Option<(Id, usize, usize)>,
@@ -350,6 +352,7 @@ impl View {
             zoomed: false,
             pty_focus: None,
             repeats: Default::default(),
+            key_recipient: None,
             pressed: Default::default(),
             modifiers: Default::default(),
             mouse_cell: None,

@@ -348,6 +348,9 @@ impl View {
         let press = self
             .repeats
             .down(&event.keystroke.key, event.is_held, Instant::now());
+        if press == Press::New {
+            self.key_recipient = None;
+        }
         if press == Press::Muted {
             cx.stop_propagation();
             return;
@@ -364,6 +367,15 @@ impl View {
             let key = k.key.as_str();
             let id = self.selected(desk);
             if !desk.terms.contains_key(&id) {
+                return;
+            }
+            // Typing into a terminal must never confirm a dialog or act on a
+            // different shell when focus moves before the key is released.
+            if press == Press::Repeat
+                && let Some(original) = self.key_recipient
+                && (original != id || self.menu.is_some() || matches!(self.mode, Mode::Grid(_)))
+            {
+                self.repeats.mute();
                 return;
             }
             if let Some(before) = self.menu {
@@ -529,6 +541,12 @@ impl View {
                     _ => {}
                 }
             }
+            // Conversely a key first pressed in the UI stays there.
+            if press == Press::Repeat && self.key_recipient.is_none() {
+                self.repeats.mute();
+                return;
+            }
+            self.key_recipient = Some(id);
             let mode = t.mode();
             let bytes = key_event(k, mode, event.is_held, false);
             if !bytes.is_empty() && mode.contains(TermMode::REPORT_EVENT_TYPES) {
