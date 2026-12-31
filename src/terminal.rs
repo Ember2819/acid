@@ -612,16 +612,20 @@ impl Terminal {
         self.master.is_some() && self.copy.is_none()
     }
 
+    pub fn paste_queue_full(&self) -> bool {
+        self.held.borrow().full()
+    }
+
     /// Reserve the place of a paste whose text `start` is about to read. Dropping the task, or
     /// this terminal, cancels it.
-    pub fn wait_for_paste(&mut self, start: impl FnOnce(Ticket) -> gpui::Task<()>) {
-        if self.held.get_mut().full() {
-            self.paste_error = Some("Too many pending pastes");
-            return;
-        }
+    pub fn wait_for_paste(
+        &mut self,
+        selection: crate::paste::Selection,
+        start: impl FnOnce(Ticket) -> gpui::Task<()>,
+    ) {
         self.paste_error = None;
         self.prepare_input();
-        self.held.get_mut().wait(start);
+        self.held.get_mut().wait(selection, start);
     }
 
     /// The text arrived. It was accepted before copy mode, if that is active by now.

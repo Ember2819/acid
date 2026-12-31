@@ -1,7 +1,7 @@
 //! Pastes arrive when the program that owns the clipboard sends them, which may take seconds or
 //! never happen. Meanwhile every pane stays usable, and whatever is typed into the pane that
 //! waits is held back, so that it still follows the text it was typed after.
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, path::PathBuf, time::Duration};
 
 use gpui::{ClipboardItem, ClipboardReadError, Context, Task};
 use smol::future;
@@ -12,17 +12,55 @@ use crate::{input::clean_paste, layout::Id, workspace::Workspace};
 const NOTICE: Duration = Duration::from_millis(500);
 
 pub type Read = Task<Result<Option<ClipboardItem>, ClipboardReadError>>;
-pub type Ticket = u64;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ticket {
+    sequence: u64,
+    selection: Selection,
+}
+
+impl Ticket {
+    pub fn message(self) -> &'static str {
+        if self.selection == Selection::Files {
+            "Waiting for file paths"
+        } else {
+            "Waiting for clipboard"
+        }
+    }
+}
 
 /// The platform normally hands us one owned UTF-8 string. Take that
 /// allocation with us, including when the clipboard is many megabytes.
 fn text_from(mut item: ClipboardItem) -> Option<String> {
-    if item.entries.len() == 1
-        && let gpui::ClipboardEntry::String(text) = &mut item.entries[0]
-    {
-        return (!text.text.is_empty()).then(|| std::mem::take(&mut text.text));
+    match item.entries.as_mut_slice() {
+        [gpui::ClipboardEntry::String(text)] => {
+            (!text.text.is_empty()).then(|| std::mem::take(&mut text.text))
+        }
+        [gpui::ClipboardEntry::ExternalPaths(files)] => shell_words(files.paths()),
+        _ => item.text(),
     }
-    item.text()
+}
+
+/// A path becomes a single shell word. Backslash quoting outside strings
+/// works for Bash, Zsh and Fish, including quotes and literal backslashes.
+/// Never turn a newline or other control character in a filename into a key.
+fn shell_words(paths: &[PathBuf]) -> Option<String> {
+    let mut words = String::new();
+    for path in paths {
+        let name = path.to_str()?;
+        if !path.is_absolute() || name.chars().any(char::is_control) {
+            return None;
+        }
+        for c in name.chars() {
+            if c.is_whitespace()
+                || (c.is_ascii() && !c.is_alphanumeric() && !"/._-+,:@%".contains(c))
+            {
+                words.push('\\');
+            }
+            words.push(c);
+        }
+        words.push(' ');
+    }
+    (!words.is_empty()).then_some(words)
 }
 
 /// Receive and clean off-thread. A stalled transfer should announce itself
@@ -56,10 +94,11 @@ pub async fn receive(
 
 pub const MAX_PENDING: usize = 8;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Selection {
     Clipboard,
     Primary,
+    Files,
 }
 
 #[derive(Debug, PartialEq)]
@@ -85,7 +124,7 @@ enum Item<T> {
 /// One terminal's input since its oldest unfinished paste. `T` keeps a paste's read going.
 pub struct Queue<T> {
     items: VecDeque<Item<T>>,
-    next: Ticket,
+    next: u64,
 }
 
 impl<T> Default for Queue<T> {
@@ -112,14 +151,18 @@ impl<T> Queue<T> {
             == MAX_PENDING
     }
 
-    pub fn wait(&mut self, start: impl FnOnce(Ticket) -> T) {
-        let ticket = self.next;
+    pub fn wait(&mut self, selection: Selection, start: impl FnOnce(Ticket) -> T) -> Ticket {
+        let ticket = Ticket {
+            sequence: self.next,
+            selection,
+        };
         self.next += 1;
         self.items.push_back(Item::Waiting {
             ticket,
             slow: false,
             _read: start(ticket),
         });
+        ticket
     }
 
     /// Hold input back behind the pastes that are waiting.
@@ -194,19 +237,30 @@ impl Workspace {
         if !t.accepts_paste() {
             return true;
         }
+        if t.paste_queue_full() {
+            t.paste_error = Some("Too many pending pastes");
+            cx.notify();
+            return true;
+        }
         let read = match selection {
-            Selection::Primary => cx.global::<gpui_platform_linux::PrimarySelection>().read(),
-            Selection::Clipboard => cx.read_from_clipboard_async(),
-        };
-        let read = if selection == Selection::Primary && read.is_ready() {
-            match smol::block_on(read) {
-                Ok(None) => return false,
-                result => Task::ready(result),
+            Selection::Primary => {
+                let read = cx.global::<gpui_platform_linux::Selections>().primary();
+                if read.is_ready() {
+                    match smol::block_on(read) {
+                        Ok(None) => return false,
+                        result => Task::ready(result),
+                    }
+                } else {
+                    read
+                }
             }
-        } else {
-            read
+            Selection::Clipboard => cx.read_from_clipboard_async(),
+            // Reserve the position in the input queue at release time.
+            Selection::Files => cx
+                .global::<gpui_platform_linux::Selections>()
+                .dropped_files(),
         };
-        t.wait_for_paste(|ticket| {
+        t.wait_for_paste(selection, |ticket| {
             cx.spawn(async move |desk, cx| {
                 let result = receive(read, clean_paste, cx, |cx| {
                     let _ = desk.update(cx, |desk, cx| {
@@ -225,7 +279,7 @@ impl Workspace {
                         Ok(text) => t.finish_paste(ticket, text),
                         Err(error) => {
                             let lost = t.fail_paste(ticket);
-                            t.paste_error = Some(failure(error, lost));
+                            t.paste_error = Some(failure(selection, error, lost));
                         }
                     }
                     cx.notify();
@@ -237,9 +291,15 @@ impl Workspace {
     }
 }
 
-fn failure(error: ClipboardReadError, discarded: bool) -> &'static str {
+fn failure(selection: Selection, error: ClipboardReadError, discarded: bool) -> &'static str {
     if discarded {
         return "Paste failed. Later keys discarded";
+    }
+    if selection == Selection::Files {
+        return match error {
+            ClipboardReadError::UnsupportedContent => "Drop needs local file paths",
+            _ => "File paths unavailable",
+        };
     }
     match error {
         ClipboardReadError::UnsupportedContent => "Cannot paste this content",
@@ -257,12 +317,7 @@ mod tests {
     }
 
     fn waiting(queue: &mut Queue<Rc<()>>, read: &Rc<()>) -> Ticket {
-        let mut found = 0;
-        queue.wait(|ticket| {
-            found = ticket;
-            read.clone()
-        });
-        found
+        queue.wait(Selection::Clipboard, |_| read.clone())
     }
 
     #[test]
@@ -335,5 +390,49 @@ mod tests {
         assert_eq!(queue.slow(), None);
         queue.set_slow(ticket);
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn slow_drop_and_clipboard_identify_the_front_transfer() {
+        let mut queue = Queue::default();
+        let files = queue.wait(Selection::Files, |_| ());
+        let text = queue.wait(Selection::Clipboard, |_| ());
+        queue.set_slow(text);
+        queue.set_slow(files);
+        assert_eq!(queue.slow().unwrap().message(), "Waiting for file paths");
+        queue.finish(files, "/tmp/file ".into());
+        assert_eq!(queue.slow().unwrap().message(), "Waiting for clipboard");
+    }
+
+    #[test]
+    fn quote_each_word_without_appending_an_enter() {
+        let paths = [
+            "/home/dev/lib.rs",
+            "/tmp/two words",
+            "/tmp/x & y; $(example) 'a'*.txt",
+            "/tmp/昼の 🌙.png",
+            r#"/tmp/\"backslash\""#,
+        ]
+        .map(PathBuf::from);
+        let words = shell_words(&paths).unwrap();
+        assert_eq!(
+            words,
+            r#"/home/dev/lib.rs /tmp/two\ words /tmp/x\ \&\ y\;\ \$\(example\)\ \'a\'\*.txt /tmp/昼の\ 🌙.png /tmp/\\\"backslash\\\" "#
+        );
+        assert!(!words.contains(['\n', '\r']));
+    }
+
+    #[test]
+    fn rejecting_a_file_never_pastes_a_partial_argument_list() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        for invalid in [
+            "relative".into(),
+            "/tmp/a\nb".into(),
+            "/tmp/\t".into(),
+            PathBuf::from(OsStr::from_bytes(b"/tmp/\xff")),
+        ] {
+            assert_eq!(shell_words(&["/tmp/first".into(), invalid]), None);
+        }
+        assert_eq!(shell_words(&[]), None);
     }
 }

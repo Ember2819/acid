@@ -137,10 +137,11 @@ impl View {
             self.draw_workspace(area, desk, p, filtered);
             self.draw_drag(desk, p);
         }
+        self.draw_file_hint(p);
         self.draw_link(p);
         if self.menu.is_some() {
             self.draw_menu(desk, p);
-        } else {
+        } else if self.incoming.is_none() {
             self.draw_tooltip(desk, p);
         }
         self.draw_ime(desk, p);
@@ -789,7 +790,7 @@ impl View {
                         p,
                         body,
                         cursor,
-                        "Waiting for clipboard",
+                        ticket.message(),
                         "Ctrl C   Cancel",
                         "",
                         "Ctrl C   Cancel",

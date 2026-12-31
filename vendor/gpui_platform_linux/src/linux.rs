@@ -1,5 +1,7 @@
 mod dispatcher;
 mod display_connection;
+#[cfg(any(feature = "wayland", feature = "x11"))]
+mod files;
 mod headless;
 mod keyboard;
 mod platform;
@@ -41,27 +43,41 @@ const SELECTION_LIMIT: usize = 64 << 20;
 pub(crate) enum SelectionKind {
     Clipboard,
     Primary,
+    FileDrop,
 }
 
-/// Like GPUI's async clipboard read, but for the primary mouse selection.
-/// This follows this application's display changes and never keeps a connection alive.
-pub struct PrimarySelection(std::rc::Weak<LinuxPlatform>);
+/// The Linux selections GPUI does not expose asynchronously. A weak
+/// reference follows this application's display changes.
+pub struct Selections(std::rc::Weak<LinuxPlatform>);
 
-impl gpui::Global for PrimarySelection {}
+impl gpui::Global for Selections {}
 
-impl PrimarySelection {
-    pub fn read(&self) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+impl Selections {
+    fn read(
+        &self,
+        which: SelectionKind,
+    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
         match self.0.upgrade() {
-            Some(platform) => platform.read_selection(SelectionKind::Primary),
+            Some(platform) => platform.read_selection(which),
             None => Task::ready(Err(ClipboardReadError::Unavailable)),
         }
     }
+
+    pub fn primary(&self) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        self.read(SelectionKind::Primary)
+    }
+
+    /// Consume the current file drop during its Submit event. The target
+    /// can reserve its input order before the source has sent the file list.
+    pub fn dropped_files(&self) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        self.read(SelectionKind::FileDrop)
+    }
 }
 
-pub fn application_with_primary() -> (gpui::Application, PrimarySelection) {
+pub fn application_with_selections() -> (gpui::Application, Selections) {
     let platform = Rc::new(LinuxPlatform::new(default_modes(false)));
-    let selection = PrimarySelection(Rc::downgrade(&platform));
-    (gpui::Application::with_platform(platform), selection)
+    let selections = Selections(Rc::downgrade(&platform));
+    (gpui::Application::with_platform(platform), selections)
 }
 
 /// Returns the default platform implementation for the current OS.

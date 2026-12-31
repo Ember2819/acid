@@ -7,15 +7,16 @@ use std::{
     time::Duration,
 };
 
-use smol::{
-    Async, Timer, future,
-    io::{AsyncReadExt, AsyncWriteExt},
-};
+use smol::{Async, Timer, future, io::AsyncWriteExt};
 use strum::IntoEnumIterator;
-use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
+use wayland_client::{Connection, Proxy, protocol::wl_data_offer::WlDataOffer};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
-use crate::linux::{SELECTION_LIMIT, platform::PIPE_READ_TIMEOUT};
+use crate::linux::{
+    SELECTION_LIMIT,
+    files::{FILE_LIST_LIMIT, file_paths},
+    platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout},
+};
 use gpui::{ClipboardEntry, ClipboardItem, ClipboardReadError, Image, ImageFormat, hash};
 
 /// How long a synchronous read may hold up the whole app, however steadily its data arrives.
@@ -98,7 +99,7 @@ impl<T: ReceiveData> DataOffer<T> {
         self.mime_types.push(mime_type)
     }
 
-    fn has_mime_type(&self, mime_type: &str) -> bool {
+    pub fn has_mime_type(&self, mime_type: &str) -> bool {
         self.mime_types.iter().any(|t| t == mime_type)
     }
 
@@ -155,17 +156,15 @@ impl Transfer {
         patience: Duration,
         limit: usize,
     ) -> Result<ClipboardItem, ClipboardReadError> {
-        let mut pipe = Async::new(self.pipe).map_err(unavailable)?;
-        let mut bytes = Vec::new();
-        let mut chunk = [0; 1 << 16];
-        loop {
-            let read = async { pipe.read(&mut chunk).await.map_err(unavailable) };
-            match within(patience, read).await? {
-                0 => break,
-                n if n > limit - bytes.len() => return Err(ClipboardReadError::UnsupportedContent),
-                n => bytes.extend_from_slice(&chunk[..n]),
-            }
-        }
+        let bytes = read_fd_with_timeout(self.pipe, patience, limit)
+            .await
+            .map_err(|error| {
+                if error.kind() == ErrorKind::InvalidData {
+                    ClipboardReadError::UnsupportedContent
+                } else {
+                    unavailable(error)
+                }
+            })?;
         if let Some(format) = self.image {
             let id = hash(&bytes);
             return Ok(ClipboardItem {
@@ -263,6 +262,9 @@ impl Clipboard {
 
     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
         self.cached_read = None;
+        if let Some(previous) = self.current_offer.take() {
+            previous.inner.destroy();
+        }
         self.current_offer = data_offer;
     }
 
@@ -290,6 +292,40 @@ impl Clipboard {
                 }
             })
             .detach();
+    }
+
+    /// Read only when the application accepts a drop. A slow or unresponsive
+    /// file manager must not hold the event loop or any GPUI worker thread.
+    pub fn read_files(&self, offer: WlDataOffer) -> gpui::Task<ReadResult> {
+        let connection = self.connection.clone();
+        let destroy = gpui_util::defer({
+            let offer = offer.clone();
+            move || {
+                offer.destroy();
+                let _ = connection.flush();
+            }
+        });
+        let Ok((pipe, writer)) = io::pipe() else {
+            return gpui::Task::ready(Err(ClipboardReadError::Unavailable));
+        };
+        offer.receive(FILE_LIST_MIME_TYPE.to_string(), writer.as_fd());
+        drop(writer);
+        if self.connection.flush().is_err() {
+            return gpui::Task::ready(Err(ClipboardReadError::Unavailable));
+        }
+        self.executor.spawn(async move {
+            let _destroy = destroy;
+            let list = read_fd_with_timeout(pipe, PIPE_READ_TIMEOUT, FILE_LIST_LIMIT)
+                .await
+                .map_err(unavailable)?;
+            let paths = file_paths(&list).ok_or(ClipboardReadError::UnsupportedContent)?;
+            if offer.version() >= 3 {
+                offer.finish();
+            }
+            Ok(Some(ClipboardItem {
+                entries: vec![ClipboardEntry::ExternalPaths(paths)],
+            }))
+        })
     }
 
     pub fn start_read(&self) -> Reading {

@@ -332,6 +332,18 @@ impl Paint<'_> {
         self.window.paint_quad(q);
     }
 
+    pub fn highlight(&mut self, r: Rect, radius: f32, color: u32) {
+        if r.w < 1. || r.h < 1. {
+            return;
+        }
+        self.window.paint_quad(
+            fill(bounds(r), ink(color, 0.065 * self.alpha))
+                .corner_radii(px(radius.min(r.w.min(r.h) * 0.5)))
+                .border_widths(px(1.))
+                .border_color(ink(color, self.alpha)),
+        );
+    }
+
     pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32, strength: f32) {
         // On light surfaces a broad dark shadow obscures nearby text.
         let (blur, strength, offset) = if crate::theme::dark(self.theme.background) {

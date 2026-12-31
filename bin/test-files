@@ -1,0 +1,11 @@
+#!/bin/sh
+# GTK 4 supplies an actual dragging client on the test compositor only.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
+for interpreter in python3 /usr/bin/python3; do
+    if "$interpreter" -c "import gi; gi.require_version('Gtk', '4.0')" 2>/dev/null; then
+        exec "$interpreter" -B "$root/tests/wayland/files.py" "$@"
+    fi
+done
+echo "The file-drop tests need Python with PyGObject and GTK 4." >&2
+exit 1

@@ -4,7 +4,7 @@ DATADIR ?= $(PREFIX)/share
 CARGO_TARGET_DIR ?= target
 export CARGO_TARGET_DIR
 
-.PHONY: all build test test-wayland test-shell test-terminal test-platform install uninstall
+.PHONY: all build test test-wayland test-files test-shell test-terminal test-platform install uninstall
 
 all: build
 
@@ -16,6 +16,9 @@ test:
 
 test-wayland:
 	bin/test --wayland
+
+test-files:
+	bin/test --files
 
 test-shell:
 	bin/test --shell

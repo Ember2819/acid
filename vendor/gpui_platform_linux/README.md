@@ -29,13 +29,18 @@ X11 clipboard cannot be reused on the next server.
   keyboard and mouse hotplug.
 - Treat one ASCII character that ends a composition as committed text. This
   keeps a late commit from acting as a shortcut in a different pane.
-- GPUI's `read_from_clipboard_async` and the local `PrimarySelection`
+- GPUI's `read_from_clipboard_async` and the local `Selections::primary`
   handle receive in the background. Reject an external transfer after four
   seconds without progress or above 64 MiB. Synchronous reads have a
   one-second total limit.
 - Each data source owns its copy of the selection. Readers share its
   immutable contents. Send in the background and stop after 30 seconds
   without progress, so a slow reader cannot stall the event loop.
+- Keep each file offer separate from the clipboard. Acknowledge the
+  compositor's drag serial for copy only. Report the position to GPUI
+  on enter, then make the actual transfer available once through
+  `Selections::dropped_files` during Submit. Reject incomplete or non-local
+  URI lists, and cap transfers at 4 MiB.
 
 ## X11
 
@@ -43,11 +48,16 @@ X11 clipboard cannot be reused on the next server.
   incremental chunks as patiently as the first, with the same total size
   limit as Wayland. Keep the first chunk and check the owner before each
   conversion. Prefer text and serve both advertised UTF-8 aliases.
+- Negotiate file drops with [XDND](https://wiki.freedesktop.org/Specifications/XDND/).
+  Translate the source's coordinates and offer only copy. Use the drop's
+  timestamp and an independent selection requestor, including for incremental
+  transfers. Send `XdndFinished` when the request completes or is discarded.
+  Both display protocols share the same file parser and limit.
 - Request detectable key repeat from XKB and track held keys across focus
   changes. This protects one-shot shortcuts and reports repeats to terminal
   programs. Preserve consecutive key releases on older servers.
 - Request a floating window type for pop-outs. Keep them non-modal so that the
   main workspace stays interactive on X11 and Xwayland.
 
-Repeat the keyboard, pointer and input method tests when updating GPUI.
+Repeat the keyboard, pointer, file drop and input method tests when updating GPUI.
 Remove the local package once the published version covers these cases.

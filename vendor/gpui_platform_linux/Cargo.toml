@@ -50,7 +50,6 @@ wayland = [
     "wayland-protocols",
     "wayland-protocols-plasma",
     "wayland-protocols-wlr",
-    "filedescriptor",
     "xkbcommon/wayland",
     "open",
     "gpui/wayland",
@@ -108,10 +107,6 @@ version = "0.14.3"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.calloop-wayland-source]
 version = "0.4.1"
-optional = true
-
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.filedescriptor]
-version = "0.8.2"
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.futures]

@@ -38,16 +38,19 @@ use x11rb::{
     protocol::{
         Event,
         xproto::{
-            Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property,
-            PropertyNotifyEvent, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
-            SelectionRequestEvent, Time, WindowClass,
+            Atom, AtomEnum, ClientMessageData, ClientMessageEvent, ConnectionExt as _,
+            CreateWindowAux, EventMask, PropMode, Property, PropertyNotifyEvent,
+            SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, SelectionRequestEvent, Time, WindowClass,
         },
     },
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
 
-use crate::linux::SELECTION_LIMIT;
+use crate::linux::{
+    SELECTION_LIMIT,
+    files::{FILE_LIST_LIMIT, file_paths},
+};
 use gpui::{ClipboardItem, Image, ImageFormat, hash};
 use gpui_util::collections::FxHashMap;
 use strum::IntoEnumIterator;
@@ -80,7 +83,10 @@ x11rb::atom_manager! {
         TEXT_MIME_UNKNOWN: b"text/plain",
 
         // HTML: b"text/html",
-        // URI_LIST: b"text/uri-list",
+        URI_LIST: b"text/uri-list",
+        XdndSelection,
+        XdndFinished,
+        XdndActionCopy,
 
         PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
         JPEG_MIME: ImageFormat::mime_type(ImageFormat::Jpeg).as_bytes(),
@@ -385,6 +391,23 @@ impl Inner {
         target_format: Atom,
         owner: u32,
     ) -> Result<ClipboardData> {
+        self.convert(
+            reader,
+            self.atom_of(selection),
+            target_format,
+            owner,
+            Time::CURRENT_TIME.into(),
+        )
+    }
+
+    fn convert(
+        &self,
+        reader: &XContext,
+        selection: Atom,
+        target_format: Atom,
+        owner: u32,
+        timestamp: u32,
+    ) -> Result<ClipboardData> {
         // Delete the property so that we can detect (using property notify)
         // when the selection owner receives our request.
         reader
@@ -394,7 +417,7 @@ impl Inner {
 
         // TARGETS and the conversion are separate requests. A different
         // program could have taken the selection between the two.
-        if self.owner(selection)? != owner {
+        if owner == NONE || self.owner_of_atom(selection)? != owner {
             return Err(Error::unknown("clipboard owner changed"));
         }
         // request to convert the clipboard selection to our data type(s)
@@ -402,10 +425,10 @@ impl Inner {
             .conn
             .convert_selection(
                 reader.win_id,
-                self.atom_of(selection),
+                selection,
                 target_format,
                 self.atoms.ARBOARD_CLIPBOARD,
-                Time::CURRENT_TIME,
+                timestamp,
             )
             .map_err(into_unknown)?;
         reader.conn.sync().map_err(into_unknown)?;
@@ -429,6 +452,9 @@ impl Inner {
             match event {
                 // The first response after requesting a selection.
                 Event::SelectionNotify(event) => {
+                    if event.selection != selection || event.requestor != reader.win_id {
+                        continue;
+                    }
                     log::trace!("Read SelectionNotify");
                     let result = self.handle_read_selection_notify(
                         reader,
@@ -505,10 +531,14 @@ impl Inner {
     }
 
     fn owner(&self, selection: ClipboardKind) -> Result<u32> {
+        self.owner_of_atom(self.atom_of(selection))
+    }
+
+    fn owner_of_atom(&self, selection: Atom) -> Result<u32> {
         let current = self
             .server
             .conn
-            .get_selection_owner(self.atom_of(selection))
+            .get_selection_owner(selection)
             .map_err(into_unknown)?
             .reply()
             .map_err(into_unknown)?
@@ -547,6 +577,14 @@ impl Inner {
         })
     }
 
+    fn transfer_limit(&self, target: Atom) -> usize {
+        if target == self.atoms.URI_LIST {
+            FILE_LIST_LIMIT
+        } else {
+            SELECTION_LIMIT
+        }
+    }
+
     fn handle_read_selection_notify(
         &self,
         reader: &XContext,
@@ -562,12 +600,10 @@ impl Inner {
         if event.property == NONE || event.target != target_format {
             return Err(Error::ContentNotAvailable);
         }
-        if self.kind_of(event.selection).is_none() {
-            log::info!(
-                "Received a SelectionNotify for a selection other than CLIPBOARD, PRIMARY or SECONDARY. This is unexpected."
-            );
+        if event.property != self.atoms.ARBOARD_CLIPBOARD {
             return Ok(ReadSelNotifyResult::EventNotRecognized);
         }
+        let limit = self.transfer_limit(target_format);
         if *using_incr {
             log::warn!("Received a SelectionNotify while already expecting INCR segments.");
             return Ok(ReadSelNotifyResult::EventNotRecognized);
@@ -587,7 +623,7 @@ impl Inner {
                 event.property,
                 property_type,
                 0,
-                (SELECTION_LIMIT / 4) as u32,
+                (limit / 4) as u32,
             )
             .map_err(into_unknown)?
             .reply()
@@ -601,12 +637,16 @@ impl Inner {
             // consume the first data chunk. Treat the advertised length as
             // a hint only and allocate incrementally as data arrives.
             if let Some(len) = reply.value32().and_then(|mut values| values.next())
-                && len as usize > SELECTION_LIMIT
+                && len as usize > limit
             {
                 return Err(Error::ConversionFailure);
             }
             *using_incr = true;
             Ok(ReadSelNotifyResult::IncrStarted)
+        } else if target_format == self.atoms.URI_LIST
+            && (reply.type_ != target_format || reply.format != 8)
+        {
+            Err(Error::ConversionFailure)
         } else {
             Ok(ReadSelNotifyResult::GotData(ClipboardData {
                 bytes: reply.value,
@@ -633,6 +673,7 @@ impl Inner {
             // now preparing the data
             return Ok(false);
         }
+        let limit = self.transfer_limit(target_format);
         let reply = reader
             .conn
             .get_property(
@@ -645,13 +686,17 @@ impl Inner {
                     target_format
                 },
                 0,
-                (SELECTION_LIMIT / 4) as u32,
+                (limit / 4) as u32,
             )
             .map_err(into_unknown)?
             .reply()
             .map_err(into_unknown)?;
 
-        if reply.bytes_after != 0 || reply.value.len() > SELECTION_LIMIT - incr_data.len() {
+        if reply.bytes_after != 0
+            || reply.value.len() > limit - incr_data.len()
+            || (target_format == self.atoms.URI_LIST
+                && (reply.type_ != target_format || reply.format != 8))
+        {
             return Err(Error::ConversionFailure);
         }
         if reply.value_len == 0 {
@@ -957,7 +1002,74 @@ pub(crate) struct Clipboard {
     inner: Arc<Inner>,
 }
 
+/// A file drop can outlive the pointer gesture. Use a private requestor
+/// window like a normal paste. The selection timestamp binds it to this drag.
+/// Always release the source, even if the app ignores the drop.
+pub(crate) struct FileDrop {
+    inner: Arc<Inner>,
+    source: u32,
+    target: u32,
+    timestamp: u32,
+    owner: u32,
+    accepted: bool,
+}
+
+impl FileDrop {
+    pub(crate) fn read(mut self) -> Result<ClipboardItem> {
+        let reader = XContext::new(&self.inner.display)?;
+        let data = self.inner.convert(
+            &reader,
+            self.inner.atoms.XdndSelection,
+            self.inner.atoms.URI_LIST,
+            self.owner,
+            self.timestamp,
+        )?;
+        let paths = file_paths(&data.bytes).ok_or(Error::ConversionFailure)?;
+        self.accepted = true;
+        Ok(ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(paths)],
+        })
+    }
+}
+
+impl Drop for FileDrop {
+    fn drop(&mut self) {
+        let atoms = &self.inner.atoms;
+        let action = if self.accepted {
+            atoms.XdndActionCopy
+        } else {
+            NONE
+        };
+        let message = ClientMessageEvent::new(
+            32,
+            self.source,
+            atoms.XdndFinished,
+            ClientMessageData::from([self.target, self.accepted as u32, action, 0, 0]),
+        );
+        let connection = &self.inner.server.conn;
+        if let Ok(cookie) = connection.send_event(false, self.source, EventMask::default(), message)
+        {
+            cookie.ignore_error();
+            let _ = connection.flush();
+        }
+    }
+}
+
 impl Clipboard {
+    pub(crate) fn file_drop(&self, source: u32, target: u32, timestamp: u32) -> FileDrop {
+        FileDrop {
+            inner: self.inner.clone(),
+            source,
+            target,
+            timestamp,
+            owner: self
+                .inner
+                .owner_of_atom(self.inner.atoms.XdndSelection)
+                .unwrap_or(NONE),
+            accepted: false,
+        }
+    }
+
     /// Returns the process's clipboard, connecting it to `display` if it doesn't exist yet.
     pub(crate) fn new(display: &str) -> Result<Self> {
         let mut global_cb = CLIPBOARD.lock();

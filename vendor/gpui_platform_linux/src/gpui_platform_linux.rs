@@ -1,4 +1,4 @@
 #![cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux;
 
-pub use linux::{PrimarySelection, application_with_primary, current_platform, linux_platform};
+pub use linux::{Selections, application_with_selections, current_platform, linux_platform};

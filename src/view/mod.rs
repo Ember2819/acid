@@ -1,6 +1,7 @@
 mod arrange;
 mod controls;
 mod draw;
+mod drop_files;
 mod glide;
 mod grid_find;
 mod history;
@@ -262,6 +263,7 @@ struct View {
     motion: Motion,
     trace: Option<trace::Frames>,
     drag: Option<Drag>,
+    incoming: Option<drop_files::Incoming>,
     hover: Option<Target>,
     hover_since: Instant,
     hover_timer: Option<gpui::Task<()>>,
@@ -367,6 +369,7 @@ impl View {
             motion: Motion::default(),
             trace: trace::Frames::from_env(),
             drag: None,
+            incoming: None,
             hover: None,
             hover_since: Instant::now(),
             hover_timer: None,
@@ -497,6 +500,9 @@ impl View {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
+        if !cx.has_active_drag() {
+            self.incoming = None;
+        }
         self.schedule_search(cx);
         self.refresh_link(window, cx);
         let cursor = self.cursor();
@@ -534,6 +540,7 @@ impl Render for View {
                     }
                 }),
             )
+            .on_drag_move::<gpui::ExternalPaths>(cx.listener(Self::drag_files))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .on_pinch(cx.listener(Self::pinch))
@@ -542,6 +549,7 @@ impl Render for View {
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
                         ime::register(&view, bounds, window, cx);
+                        Self::watch_files(view.clone(), window);
                         let dragged = view.clone();
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                             if phase == DispatchPhase::Capture && !bounds.contains(&event.position)

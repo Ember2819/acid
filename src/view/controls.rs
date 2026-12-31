@@ -924,6 +924,9 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         let (x, y) = (event.position.x.into(), event.position.y.into());
+        if cx.has_active_drag() {
+            return;
+        }
         let target = self.at(x, y);
         let changed = self.hover != target;
         self.hover_changed(target, cx);
