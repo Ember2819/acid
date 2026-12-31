@@ -92,19 +92,42 @@ impl View {
 
 #[derive(Clone, Copy)]
 struct Track {
+    session: f32,
+    tools: f32,
     width: f32,
     visible: usize,
     arrows: bool,
 }
 
 impl Track {
-    fn fit(space: f32, count: usize) -> Self {
-        let min = if space < 360. { 98. } else { 128. };
-        let arrows = count as f32 * min > space;
-        let available = if arrows { space - ARROW * 2. } else { space };
-        let visible = ((available / min) as usize).clamp(1, count);
+    const TOOLS_AT: f32 = 560.;
+    const NAME_AT: f32 = 700.;
+
+    fn fit(width: f32, title: f32, count: usize) -> Self {
+        const NEW: f32 = 46.;
+        const SHORT: f32 = 48.;
+        const FULL: f32 = 123.;
+        let long = (title + 62.).clamp(88., 165.);
+        let session = if width < Self::NAME_AT { SHORT } else { long };
+        let tools = if width < Self::TOOLS_AT { 44. } else { FULL };
+        let space = width - session - tools - NEW;
+        // As more controls become visible, spend spare space on wider tabs
+        // until the next breakpoint. No tab can disappear as the window grows.
+        let budget = if width < Self::TOOLS_AT {
+            space.min(Self::TOOLS_AT - SHORT - FULL - NEW)
+        } else if width < Self::NAME_AT {
+            space.min(Self::NAME_AT - long - FULL - NEW)
+        } else {
+            space
+        };
+        let min = 98. + 30. * ((budget - 360.) / 280.).clamp(0., 1.);
+        let arrows = count as f32 * min > budget;
+        let reserved = if arrows { ARROW * 2. } else { 0. };
+        let visible = (((budget - reserved) / min) as usize).clamp(1, count);
         Self {
-            width: (available / visible as f32).clamp(40., 194.),
+            session,
+            tools,
+            width: ((space - reserved) / visible as f32).clamp(40., 194.),
             visible,
             arrows,
         }
@@ -202,14 +225,17 @@ impl View {
         p: &mut Paint,
         bar: Rect,
     ) -> PreviewStrip {
-        let compact = bar.w < 700.;
-        let tiny = bar.w < 540.;
-        let start = if compact {
-            48.
+        let compact = bar.w < Track::NAME_AT;
+        let tiny = bar.w < Track::TOOLS_AT;
+        let count = desk.layout.tabs.len();
+        let name_width = if tiny {
+            0.
         } else {
-            (p.measure(&desk.name, 13., W::SEMIBOLD) + 62.).clamp(88., 165.)
+            p.measure(&desk.name, 13., W::SEMIBOLD)
         };
-        let right = bar.right() - if tiny { 44. } else { 123. };
+        let layout = Track::fit(bar.w, name_width, count);
+        let start = layout.session;
+        let right = bar.right() - layout.tools;
         p.round(bar, 0., p.theme.base());
         p.round(
             Rect::new(bar.x, bar.bottom() - 1., bar.w, 1.),
@@ -245,8 +271,6 @@ impl View {
             let offset = if tiny { 0. } else { 37. + index as f32 * 36. };
             self.tool(p, action, icon, Rect::new(right + offset, y, 32., 32.), 17.);
         }
-        let count = desk.layout.tabs.len();
-        let layout = Track::fit(right - start - 46., count);
         let w = layout.width;
         let shift = if layout.arrows { ARROW } else { 0. };
         let track = Rect::new(start + shift, bar.y, w * layout.visible as f32, bar.h);
@@ -669,10 +693,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn widening_keeps_visible_tabs_even_as_tools_and_session_name_appear() {
+        for title in [0., 23., 62., 160.] {
+            for count in 1..=16 {
+                let mut before = 0;
+                for width in 240..=2200 {
+                    let track = Track::fit(width as f32, title, count);
+                    assert!(
+                        track.visible >= before,
+                        "{count} tabs at {width}px, name {title}px"
+                    );
+                    before = track.visible;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn overflow_never_cuts_through_a_tab() {
-        for space in [146., 312., 600., 906., 1242.] {
+        for width in [240., 497., 498., 559., 560., 699., 700., 906., 1400.] {
             for count in 1..=90 {
-                let track = Track::fit(space, count);
+                let track = Track::fit(width, 85., count);
+                let space = width - track.session - track.tools - 46.;
                 let used =
                     track.width * track.visible as f32 + if track.arrows { 2. * ARROW } else { 0. };
                 assert!(used <= space + 0.01);
