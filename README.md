@@ -1,5 +1,119 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="assets/icon.svg" width="56" height="56" alt="">
 
-# multi-term
+# Multi Term
 
-Created in [T3 Code](https://t3.codes).
+A native Linux terminal multiplexer built with Rust, GPUI and Alacritty's terminal engine. Keep an editor in one tab, tests in another and logs in a split. Pull back to see every running terminal, enlarge one in place or move it into its own window. Each view uses the same live shell.
+
+[Watch the 9-second demo](docs/multi-term.mp4) · [Enlarged terminal](docs/enlarged.png) · [Floating window](docs/floating.png)
+
+![The Graphite theme on Hyprland, with six live terminals in the overview](docs/overview.png)
+
+## First run
+
+Open **Multi Term** from the launcher or run `multi-term`. To explore without changing your main session, open six fresh shells in an independent window.
+
+```sh
+multi-term --ephemeral -t 6 -o
+```
+
+Use the **arrow keys** to choose a terminal. Press **Space** to enlarge it and type directly into it. **Ctrl+Shift+Space** returns to the grid, including from a full-screen editor that needs Escape. **Enter** in the grid opens the selected tab. Type a name to filter the grid.
+
+Use **Ctrl+Alt+Enter** or **Shift+click** on a tile to give the terminal its own native window. Press **Ctrl+Alt+Enter** again there to dock it. If the compositor prevents a focus change, focus the main window to complete the move. Placement and floating behavior follow the window manager.
+
+## Everyday controls
+
+Press **F1** to search commands and see the current shortcuts. Open **Keyboard shortcuts** there to change bindings.
+
+| Action | Default shortcut |
+| --- | --- |
+| Show all terminals | Ctrl+Shift+O |
+| Jump to a terminal | Ctrl+Shift+K |
+| New tab · Rename tab | Ctrl+Shift+T · Ctrl+Shift+R |
+| Next tab · Previous tab | Ctrl+Tab · Ctrl+Shift+Tab |
+| Go to tabs 1–9 | Alt+1 through Alt+9 |
+| Switch between top tabs and sidebar | Ctrl+Shift+S |
+| Split right · Split down | Ctrl+Shift+D · Ctrl+Shift+E |
+| Zoom a split · Balance splits | Ctrl+Shift+Enter · Ctrl+Shift+I |
+| Find in one terminal · Search all terminals | Ctrl+Shift+F · Ctrl+Shift+H |
+| Copy · Paste · Keyboard copy mode | Ctrl+Shift+C · Ctrl+Shift+V · Ctrl+Shift+M |
+| Preferences | Ctrl+, |
+| Switch sessions · Detach | Ctrl+Shift+G · Ctrl+Shift+B |
+| End terminal · End session | Ctrl+Shift+W · Ctrl+Shift+Q |
+
+If a crashed editor leaves the shell in an unusual input mode, use **F1 → Reset terminal input**. If input pauses after a terminal exits unexpectedly, press **Esc** or click the intended terminal before continuing.
+
+## Sessions and layouts
+
+```sh
+multi-term -s work -d "$HOME" -t 3    # Start work or reconnect to it
+multi-term --list-sessions
+multi-term -s work                     # Return after detaching
+multi-term --list-layouts
+multi-term --layout studio             # Open a layout saved as studio
+multi-term --hold -- cargo test        # Keep this command's output open
+```
+
+Closing the main window of a regular session detaches it. The app keeps the shells and their scrollback in memory. Reopen the same session on the same display to reconnect. Startup options such as `-t` and `-d` apply when creating a session. A running session continues to use the version that started it.
+
+Use **F1 → Save current layout** for a workspace you can reopen after restarting Linux. **Open saved layout** restores tab names, directories, split ratios and focus with fresh shells. Layouts live under `~/.local/state/multi-term/layouts/` by default. They contain no command history or terminal output. Live processes end when the session process exits or the machine restarts.
+
+## Appearance and input
+
+**Ctrl+,** opens the preferences. The System theme follows the current Omarchy palette when available. Choose **Graphite** for the look in the demo. You can also edit `~/.config/multi-term/config.toml` while the app runs.
+
+```toml
+theme = "graphite"
+contrast = "auto"     # original, auto, high
+motion = "full"       # full, quick, off
+font_size = 15
+line_height = 1.4
+padding = 16
+cursor = "block"      # block, beam, underline
+vertical_tabs = false
+scrollback = 10000
+```
+
+For custom colors, set `theme = "studio.toml"` and save the following next to the configuration file. Add `color0` through `color15` to override individual ANSI colors.
+
+```toml
+background = "#191a1c"
+foreground = "#e0dfdb"
+accent = "#d4c6ac"
+selection_background = "#494740"
+```
+
+Shortcut overrides live in `~/.config/multi-term/keys.toml`. An omitted shortcut keeps its default action. See the [full list of actions](src/bindings.rs).
+
+```toml
+ctrl-shift-n = "new-tab"
+f1 = "passthrough"   # Let the running program handle F1
+```
+
+For optional prompt navigation, source the matching file at the end of your shell startup file. Installation leaves your shell configuration alone.
+
+```sh
+# Bash, in ~/.bashrc
+source "$HOME/.local/share/multi-term/shell-integration/multi-term.bash"
+
+# Zsh, in ~/.zshrc
+source "$HOME/.local/share/multi-term/shell-integration/multi-term.zsh"
+```
+
+With prompt marks enabled, **Ctrl+Shift+Up/Down** walks between prompts and **Ctrl+Shift+X** selects command output.
+
+## Build and install
+
+Use a current stable Rust toolchain, a C toolchain, Make and pkg-config. The Linux backend uses Wayland or X11, XKB, fontconfig and a GPU driver with Vulkan support. The patched [Linux platform](vendor/gpui_platform_linux/README.md), [terminal](vendor/alacritty_terminal/README.md) and [parser](vendor/vte/README.md) are included.
+
+```sh
+bin/build                 # Locked release build
+target/release/multi-term --help
+make install              # Installs under ~/.local by default
+make uninstall            # Removes installed files, preserves preferences and layouts
+```
+
+Use `PREFIX` for another install location. The configuration and state directories respect `XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
+
+## Tests
+
+Run `bin/test` for the application tests. The `--terminal`, `--platform`, `--shell` and `--install` groups check the terminal engine, Linux backend, prompt integration and installer. `bin/test --wayland` exercises the release build inside a private headless Sway session. It includes window, keyboard, pointer and text-input tests. See [the test harness](tests/wayland/harness.py) for the isolation checks and dependencies. Use `bin/test-endurance --help` for longer session tests.
