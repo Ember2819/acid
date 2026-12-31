@@ -103,7 +103,13 @@ impl View {
         if self.single.is_none()
             && matches!(
                 action,
-                Find | CopyMode | Paste | SelectAll | PreviousPrompt | NextPrompt | SelectOutput
+                Find | CopyMode
+                    | Paste
+                    | SelectAll
+                    | PreviousPrompt
+                    | NextPrompt
+                    | SelectOutput
+                    | ResetInput
             )
         {
             Self::bring_here(id, desk, cx);
@@ -265,6 +271,15 @@ impl View {
                     self.lift(id, desk, cx);
                 }
                 self.show_menu(Menu::Find(id), desk);
+            }
+            ResetInput => {
+                if matches!(self.mode, Mode::Grid(_)) {
+                    self.lift(id, desk, cx);
+                }
+                self.pressed.clear();
+                self.reports.retain(|report| report.id != id);
+                desk.terms.get_mut(&id).unwrap().reset_input();
+                self.flash("Terminal input reset", cx);
             }
             CopyMode => {
                 if matches!(self.mode, Mode::Grid(_)) {

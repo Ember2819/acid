@@ -1607,6 +1607,55 @@ def copy_mode_find_and_yank(desk):
 
 
 @test
+def recover_after_interrupted_editor(desk):
+    """A failed foreground application must not leave the shell speaking CSI-u."""
+    app = desk.app("--tabs", "2")
+    one, _ = app.launch()
+    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/multi-term.bash"
+    (desk.dirs["home"] / "prompt.bash").write_bytes(snippet.read_bytes())
+    app.run("MARK=preserved; echo ready > $MT_DIR/ready")
+    app.wait_file("ready")
+    for name in ("plain", "marks"):
+        if name == "marks":
+            app.run("source ~/prompt.bash; echo ready > $MT_DIR/hooked")
+            app.wait_file("hooked")
+        # Emulate a TUI on the other side of a dropped connection. Let its
+        # process group own the terminal until its output has been read.
+        app.run(r"(printf '\e[?1049h\e[?25l\e[?1004h\e[?1000;1006h\e[=3;1u\e[?2031h'; "
+                f"sleep 0.2; echo done > $MT_DIR/{name}; exit 255)")
+        app.wait_file(name)
+        time.sleep(0.2)
+        app.press("alt+2", "alt+1")
+        app.wait_selected(one)
+        app.expect_shell(one, "preserved", f"after interruption ({name})")
+
+
+@test
+def reset_terminal_input(desk):
+    """The manual recovery leaves history intact, cancels a paste and sends no command."""
+    app = desk.app()
+    [one] = app.launch()
+    app.run("MARK=kept; seq -f 'saved-%04g' 100; echo ready > $MT_DIR/list")
+    app.wait_file("list")
+    with offer(desk, "rec unwanted") as source:
+        app.press("ctrl+shift+v", "Return")
+        # Deliberately no foreground transition. Only an explicit reset can
+        # return from this screen.
+        one.emit("\x1b[?1049h\x1b[=3;1u\x1b[?25l\x1b[?1000hSTRANDED")
+        time.sleep(0.15)
+        app.press("F1")
+        app.type("reset terminal input", enter=True)
+        time.sleep(0.3)
+        source.send_signal(signal.SIGCONT)
+        app.expect_shell(one, "kept", "after input reset")
+        check(app.file("rec-unwanted") is None, "A paste escaped into the shell")
+    desk.copy("before")
+    app.press("ctrl+shift+a", "ctrl+shift+c")
+    desk.until("the original scrollback", lambda: "saved-0001" in desk.clipboard().splitlines())
+    check("STRANDED" not in desk.clipboard(), "Alternate screen leaked into history")
+
+
+@test
 def prompt_marks_and_output(desk):
     """Optional shell marks let the user copy output without prompt or command text."""
     app = desk.app()

@@ -43,7 +43,7 @@
 //!   `keyboard-shortcuts`
 //! - Text: `copy` (ctrl-shift-c), `copy-mode` (ctrl-shift-m), `paste` (ctrl-shift-v), `select-all` (ctrl-shift-a), `find-all` (ctrl-shift-h), `find`
 //!   (ctrl-shift-f), `increase-text-size` (ctrl-+, ctrl-=), `decrease-text-size` (ctrl--),
-//!   `reset-text-size` (ctrl-0)
+//!   `reset-text-size` (ctrl-0), `reset-input`
 //! - Commands, in shells that mark their prompts: `previous-prompt` (ctrl-shift-up), `next-prompt`
 //!   (ctrl-shift-down), `select-output` (ctrl-shift-x), `next-alert` (includes bells)
 //! - Sessions: `sessions` (ctrl-shift-g), `save-layout`, `open-layout`, `toggle-motion`,
@@ -118,6 +118,7 @@ const ACTIONS: &[(&str, Action)] = &[
     ("increase-text-size", Action::Bigger),
     ("decrease-text-size", Action::Smaller),
     ("reset-text-size", Action::ResetFont),
+    ("reset-input", Action::ResetInput),
     ("sessions", Action::Sessions),
     ("save-layout", Action::SaveLayout),
     ("open-layout", Action::Layouts),

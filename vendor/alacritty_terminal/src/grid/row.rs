@@ -69,7 +69,7 @@ impl Marks {
     }
 
     /// Add the marks of text that was appended at a column.
-    pub(super) fn append(&mut self, tail: Self, at: usize) {
+    pub(crate) fn append(&mut self, tail: Self, at: usize) {
         for (mark, tail) in self.0.iter_mut().zip(tail.0) {
             if tail != 0 {
                 *mark = Self::encode(at + usize::from(tail) - 1);

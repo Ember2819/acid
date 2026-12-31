@@ -51,3 +51,25 @@ directory once upstream passes the regression tests at the end of
 The grid also keeps OSC 133 marks on their original rows across reflow. The patched parser lives in the adjacent vte directory. See the semantic prompt tests for the expected behavior.
 
 `Term::command_status` numbers the commands between these marks and holds the exit code of the last one. It is state to read after a wakeup, so there is no event for it. See the command status tests.
+
+## Recovery after a full-screen program exits
+
+The PTY owner can provide `EventListener::shell_in_foreground` to identify
+the original interactive shell. The default implementation returns no
+information and disables automatic recovery. Multi Term checks the process
+group and executable. A screen restore from the program takes precedence
+over a prompt hint from the shell.
+
+If a job leaves the alternate screen active, the terminal can recognize a
+failure reported by the shell or the line editor enabling bracketed paste
+with input reporting still on. It waits for both the PTY and synchronized
+updates to drain before returning to the main screen. A pending return
+must survive a busy renderer and must also finish if the read budget is
+exhausted at the end of a prompt. The tests in
+`src/event_loop/recovery_tests.rs` exercise these conditions with a local
+socket and the normal polling loop.
+
+`Term::reset_input` is the manual fallback. It keeps the primary grid,
+history and bracketed paste setting. It changes the emulator's state only.
+The shell or application is responsible for restoring its own termios
+settings.

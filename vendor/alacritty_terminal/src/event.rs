@@ -106,6 +106,12 @@ pub trait OnResize {
 /// Event Loop for notifying the renderer about terminal events.
 pub trait EventListener {
     fn send_event(&self, _event: Event) {}
+
+    /// Is the original interactive shell in control of the terminal?
+    /// None means no shell, no job control, or no reliable identity.
+    fn shell_in_foreground(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// Null sink for events.

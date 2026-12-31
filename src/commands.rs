@@ -43,6 +43,7 @@ pub enum Action {
     Bigger,
     Smaller,
     ResetFont,
+    ResetInput,
     Next,
     Previous,
     MoveLeft,
@@ -219,6 +220,7 @@ pub fn commands(
     add(Bigger, "Increase text size", "Ctrl +", Icon::Type);
     add(Smaller, "Decrease text size", "Ctrl −", Icon::Type);
     add(ResetFont, "Reset text size", "Ctrl 0", Icon::Type);
+    add(ResetInput, "Reset terminal input", "", Icon::Keyboard);
     add(Fullscreen, "Toggle fullscreen", "F11", Icon::Zoom);
     add(Shortcuts, "Keyboard shortcuts", "", Icon::Keyboard);
     add(

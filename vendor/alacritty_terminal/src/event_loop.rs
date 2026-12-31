@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use log::error;
 use polling::{Event as PollingEvent, Events, PollMode, Poller};
@@ -133,6 +133,8 @@ where
         // Reserve the next terminal lock for PTY reading.
         let _terminal_lease = Some(self.terminal.lease());
         let mut terminal = None;
+        // Only an empty read *after* seeing the shell can confirm its return.
+        let confirming = std::mem::take(&mut state.confirm_recovery);
 
         loop {
             // Drain bytes already in hand even if the reader hangs up while the
@@ -152,6 +154,9 @@ where
                 },
             };
             if unprocessed == 0 {
+                if (processed != 0 || confirming) && state.parser.sync_bytes_count() == 0 {
+                    terminal.get_or_insert_with(|| self.terminal.lock_unfair()).finish_pty_read();
+                }
                 break;
             }
 
@@ -176,8 +181,16 @@ where
             processed += unprocessed;
             unprocessed = 0;
 
-            // Assure we're not blocking the terminal too long unnecessarily.
-            if drained || processed >= MAX_LOCKED_READ {
+            // The first drain may predate both the grid lock and the end
+            // of the job. In that case check for a queued screen restore.
+            if processed >= MAX_LOCKED_READ {
+                // Yield the lock even if the last byte landed exactly on our
+                // budget. We still need a drain check without further input.
+                state.confirm_recovery =
+                    terminal.recovery_pending() && state.parser.sync_bytes_count() == 0;
+                break;
+            }
+            if drained && !terminal.recovery_pending() {
                 break;
             }
         }
@@ -255,9 +268,12 @@ where
 
         let shutdown = 'event_loop: loop {
             // Wakeup the event loop when a synchronized update timeout was reached.
-            let handler = state.parser.sync_timeout();
-            let timeout =
-                handler.sync_timeout().map(|st| st.saturating_duration_since(Instant::now()));
+            let timeout = if state.confirm_recovery {
+                Some(Duration::ZERO)
+            } else {
+                state.parser.sync_timeout().sync_timeout()
+                    .map(|st| st.saturating_duration_since(Instant::now()))
+            };
 
             events.clear();
             if let Err(err) = self.poll.wait(&mut events, timeout) {
@@ -272,7 +288,16 @@ where
 
             // Handle synchronized update timeout.
             if events.is_empty() && self.rx.peek().is_none() {
-                state.parser.stop_sync(&mut *self.terminal.lock());
+                if !state.confirm_recovery {
+                    let mut terminal = self.terminal.lock();
+                    state.parser.stop_sync(&mut *terminal);
+                    state.confirm_recovery = terminal.recovery_pending();
+                }
+                if state.confirm_recovery {
+                    // The poll may predate the shell's return. Errors persist
+                    // and are handled with the next readable event.
+                    let _ = self.pty_read(&mut state, &mut buf, pipe.as_mut());
+                }
                 self.event_proxy.send_event(Event::Wakeup);
                 continue;
             }
@@ -446,6 +471,8 @@ pub struct State {
     write_list: VecDeque<Writing>,
     writing: Option<Writing>,
     parser: ansi::Processor,
+    /// Nonblocking continuation after exhausting the PTY read budget.
+    confirm_recovery: bool,
 }
 
 impl State {
@@ -528,3 +555,6 @@ impl<T> PeekableReceiver<T> {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod recovery_tests;

@@ -28,6 +28,7 @@ use crate::vte::ansi::{
 
 pub mod cell;
 pub mod color;
+mod recovery;
 pub mod search;
 
 /// Minimum number of columns.
@@ -320,6 +321,9 @@ pub struct Term<T> {
     /// The stack for the keyboard modes.
     keyboard_mode_stack: Vec<KeyboardModes>,
 
+    /// A possible return to the outer shell after an interrupted full-screen job.
+    recovery: recovery::Recovery,
+
     /// Currently inactive keyboard mode stack.
     inactive_keyboard_mode_stack: Vec<KeyboardModes>,
 
@@ -460,6 +464,7 @@ impl<T> Term<T> {
             config,
             grid,
             tabs,
+            recovery: Default::default(),
             inactive_keyboard_mode_stack: Default::default(),
             keyboard_mode_stack: Default::default(),
             active_charset: Default::default(),
@@ -765,7 +770,10 @@ impl<T> Term<T> {
 
     /// Swap primary and alternate screen buffer.
     pub fn swap_alt(&mut self) {
-        if !self.mode.contains(TermMode::ALT_SCREEN) {
+        if self.mode.contains(TermMode::ALT_SCREEN) {
+            self.recovery = Default::default();
+        } else {
+            self.recovery = recovery::Recovery::enter(self.title.clone(), self.title_stack.len());
             // Set alt screen cursor to the current primary screen cursor.
             self.inactive_grid.cursor = self.grid.cursor.clone();
 
@@ -1251,7 +1259,9 @@ impl<T: EventListener> Handler for Term<T> {
         };
 
         self.damage_cursor();
-        self.grid.cursor.point.line = cmp::max(cmp::min(line + y_offset, max_y), Line(0));
+        let line = cmp::max(cmp::min(line + y_offset, max_y), Line(0));
+        self.recovery.note_goto(line != self.grid.cursor.point.line);
+        self.grid.cursor.point.line = line;
         self.grid.cursor.point.column = cmp::min(col, self.last_column());
         self.damage_cursor();
         self.grid.cursor.input_needs_wrap = false;
@@ -1513,6 +1523,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn carriage_return(&mut self) {
         trace!("Carriage return");
+        self.recovery.note_return();
         let new_col = 0;
         let line = self.grid.cursor.point.line.0 as usize;
         self.damage.damage_line(line, new_col, self.grid.cursor.point.column.0);
@@ -1524,6 +1535,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn linefeed(&mut self) {
         trace!("Linefeed");
+        self.recovery.note_linefeed();
         let next = self.grid.cursor.point.line + 1;
         if next == self.scroll_region.end {
             self.scroll_up(1);
@@ -1866,6 +1878,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn clear_screen(&mut self, mode: ansi::ClearMode) {
         trace!("Clearing screen: {mode:?}");
+        self.note_prompt_clear(&mode);
         let bg = self.grid.cursor.template.bg;
 
         let screen_lines = self.screen_lines();
@@ -1966,6 +1979,7 @@ impl<T: EventListener> Handler for Term<T> {
         self.command_status.running = false;
         self.selection = None;
         self.vi_mode_cursor = Default::default();
+        self.recovery = Default::default();
         self.keyboard_mode_stack = Default::default();
         self.inactive_keyboard_mode_stack = Default::default();
 
@@ -1998,11 +2012,12 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn semantic_prompt(&mut self, mark: SemanticPrompt, exit_code: Option<i32>) {
-        // The alternate screen has no history to navigate. Its marks may come from a shell inside
-        // of an application, or from the one outside if the application died. So from here on, it
-        // is unknown which command an exit code belongs to.
+        // Prompt marks on the alternate screen often belong to a shell inside
+        // a program. They cannot finish the outer command by themselves.
         if self.mode.contains(TermMode::ALT_SCREEN) {
-            self.command_marks_ignored = true;
+            if !self.note_job_exit(mark, exit_code) {
+                self.command_marks_ignored = true;
+            }
             return;
         }
 
@@ -2100,6 +2115,9 @@ impl<T: EventListener> Handler for Term<T> {
             NamedPrivateMode::SwapScreenAndSetRestoreCursor => {
                 if !self.mode.contains(TermMode::ALT_SCREEN) {
                     self.swap_alt();
+                    self.recovery.job = self.event_proxy.shell_in_foreground() == Some(false);
+                } else {
+                    self.note_job_screen();
                 }
             },
             NamedPrivateMode::ShowCursor => self.mode.insert(TermMode::SHOW_CURSOR),
@@ -2122,7 +2140,10 @@ impl<T: EventListener> Handler for Term<T> {
             },
             NamedPrivateMode::ReportFocusInOut => self.mode.insert(TermMode::FOCUS_IN_OUT),
             NamedPrivateMode::ReportColorScheme => self.mode.insert(TermMode::REPORT_COLOR_SCHEME),
-            NamedPrivateMode::BracketedPaste => self.mode.insert(TermMode::BRACKETED_PASTE),
+            NamedPrivateMode::BracketedPaste => {
+                self.note_shell_paste();
+                self.mode.insert(TermMode::BRACKETED_PASTE);
+            },
             // Mouse encodings are mutually exclusive.
             NamedPrivateMode::SgrMouse => {
                 self.mode.remove(TermMode::UTF8_MOUSE);
@@ -2182,7 +2203,10 @@ impl<T: EventListener> Handler for Term<T> {
             },
             NamedPrivateMode::ReportFocusInOut => self.mode.remove(TermMode::FOCUS_IN_OUT),
             NamedPrivateMode::ReportColorScheme => self.mode.remove(TermMode::REPORT_COLOR_SCHEME),
-            NamedPrivateMode::BracketedPaste => self.mode.remove(TermMode::BRACKETED_PASTE),
+            NamedPrivateMode::BracketedPaste => {
+                self.recovery.cancel();
+                self.mode.remove(TermMode::BRACKETED_PASTE);
+            },
             NamedPrivateMode::SgrMouse => self.mode.remove(TermMode::SGR_MOUSE),
             NamedPrivateMode::Utf8Mouse => self.mode.remove(TermMode::UTF8_MOUSE),
             NamedPrivateMode::AlternateScroll => self.mode.remove(TermMode::ALTERNATE_SCROLL),
@@ -2380,6 +2404,9 @@ impl<T: EventListener> Handler for Term<T> {
     fn set_title(&mut self, title: Option<String>) {
         trace!("Setting title to '{title:?}'");
 
+        if self.mode.contains(TermMode::ALT_SCREEN) {
+            self.note_title(&title);
+        }
         self.title.clone_from(&title);
 
         let title_event = match title {

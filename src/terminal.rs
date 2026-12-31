@@ -66,6 +66,7 @@ struct Pending {
 
 #[derive(Default)]
 struct Mailbox {
+    shell: OnceLock<InteractiveShell>,
     pending: Mutex<Pending>,
     /// The UI already knows the snapshot is stale. Re-arm once it reads
     /// the current screen or checks the foreground process.
@@ -73,6 +74,14 @@ struct Mailbox {
     /// A background search can read a pane that has no visible surface. Every
     /// update must count even when multiple frame notifications are coalesced.
     revision: AtomicU64,
+}
+
+/// Recovery must never mistake a nested shell for the original one, or
+/// delay the last close of a terminal while its parser is still alive.
+struct InteractiveShell {
+    master: Weak<File>,
+    pid: u32,
+    executable: (u64, u64),
 }
 
 /// Allow a full 64 KiB burst of cursor position requests. Programs that
@@ -131,6 +140,21 @@ struct Proxy {
 }
 
 impl EventListener for Proxy {
+    fn shell_in_foreground(&self) -> Option<bool> {
+        let shell = self.mailbox.shell.get()?;
+        let master = shell.master.upgrade()?;
+        // SAFETY: the strong reference holds this PTY open during the call.
+        let group = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
+        if group <= 0 {
+            return None;
+        }
+        if group as u32 != shell.pid {
+            return Some(false);
+        }
+        // An exec can replace the interactive shell without changing its PID.
+        (exe_id(shell.pid)? == shell.executable).then_some(true)
+    }
+
     fn send_event(&self, event: Event) {
         match event {
             Event::PtyWrite(_)
@@ -306,7 +330,7 @@ pub struct Terminal {
     tx: EventLoopSender,
     mailbox: Arc<Mailbox>,
     replies: Arc<Replies>,
-    master: Option<File>,
+    master: Option<Arc<File>>,
     pid: u32,
     shell: Option<(u64, u64)>,
     cache: Option<Arc<Screen>>,
@@ -413,7 +437,17 @@ impl Terminal {
         let pty = tty::new(&options, size.winsize(), id)
             .map_err(|err| anyhow!("Could not start a terminal in {} · {err}", cwd.display()))?;
         let pid = pty.child().id();
-        let master = pty.file().try_clone()?;
+        let master = Arc::new(pty.file().try_clone()?);
+        let shell = exe_id(pid);
+        if command.is_empty()
+            && let Some(executable) = shell
+        {
+            let _ = mailbox.shell.set(InteractiveShell {
+                master: Arc::downgrade(&master),
+                pid,
+                executable,
+            });
+        }
         let driver = EventLoop::new(term.clone(), proxy, pty, true, false)?;
         let tx = driver.channel();
         // A TUI may query the terminal before even the first GPUI frame.
@@ -429,7 +463,7 @@ impl Terminal {
             replies,
             master: Some(master),
             pid,
-            shell: exe_id(pid),
+            shell,
             cache: None,
             copy: None,
             unfinished_input: false,
@@ -523,6 +557,21 @@ impl Terminal {
 
     pub fn copy_status(&self) -> Option<Status> {
         self.copy.as_ref().map(CopyMode::status)
+    }
+
+    pub fn reset_input(&mut self) {
+        self.held.get_mut().cancel_all();
+        self.unfinished_input = false;
+        self.paste_error = None;
+        let mut term = self.term.lock();
+        if let Some(copy) = self.copy.take() {
+            copy.leave(&mut term);
+        }
+        term.reset_input();
+        term.scroll_display(Scroll::Bottom);
+        self.scroll_pixels = 0.;
+        self.mailbox.revision.fetch_add(1, Ordering::Release);
+        self.cache = None;
     }
 
     pub fn toggle_copy(&mut self) {
