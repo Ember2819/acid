@@ -22,6 +22,8 @@ Use **Ctrl+Alt+Enter** or **Shift+click** on a tile to give the terminal its own
 
 ## Everyday controls
 
+Hover over a top tab to [preview the visible terminals](docs/previews.png). Click a preview to switch to it. You can adjust the delay or turn previews off in Preferences.
+
 Press **F1** to search commands and see the current shortcuts. Open **Keyboard shortcuts** there to change bindings.
 
 | Action | Default shortcut |
@@ -59,7 +61,7 @@ Use **F1 → Save current layout** for a workspace you can reopen after restarti
 
 ## Appearance and input
 
-**Ctrl+,** opens the preferences. The System theme follows the current Omarchy palette when available. Choose **Graphite** for the look in the demo. You can also edit `~/.config/multi-term/config.toml` while the app runs.
+**Ctrl+,** opens [Preferences](docs/preferences.png). The System theme follows the current Omarchy palette when available. Choose **Graphite** for the look in the demo. You can also edit `~/.config/multi-term/config.toml` while the app runs.
 
 ```toml
 theme = "graphite"
