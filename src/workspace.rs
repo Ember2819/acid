@@ -5,7 +5,6 @@ use std::{
     time::Duration,
 };
 
-use alacritty_terminal::{event::Event, term::ClipboardType};
 use anyhow::Result;
 use gpui::{AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, WindowId};
 
@@ -16,7 +15,7 @@ use crate::{
     paint::{Fonts, Metrics},
     previews::Previews,
     settings::Settings,
-    terminal::{Notice, Size, Terminal, clean_label},
+    terminal::{Size, Terminal},
     theme::Theme,
 };
 
@@ -51,9 +50,11 @@ pub struct Workspace {
     watched_theme: Option<PathBuf>,
     pub ephemeral: bool,
     pub reduced_motion: bool,
-    pub(crate) sender: async_channel::Sender<Notice>,
+    pub(crate) sender: async_channel::Sender<Id>,
     pub(crate) next_id: Id,
     refresh: HashSet<Id>,
+    /// A hidden terminal has a new title, shown with the next refresh.
+    renamed: bool,
     pub visible: HashSet<Id>,
     pub previews: Previews,
     directory: PathBuf,
@@ -100,6 +101,7 @@ impl Workspace {
             next_id: 1,
             directory: opts.directory,
             refresh: HashSet::new(),
+            renamed: false,
             visible: HashSet::new(),
             alert: None,
             file_error: alert,
@@ -115,10 +117,10 @@ impl Workspace {
                 while let Ok(first) = rx.recv().await {
                     let _ = weak.update(cx, |desk, cx| {
                         let mut repaint = false;
-                        for (id, event) in std::iter::once(first)
+                        for id in std::iter::once(first)
                             .chain(std::iter::from_fn(|| rx.try_recv().ok()).take(512))
                         {
-                            repaint |= desk.handle_event(id, event, cx);
+                            repaint |= desk.handle_changes(id, cx);
                         }
                         if repaint && (desk.main.is_some() || !desk.detached.is_empty()) {
                             cx.notify();
@@ -362,77 +364,77 @@ impl Workspace {
         cx.notify();
     }
 
-    fn handle_event(&mut self, id: Id, event: Event, cx: &mut Context<Self>) -> bool {
+    /// Returns whether an open window may look different.
+    fn handle_changes(&mut self, id: Id, cx: &mut Context<Self>) -> bool {
         let Some(term) = self.terms.get_mut(&id) else {
             return false;
         };
-        match event {
-            Event::Wakeup => {
-                term.output_changed();
-                if !self.refresh.contains(&id) {
-                    let needs_timer = self.refresh.is_empty();
-                    self.refresh.insert(id);
-                    if needs_timer {
-                        cx.spawn(async move |weak, cx| {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(115))
-                                .await;
-                            let _ = weak.update(cx, |desk, cx| {
-                                let mut changed = false;
-                                for id in std::mem::take(&mut desk.refresh) {
-                                    if let Some(t) = desk.terms.get_mut(&id) {
-                                        changed |= t.refresh_process();
-                                    }
-                                    if desk.main.is_some()
-                                        && desk.terms.len() > 1
-                                        && desk.previews.should_warm(id)
-                                    {
-                                        desk.warm_preview(id);
-                                    }
-                                }
-                                if changed {
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .detach();
-                    }
-                }
-                if self.previews.visible(id) {
-                    self.invalidate_preview(id, cx);
-                }
-                return self.visible.contains(&id) || self.detached.contains_key(&id);
+        let changes = term.take_changes();
+        let visible = self.visible.contains(&id) || self.detached.contains_key(&id);
+        let mut repaint = changes.bell && !term.attention;
+        term.attention |= changes.bell;
+        if let Some(title) = changes.title
+            && title != term.title
+        {
+            term.title = title;
+            if visible {
+                repaint = true;
+            } else {
+                self.renamed = true;
+                self.refresh_later(id, cx);
             }
-            Event::Title(title) => {
-                let title = clean_label(&title);
-                if title == term.title {
-                    return false;
-                }
-                term.title = title;
-            }
-            Event::ResetTitle => {
-                if term.title.is_empty() {
-                    return false;
-                }
-                term.title.clear()
-            }
-            Event::Bell => term.attention = true,
-            Event::Exit => self.close(id, cx),
-            Event::ClipboardStore(kind, text) => {
-                if self.main.is_some() || self.detached.contains_key(&id) {
-                    match kind {
-                        ClipboardType::Clipboard => {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text))
-                        }
-                        ClipboardType::Selection => {
-                            cx.write_to_primary(ClipboardItem::new_string(text))
-                        }
-                    }
-                }
-                return false;
-            }
-            _ => return false,
         }
-        true
+        if self.main.is_some() || self.detached.contains_key(&id) {
+            if let Some(text) = changes.clipboard {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            if let Some(text) = changes.primary {
+                cx.write_to_primary(ClipboardItem::new_string(text));
+            }
+        }
+        if changes.exit {
+            self.close(id, cx);
+            return true;
+        }
+        if changes.output {
+            self.refresh_later(id, cx);
+            if self.previews.visible(id) {
+                self.invalidate_preview(id, cx);
+            }
+            repaint |= visible;
+        }
+        repaint
+    }
+
+    /// Follow a busy terminal's process and preview. Until then only a visible
+    /// terminal, whose screen is read for each frame, reports more output.
+    fn refresh_later(&mut self, id: Id, cx: &mut Context<Self>) {
+        let needs_timer = self.refresh.is_empty();
+        self.refresh.insert(id);
+        if !needs_timer {
+            return;
+        }
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(115))
+                .await;
+            let _ = weak.update(cx, |desk, cx| {
+                let mut changed = std::mem::take(&mut desk.renamed);
+                for id in std::mem::take(&mut desk.refresh) {
+                    if let Some(t) = desk.terms.get_mut(&id) {
+                        t.watch_output();
+                        changed |= t.refresh_process();
+                    }
+                    if desk.main.is_some() && desk.terms.len() > 1 && desk.previews.should_warm(id)
+                    {
+                        desk.warm_preview(id);
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }

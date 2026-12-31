@@ -16,12 +16,13 @@ Multi Term carries the following compatibility and grid fixes.
   proposed in [#9052](https://github.com/alacritty/alacritty/issues/9052).
 - Clear the other half when deleting characters splits a wide glyph, and handle
   a spacer in the first column.
-
 - Keep the vi cursor on-screen when changing screens, truncating history or
   navigating a one-row grid. Bound motion at a wrap marker on the last row.
 - Repair partial wide characters on erase and insert. Clamp deletion to the
   number of remaining cells and retain valid line-wrap flags.
 - Bound block selections after scrolling swaps their endpoints.
+- Allocate the PTY read buffer with a zeroed vector. Untouched pages can stay
+  unallocated when a workspace contains many idle shells.
 
 When updating, drop the first change from upstream `32edde84` on. Remove this
 directory once upstream passes the regression tests at the end of

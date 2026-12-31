@@ -16,7 +16,7 @@ use alacritty_terminal::{
     index::{Column, Direction, Line, Point, Side},
     selection::{Selection, SelectionRange, SelectionType},
     sync::FairMutex,
-    term::{Config, TermMode, cell::Cell, color::Colors},
+    term::{ClipboardType, Config, TermMode, cell::Cell, color::Colors},
     tty,
     vte::ansi::{CursorShape, NamedColor},
 };
@@ -31,14 +31,34 @@ use crate::{
     theme::{Theme, ansi_rgb},
 };
 
-pub type Notice = (Id, Event);
+/// What a terminal has to tell the UI, merged until the UI takes it. Programs
+/// ring bells and set titles faster than a queue of those could be drained.
+#[derive(Debug, Default, PartialEq)]
+pub struct Changes {
+    pub output: bool,
+    pub bell: bool,
+    pub exit: bool,
+    /// The latest title. Empty if it was reset.
+    pub title: Option<String>,
+    pub clipboard: Option<String>,
+    pub primary: Option<String>,
+}
+
+#[derive(Default)]
+struct Mailbox {
+    changes: Mutex<Changes>,
+    /// The UI already knows the snapshot is stale. Re-arm once it reads
+    /// the current screen or checks the foreground process.
+    unseen: AtomicBool,
+}
 
 #[derive(Clone)]
 struct Proxy {
     id: Id,
-    sender: Sender<Notice>,
+    /// Carries a terminal's ID once for each time its mailbox is filled.
+    sender: Sender<Id>,
     replies: Sender<Event>,
-    pending: Arc<AtomicBool>,
+    mailbox: Arc<Mailbox>,
 }
 
 impl EventListener for Proxy {
@@ -49,12 +69,25 @@ impl EventListener for Proxy {
                 return;
             }
             Event::MouseCursorDirty | Event::CursorBlinkingChange | Event::ChildExit(_) => return,
-            // The grid already contains the output. Only one wakeup per pane
-            // needs to wait in the UI queue, even during a large build.
-            Event::Wakeup if self.pending.swap(true, Ordering::AcqRel) => return,
+            Event::Wakeup if self.mailbox.unseen.swap(true, Ordering::AcqRel) => return,
             _ => {}
         }
-        let _ = self.sender.try_send((self.id, event));
+        let mut changes = self.mailbox.changes.lock().unwrap();
+        let waiting = *changes != Changes::default();
+        match event {
+            Event::Wakeup => changes.output = true,
+            Event::Bell => changes.bell = true,
+            Event::Exit => changes.exit = true,
+            Event::Title(title) => changes.title = Some(clean_label(&title)),
+            Event::ResetTitle => changes.title = Some(String::new()),
+            Event::ClipboardStore(ClipboardType::Clipboard, text) => changes.clipboard = Some(text),
+            Event::ClipboardStore(ClipboardType::Selection, text) => changes.primary = Some(text),
+            _ => return,
+        }
+        drop(changes);
+        if !waiting {
+            let _ = self.sender.try_send(self.id);
+        }
     }
 }
 
@@ -150,7 +183,7 @@ impl SearchSource {
 pub struct Terminal {
     term: Arc<FairMutex<Term<Proxy>>>,
     tx: EventLoopSender,
-    pending: Arc<AtomicBool>,
+    mailbox: Arc<Mailbox>,
     settings: Arc<Mutex<(Size, Theme)>>,
     master: File,
     pid: u32,
@@ -179,16 +212,16 @@ impl Terminal {
         command: &[String],
         size: Size,
         theme: Theme,
-        sender: Sender<Notice>,
+        sender: Sender<Id>,
     ) -> Result<Self> {
         crate::resources::terminal()?;
-        let pending = Arc::new(AtomicBool::new(false));
+        let mailbox = Arc::<Mailbox>::default();
         let (replies, requests) = async_channel::unbounded();
         let proxy = Proxy {
             replies,
             id,
             sender,
-            pending: pending.clone(),
+            mailbox: mailbox.clone(),
         };
         let term = Arc::new(FairMutex::new(Term::new(
             Config {
@@ -253,7 +286,7 @@ impl Terminal {
         let mut terminal = Self {
             term,
             tx,
-            pending,
+            mailbox,
             settings,
             master,
             pid,
@@ -272,15 +305,25 @@ impl Terminal {
         Ok(terminal)
     }
 
-    pub fn output_changed(&mut self) {
-        self.pending.store(false, Ordering::Release);
-        self.cache = None;
+    pub fn take_changes(&mut self) -> Changes {
+        let changes = std::mem::take(&mut *self.mailbox.changes.lock().unwrap());
+        if changes.output {
+            self.cache = None;
+        }
+        changes
+    }
+
+    /// Hear about the next output, even if nobody looks at the screen.
+    pub fn watch_output(&self) {
+        self.mailbox.unseen.store(false, Ordering::Release);
     }
 
     pub fn screen(&mut self) -> Arc<Screen> {
         if let Some(snapshot) = &self.cache {
             return snapshot.clone();
         }
+        // Before the lock, so that anything the snapshot lacks is reported.
+        self.watch_output();
         let mut term = self.term.lock();
         if let Some(mode) = &mut self.copy {
             mode.sync(&mut term);
@@ -685,6 +728,74 @@ m A; printf '$ READY'; read -r _"#;
         t.input(b"\r".to_vec());
     }
 
+    fn run(script: &str) -> (Terminal, async_channel::Receiver<Id>) {
+        let (tx, rx) = async_channel::unbounded();
+        let command = ["sh".into(), "-c".into(), script.into()];
+        let (size, theme) = (Size::default(), Theme::default());
+        let t = Terminal::spawn(9, "/tmp".into(), &command, size, theme, tx).unwrap();
+        (t, rx)
+    }
+
+    fn wait(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn bells_titles_and_clipboard_never_pile_up() {
+        let (mut t, rx) = run(r#"i=0; while [ $i -lt 3000 ]; do i=$((i + 1))
+printf '\a\a\a\033]2;step %s/\007\033]52;c;YQ==\007\033]52;p;Yg==\007' $i; done
+printf '\033]52;c;bGFzdA==\007END'; read -r _"#);
+        wait("the output", || t.contains("END"));
+        assert_eq!(rx.len(), 1, "one notice, whatever the number of events");
+        assert_eq!(rx.try_recv(), Ok(9));
+        let expected = Changes {
+            output: true,
+            bell: true,
+            exit: false,
+            title: Some("step 3000/".into()),
+            clipboard: Some("last".into()),
+            primary: Some("b".into()),
+        };
+        assert_eq!(t.take_changes(), expected);
+        assert_eq!(t.take_changes(), Changes::default());
+        t.input(b"\r".to_vec());
+        wait("the exit", || {
+            rx.try_recv().is_ok() && t.take_changes().exit
+        });
+    }
+
+    #[test]
+    fn output_is_news_only_once_the_screen_was_seen() {
+        let (mut t, rx) = run("stty -echo; while read -r line; do echo \"<$line>\"; done");
+        let output = |t: &mut Terminal| rx.try_recv().is_ok() && t.take_changes().output;
+        t.input(b"one\r".to_vec());
+        wait("the first line", || t.contains("<one>"));
+        wait("news of the first line", || output(&mut t));
+        t.input(b"two\r".to_vec());
+        wait("the second line", || t.contains("<two>"));
+        assert!(rx.is_empty(), "nobody looked at the first line yet");
+        // A snapshot includes output that was not reported, and asks for more.
+        let shown = |t: &mut Terminal, text: &str| {
+            let cells = &t.screen().cells;
+            cells.iter().map(|c| c.c).collect::<String>().contains(text)
+        };
+        assert!(shown(&mut t, "<two>"));
+        t.input(b"three\r".to_vec());
+        wait("news of the third line", || output(&mut t));
+        wait("the third line", || shown(&mut t, "<three>"));
+        // So does the workspace's timer, for terminals that are hidden.
+        while rx.try_recv().is_ok() {
+            t.take_changes();
+        }
+        t.watch_output();
+        t.input(b"four\r".to_vec());
+        wait("news of the fourth line", || output(&mut t));
+    }
+
     #[test]
     fn independent_ptys_input_resize_search_and_exit() {
         let (tx, rx) = async_channel::unbounded();
@@ -713,16 +824,20 @@ m A; printf '$ READY'; read -r _"#;
         let mut sent = false;
         let mut verified = false;
         while Instant::now() < deadline {
-            let Ok((id, event)) = rx.try_recv() else {
+            let Ok(id) = rx.try_recv() else {
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
             };
             let t = if id == 1 { &mut a } else { &mut b };
-            match event {
-                Event::Title(ref title) if title == "Ready" => ready[id as usize - 1] = true,
-                Event::Exit => exited.push(id),
-                Event::Wakeup => t.output_changed(),
-                _ => {}
+            let changes = t.take_changes();
+            if changes.title.as_deref() == Some("Ready") {
+                ready[id as usize - 1] = true;
+            }
+            if changes.output {
+                t.watch_output();
+            }
+            if changes.exit {
+                exited.push(id);
             }
             if ready == [true, true] && !sent {
                 a.resize(Size {
