@@ -20,4 +20,4 @@ See the [docs] for more info.
 
 # Multi Term
 
-The parser in this directory comes from [vte 0.15.0](https://crates.io/crates/vte/0.15.0). Multi Term adds a handler for OSC 133 to the ANSI parser. It reports command boundaries and discards the optional command text. Only the library, tests and licenses are included.
+The parser in this directory comes from [vte 0.15.0](https://crates.io/crates/vte/0.15.0). Multi Term adds a handler for OSC 133 to the ANSI parser. It reports command boundaries and exit codes, and discards the optional command text. Only the library, tests and licenses are included.

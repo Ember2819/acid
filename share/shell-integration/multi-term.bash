@@ -11,7 +11,7 @@
 # end without a start.
 __multi_term_prompt() {
     local code=$? a='\[\e]133;A\a\]' b='\[\e]133;B\a\]' c='\e]133;C\a'
-    if [[ ${1-} != last || ${__multi_term_ended-} != 1 ]]; then
+    if [[ ${__multi_term_ended-} != start && ( ${1-} != last || ${__multi_term_ended-} != 1 ) ]]; then
         builtin printf '\e]133;D;%s\a' "$code" >&2
     fi
     __multi_term_ended=1
@@ -39,5 +39,6 @@ __multi_term_setup() {
         PROMPT_COMMAND=$first$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}$last
     fi
 }
+: "${__multi_term_ended=start}"
 __multi_term_setup
 unset -f __multi_term_setup

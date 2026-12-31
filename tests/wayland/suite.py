@@ -516,6 +516,43 @@ def prompt_marks_and_output(desk):
 
 
 @test
+def jump_to_alerts(desk):
+    """A failed job and a bell in different splits are each visited only once."""
+    keys = desk.dirs["config"] / "multi-term/keys.toml"
+    keys.parent.mkdir()
+    keys.write_text('f6 = "next-alert"\n')
+    app = desk.app("--tabs", "2")
+    first, other = app.launch()
+    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/multi-term.bash"
+    (desk.dirs["home"] / "prompt.bash").write_bytes(snippet.read_bytes())
+    app.run("source ~/prompt.bash; echo ready > $MT_DIR/hooked")
+    app.wait_file("hooked")
+    wait = 'until [[ -e $MT_DIR/go ]]; do sleep .025; done; '
+    app.run(wait + "echo ready > $MT_DIR/first; false")
+    app.press("ctrl+shift+d")
+    _, _, split = app.wait_shells(3)
+    app.wait_selected(split)
+    app.run(wait + "printf '\\a'; echo ready > $MT_DIR/bell")
+    app.press("alt+2")
+    app.wait_selected(other)
+    (app.dir / "go").touch()
+    app.wait_file("first")
+    app.wait_file("bell")
+    app.press("ctrl+shift+p")
+    app.type("Next alert")
+    # The process refresh is coalesced at 115 ms.
+    time.sleep(.25)
+    app.press("Return")
+    app.wait_selected(first)
+    app.press("f6")
+    app.wait_selected(split)
+    app.press("alt+2")
+    app.wait_selected(other)
+    app.press("f6")
+    app.expect_shell(other, where="after all alerts were seen")
+
+
+@test
 def copy_mode_per_pane(desk):
     """Panes keep their mode across switches. Pasting and typing cannot reach a protected shell."""
     app = desk.app("--tabs", "2")

@@ -3,7 +3,7 @@ use super::{
     glide::{Glide, Rail, Step},
     *,
 };
-use crate::{icons::Icon, layout::Tab, theme::mix};
+use crate::{activity::Mark, icons::Icon, layout::Tab, theme::mix};
 use gpui::FontWeight as W;
 
 const ARROW: f32 = 24.;
@@ -565,10 +565,19 @@ impl View {
         }
         let info = desk.caption(tab.active);
         let ids = tab.tree.ids();
-        let attention = ids.iter().any(|i| desk.terms[i].attention);
+        let mark = if desk.settings.activity {
+            ids.iter()
+                .map(|id| desk.terms[id].activity.mark())
+                .max()
+                .unwrap_or_default()
+        } else {
+            Mark::Quiet
+        };
         let inset = if r.w < 125. { 6. } else { 11. };
         let index = Rect::new(r.x + inset, r.y, 19., r.h);
-        let ink = if active || attention {
+        let ink = if mark == Mark::Failed {
+            p.theme.ansi[1]
+        } else if active || mark == Mark::Ready {
             p.theme.accent
         } else {
             p.theme.ink(if crate::theme::dark(p.theme.background) {
@@ -580,13 +589,7 @@ impl View {
         if desk.settings.tab_numbers {
             p.number(index, &info.number, ink);
         }
-        if attention {
-            p.round(
-                Rect::new(index.cx() - 2., index.cy() + 10., 4., 4.),
-                2.,
-                p.theme.accent,
-            );
-        }
+        p.activity(index, mark);
         let mut end = r.right() - inset;
         let show_more = over && r.w >= 116. && self.drag.is_none();
         if show_more {
@@ -624,8 +627,6 @@ impl View {
         }
         let left = if desk.settings.tab_numbers {
             index.right() + 8.
-        } else if attention {
-            index.right()
         } else {
             index.x + 3.
         };

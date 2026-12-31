@@ -44,7 +44,7 @@
 //!   (ctrl-shift-f), `increase-text-size` (ctrl-+, ctrl-=), `decrease-text-size` (ctrl--),
 //!   `reset-text-size` (ctrl-0)
 //! - Commands, in shells that mark their prompts: `previous-prompt` (ctrl-shift-up), `next-prompt`
-//!   (ctrl-shift-down), `select-output` (ctrl-shift-x)
+//!   (ctrl-shift-down), `select-output` (ctrl-shift-x), `next-alert` (includes bells)
 //! - Sessions: `sessions` (ctrl-shift-g), `save-layout`, `open-layout`, `toggle-motion`,
 //!   `end-terminal` (ctrl-shift-w), `detach` (ctrl-shift-b), `end-session` (ctrl-shift-q)
 //! - `passthrough` turns a shortcut off and sends the key to the terminal.
@@ -95,6 +95,7 @@ const ACTIONS: &[(&str, Action)] = &[
     ("resize-right", Action::Resize(Edge::Right)),
     ("overview", Action::Overview),
     ("go-to-terminal", Action::Switch),
+    ("next-alert", Action::NextAlert),
     ("float", Action::Float),
     ("pop-out", Action::PopOut),
     ("dock", Action::Dock),

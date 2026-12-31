@@ -20,6 +20,7 @@ mod boxes;
 mod underlines;
 
 use crate::{
+    activity::Mark,
     icons::Icon,
     layout::Rect,
     previews::Miniature,
@@ -357,6 +358,26 @@ impl Paint<'_> {
         self.window
             .text_system()
             .shape_line(text.to_owned().into(), px(sz), &[run], None)
+    }
+
+    /// Use the number's baseline for activity so the label never shifts.
+    /// Split the error mark so it remains distinct without color.
+    pub fn activity(&mut self, slot: Rect, mark: Mark) {
+        if slot.h < 17. || mark == Mark::Quiet {
+            return;
+        }
+        let left = (slot.cx() - 7.).round();
+        let top = (slot.cy() + 9.).min(slot.bottom() - 2.).round();
+        match mark {
+            Mark::Quiet => {}
+            Mark::Running => self.round(Rect::new(left, top, 14., 1.), 0., self.theme.ink(0.55)),
+            Mark::Ready => self.round(Rect::new(left, top, 14., 2.), 1., self.theme.accent),
+            Mark::Failed => {
+                for dx in [0., 8.] {
+                    self.round(Rect::new(left + dx, top, 6., 2.), 0., self.theme.ansi[1]);
+                }
+            }
+        }
     }
 
     pub fn number(&mut self, r: Rect, text: &str, color: u32) {

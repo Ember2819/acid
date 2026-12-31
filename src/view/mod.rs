@@ -300,10 +300,14 @@ impl View {
                 this.hover = None;
                 this.drag = None;
                 this.ime.clear();
-                if let Some(id) = this.pty_focus.take()
-                    && let Some(t) = this.workspace.read(cx).terms.get(&id)
-                {
-                    t.focus(false);
+                if let Some(id) = this.pty_focus.take() {
+                    this.workspace.update(cx, |desk, cx| {
+                        if let Some(t) = desk.terms.get_mut(&id)
+                            && t.focus(false)
+                        {
+                            cx.notify();
+                        }
+                    });
                 }
             }
             cx.notify();

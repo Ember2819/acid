@@ -59,15 +59,17 @@ impl View {
             self.pressed.clear();
             self.modifiers = Default::default();
             self.mouse_cell = None;
+            let mut changed = false;
             if let Some(id) = self.pty_focus
-                && let Some(t) = desk.terms.get(&id)
+                && let Some(t) = desk.terms.get_mut(&id)
             {
-                t.focus(false);
+                changed |= t.focus(false);
             }
             if let Some(id) = focus_id {
-                let t = desk.terms.get_mut(&id).unwrap();
-                t.attention = false;
-                t.focus(true);
+                changed |= desk.terms.get_mut(&id).unwrap().focus(true);
+            }
+            if changed && !desk.detached.is_empty() {
+                p.cx.notify(self.workspace.entity_id());
             }
             self.pty_focus = focus_id;
         }
@@ -675,6 +677,7 @@ impl View {
                 }
             }
             let mut x = head.x + if full { pad - 2. } else { 0. };
+            let mut mark_slot = Rect::new(x, head.y, 18., head.h);
             if split && full && !lift && !native {
                 let color = if active {
                     theme.accent
@@ -683,6 +686,7 @@ impl View {
                 };
                 p.round(Rect::new(x, head.cy() - 7., 2., 14.), 1., color);
                 x += 10.;
+                mark_slot.x = x;
             } else if desk.settings.tab_numbers {
                 let number = Rect::new(x, head.y, 18., head.h);
                 p.number(
@@ -695,6 +699,9 @@ impl View {
                     },
                 );
                 x += 26.;
+            }
+            if desk.settings.activity {
+                p.activity(mark_slot, desk.terms[&id].activity.mark());
             }
             let color = if active || hot || selected {
                 theme.text()

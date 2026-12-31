@@ -1,3 +1,4 @@
+mod activity;
 mod bindings;
 mod blueprint;
 mod commands;

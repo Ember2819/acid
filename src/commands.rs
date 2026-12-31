@@ -27,6 +27,7 @@ pub enum Action {
     Layouts,
     ApplyLayout(usize),
     Switch,
+    NextAlert,
     Rename,
     Find,
     History,
@@ -165,6 +166,7 @@ pub fn commands(
         add(SaveLayout, "Save current layout…", "", Icon::Save);
         add(Layouts, "Open saved layout…", "", Icon::Layout);
         add(Switch, "Go to terminal", "Ctrl Shift K", Icon::Search);
+        add(NextAlert, "Next alert", "", Icon::Right);
         add(
             History,
             "Find in all terminals",

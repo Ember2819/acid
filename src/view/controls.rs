@@ -75,6 +75,7 @@ impl View {
                     | Preferences
                     | Sidebar
                     | Switch
+                    | NextAlert
                     | History
                     | Next
                     | Previous
@@ -148,6 +149,20 @@ impl View {
                 } else {
                     self.lift(id);
                 }
+            }
+            NextAlert => {
+                // Follow the visible order, including the other panes in a split.
+                let mut order = desk.layout.all();
+                if let Some(i) = order.iter().position(|&pane| pane == id) {
+                    order.rotate_left(i + 1);
+                }
+                if let Some(target) = order
+                    .into_iter()
+                    .find(|pane| desk.terms[pane].activity.mark().is_alert())
+                {
+                    return self.invoke(Focus(target), w, desk, cx);
+                }
+                self.flash("No new alerts", cx);
             }
             Focus(target) => {
                 self.change_tab(target, desk);

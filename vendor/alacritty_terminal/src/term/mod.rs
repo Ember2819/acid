@@ -322,14 +322,40 @@ pub struct Term<T> {
     /// Currently inactive keyboard mode stack.
     inactive_keyboard_mode_stack: Vec<KeyboardModes>,
 
-    /// Whether the last semantic prompt mark was the start of a command's output.
-    command_running: bool,
+    /// Progress of the commands announced with semantic prompt marks.
+    command_status: CommandStatus,
+
+    /// Whether marks were ignored on the alternate screen since the last command started.
+    command_marks_ignored: bool,
 
     /// Information about damaged cells.
     damage: TermDamageState,
 
     /// Config directly for the terminal.
     config: Config,
+}
+
+/// Progress of the commands a shell announced with semantic prompt marks.
+///
+/// Commands are numbered from one, and neither number ever decreases. To find out whether anything
+/// happened since the last look, compare them with the ones seen then. Everything remains at the
+/// default for shells that do not send marks.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+pub struct CommandStatus {
+    /// Number of the last command that started.
+    pub started: u64,
+
+    /// Number of the last command that is known to have finished.
+    ///
+    /// This is less than `started` while a command is running, and after a terminal reset made its
+    /// end unknown.
+    pub finished: u64,
+
+    /// Exit code of the command `finished`, unless the shell did not report a valid one.
+    pub exit_code: Option<i32>,
+
+    /// Whether the command `started` has yet to finish.
+    pub running: bool,
 }
 
 /// Configuration options for the [`Term`].
@@ -439,7 +465,8 @@ impl<T> Term<T> {
             vi_mode_cursor: Default::default(),
             cursor_style: Default::default(),
             colors: color::Colors::default(),
-            command_running: Default::default(),
+            command_status: Default::default(),
+            command_marks_ignored: Default::default(),
             title_stack: Default::default(),
             is_focused: Default::default(),
             selection: Default::default(),
@@ -718,7 +745,13 @@ impl<T> Term<T> {
     /// Whether a command announced with semantic prompt marks has yet to finish.
     #[inline]
     pub fn command_running(&self) -> bool {
-        self.command_running
+        self.command_status.running
+    }
+
+    /// Progress of the commands announced with semantic prompt marks.
+    #[inline]
+    pub fn command_status(&self) -> CommandStatus {
+        self.command_status
     }
 
     /// Active terminal modes.
@@ -1913,7 +1946,7 @@ impl<T: EventListener> Handler for Term<T> {
         self.tabs = TabStops::new(self.columns());
         self.title_stack = Vec::new();
         self.title = None;
-        self.command_running = false;
+        self.command_status.running = false;
         self.selection = None;
         self.vi_mode_cursor = Default::default();
         self.keyboard_mode_stack = Default::default();
@@ -1947,16 +1980,28 @@ impl<T: EventListener> Handler for Term<T> {
     }
 
     #[inline]
-    fn semantic_prompt(&mut self, mark: SemanticPrompt) {
-        // The alternate screen has no history to navigate.
+    fn semantic_prompt(&mut self, mark: SemanticPrompt, exit_code: Option<i32>) {
+        // The alternate screen has no history to navigate. Its marks may come from a shell inside
+        // of an application, or from the one outside if the application died. So from here on, it
+        // is unknown which command an exit code belongs to.
         if self.mode.contains(TermMode::ALT_SCREEN) {
+            self.command_marks_ignored = true;
             return;
+        }
+
+        let status = &mut self.command_status;
+        let running = mem::replace(&mut status.running, mark == SemanticPrompt::OutputStart);
+        if status.running && !running {
+            status.started += 1;
+            self.command_marks_ignored = false;
+        } else if running && !status.running {
+            status.finished = status.started;
+            status.exit_code = exit_code.filter(|_| !self.command_marks_ignored);
         }
 
         let cursor = &self.grid.cursor;
         let line = cursor.point.line;
         let column = cursor.point.column + usize::from(cursor.input_needs_wrap);
-        let running = mem::replace(&mut self.command_running, mark == SemanticPrompt::OutputStart);
         let marks = &mut self.grid[line].marks;
         match mark {
             // Some shells report the end of a command even if none was run.

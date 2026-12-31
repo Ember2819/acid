@@ -31,3 +31,5 @@ directory once upstream passes the regression tests at the end of
 ## Prompt navigation
 
 The grid also keeps OSC 133 marks on their original rows across reflow. The patched parser lives in the adjacent vte directory. See the semantic prompt tests for the expected behavior.
+
+`Term::command_status` numbers the commands between these marks and holds the exit code of the last one. It is state to read after a wakeup, so there is no event for it. See the command status tests.

@@ -31,6 +31,7 @@ pub(super) enum Field {
     Cursor,
     Tabs,
     Numbers,
+    Activity,
     Preview,
     Delay,
     Motion,
@@ -48,6 +49,7 @@ const FIELDS: &[Field] = &[
     Field::Cursor,
     Field::Tabs,
     Field::Numbers,
+    Field::Activity,
     Field::Preview,
     Field::Delay,
     Field::Motion,
@@ -72,6 +74,7 @@ impl Field {
             Self::Cursor => "Cursor",
             Self::Tabs => "Tabs",
             Self::Numbers => "Tab numbers",
+            Self::Activity => "Job status",
             Self::Preview => "Preview on hover",
             Self::Delay => "Preview delay",
             Self::Motion => "Motion",
@@ -103,6 +106,7 @@ impl Field {
             .into(),
             Self::Tabs => if s.vertical_tabs { "Left" } else { "Top" }.into(),
             Self::Numbers => on(s.tab_numbers).into(),
+            Self::Activity => on(s.activity).into(),
             Self::Preview => on(s.previews).into(),
             Self::Delay => format!("{} ms", s.preview_delay),
             Self::Motion => match s.motion {
@@ -151,6 +155,7 @@ impl Field {
             }
             Self::Tabs => s.vertical_tabs = !s.vertical_tabs,
             Self::Numbers => s.tab_numbers = !s.tab_numbers,
+            Self::Activity => s.activity = !s.activity,
             Self::Preview => s.previews = !s.previews,
             Self::Delay => {
                 s.preview_delay = s
@@ -405,6 +410,7 @@ impl View {
                 let s = &desk.settings;
                 let toggle = match field {
                     Field::Numbers => Some(s.tab_numbers),
+                    Field::Activity => Some(s.activity),
                     Field::Preview => Some(s.previews),
                     Field::Copy => Some(s.copy_on_select),
                     Field::Inherit => Some(s.inherit_directory),

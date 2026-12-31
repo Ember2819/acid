@@ -24,6 +24,7 @@ use anyhow::{Context, Result};
 use async_channel::Sender;
 
 use crate::{
+    activity::Activity,
     copy_mode::{CopyMode, Outcome, Status},
     layout::Id,
     prompts::{self, Output},
@@ -194,7 +195,7 @@ pub struct Terminal {
     pub process: String,
     pub cwd: PathBuf,
     pub title: String,
-    pub attention: bool,
+    pub activity: Activity,
     pub custom_command: bool,
     pub scroll_pixels: f32,
 }
@@ -297,7 +298,7 @@ impl Terminal {
             cwd,
             process: String::new(),
             title: String::new(),
-            attention: false,
+            activity: Activity::default(),
             custom_command: !command.is_empty(),
             scroll_pixels: 0.,
         };
@@ -390,6 +391,11 @@ impl Terminal {
     }
 
     pub fn refresh_process(&mut self) -> bool {
+        let activity_changed = {
+            let term = self.term.lock();
+            self.activity
+                .observe(term.command_status(), term.is_focused)
+        };
         let pid = self.foreground();
         let old = (&self.process, &self.cwd);
         let path = PathBuf::from(format!("/proc/{pid}"));
@@ -397,7 +403,7 @@ impl Terminal {
             .map(|s| clean_label(s.trim()))
             .unwrap_or_else(|_| self.process.clone());
         let cwd = fs::read_link(path.join("cwd")).unwrap_or_else(|_| self.cwd.clone());
-        let changed = old != (&process, &cwd);
+        let changed = activity_changed || old != (&process, &cwd);
         if !process.is_empty() {
             self.process = process;
         }
@@ -440,6 +446,7 @@ impl Terminal {
         if self.copy.is_some() || bytes.is_empty() {
             return;
         }
+        self.activity.acknowledge();
         {
             let mut term = self.term.lock();
             if term.selection.take().is_some() {
@@ -453,15 +460,24 @@ impl Terminal {
         self.write(bytes);
     }
 
-    pub fn focus(&self, focused: bool) {
+    /// Return whether another view of this terminal needs to redraw its mark.
+    pub fn focus(&mut self, focused: bool) -> bool {
+        let before = self.activity.mark();
         let mut term = self.term.lock();
-        if term.is_focused == focused {
-            return;
+        // Mark the latest command seen on either side of a focus change. A
+        // fast command may finish before the next process refresh runs.
+        self.activity
+            .observe(term.command_status(), focused || term.is_focused);
+        if focused {
+            self.activity.acknowledge();
         }
-        term.is_focused = focused;
-        if term.mode().contains(TermMode::FOCUS_IN_OUT) {
-            self.send(if focused { b"\x1b[I" } else { b"\x1b[O" }.to_vec());
+        if term.is_focused != focused {
+            term.is_focused = focused;
+            if term.mode().contains(TermMode::FOCUS_IN_OUT) {
+                self.send(if focused { b"\x1b[I" } else { b"\x1b[O" }.to_vec());
+            }
         }
+        before != self.activity.mark()
     }
 
     pub fn configure(&mut self, options: Config) {

@@ -311,8 +311,12 @@ impl Workspace {
 
     pub fn focus(&mut self, id: Id) {
         self.layout.focus(id);
-        if let Some(t) = self.terms.get_mut(&id) {
-            t.attention = false;
+        // A request to activate a separate window may be declined by the
+        // compositor. Its mark stays until that window really has focus.
+        if !self.detached.contains_key(&id)
+            && let Some(t) = self.terms.get_mut(&id)
+        {
+            t.activity.acknowledge();
         }
     }
 
@@ -344,12 +348,19 @@ impl Workspace {
             self.visible.clear();
             self.previews.begin();
             if let Some(tab) = self.layout.tabs.get(self.layout.index)
-                && let Some(t) = self.terms.get(&tab.active)
+                && !self.detached.contains_key(&tab.active)
+                && let Some(t) = self.terms.get_mut(&tab.active)
             {
                 t.focus(false);
             }
         }
-        self.detached.retain(|_, h| h.window_id() != id);
+        self.detached.retain(|pane, handle| {
+            let closed = handle.window_id() == id;
+            if closed && let Some(t) = self.terms.get_mut(pane) {
+                t.focus(false);
+            }
+            !closed
+        });
         if self.main.is_none() && self.detached.is_empty() && self.opening.is_empty() {
             if self.ephemeral {
                 self.quit(cx);
@@ -371,8 +382,7 @@ impl Workspace {
         };
         let changes = term.take_changes();
         let visible = self.visible.contains(&id) || self.detached.contains_key(&id);
-        let mut repaint = changes.bell && !term.attention;
-        term.attention |= changes.bell;
+        let mut repaint = changes.bell && term.activity.ring();
         if let Some(title) = changes.title
             && title != term.title
         {

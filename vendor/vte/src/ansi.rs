@@ -239,6 +239,12 @@ fn parse_number(input: &[u8]) -> Option<u8> {
     Some(num)
 }
 
+/// Parse the exit code of an `OSC 133 ; D`. Some shells report negative ones.
+fn parse_exit_code(input: &[u8]) -> Option<i32> {
+    // Unlike the standard library, do not accept a plus sign.
+    str::from_utf8(input).ok().filter(|code| !code.starts_with('+'))?.parse().ok()
+}
+
 /// Internal state for VTE processor.
 #[derive(Debug, Default)]
 struct ProcessorState<T: Timeout> {
@@ -712,7 +718,9 @@ pub trait Handler {
     fn set_hyperlink(&mut self, _: Option<Hyperlink>) {}
 
     /// Mark the cursor position as a boundary between prompt, input and output.
-    fn semantic_prompt(&mut self, _: SemanticPrompt) {}
+    ///
+    /// The exit code is only present for [`SemanticPrompt::OutputEnd`], if a valid one was reported.
+    fn semantic_prompt(&mut self, _: SemanticPrompt, _exit_code: Option<i32>) {}
 
     /// Set mouse cursor icon.
     fn set_mouse_cursor_icon(&mut self, _: CursorIcon) {}
@@ -1530,6 +1538,7 @@ where
             // The options may include the user's command line, so they are neither logged nor
             // passed on.
             b"133" => {
+                let mut exit_code = None;
                 let mark = match params.get(1).copied() {
                     // Right-hand and continuation prompts belong to the prompt before them.
                     Some(b"A" | b"N" | b"P")
@@ -1538,10 +1547,13 @@ where
                         SemanticPrompt::PromptStart
                     },
                     Some(b"C") => SemanticPrompt::OutputStart,
-                    Some(b"D") => SemanticPrompt::OutputEnd,
+                    Some(b"D") => {
+                        exit_code = params.get(2).and_then(|code| parse_exit_code(code));
+                        SemanticPrompt::OutputEnd
+                    },
                     _ => return,
                 };
-                self.handler.semantic_prompt(mark);
+                self.handler.semantic_prompt(mark, exit_code);
             },
 
             // Reset foreground color.
@@ -2079,9 +2091,14 @@ mod tests {
         identity_reported: bool,
         color: Option<Rgb>,
         reset_colors: Vec<usize>,
+        prompts: Vec<(SemanticPrompt, Option<i32>)>,
     }
 
     impl Handler for MockHandler {
+        fn semantic_prompt(&mut self, mark: SemanticPrompt, exit_code: Option<i32>) {
+            self.prompts.push((mark, exit_code));
+        }
+
         fn terminal_attribute(&mut self, attr: Attr) {
             self.attr = Some(attr);
         }
@@ -2121,6 +2138,7 @@ mod tests {
                 identity_reported: false,
                 color: None,
                 reset_colors: Vec::new(),
+                prompts: Vec::new(),
             }
         }
     }
@@ -2348,6 +2366,49 @@ mod tests {
 
         let expected: Vec<usize> = (0..256).collect();
         assert_eq!(handler.reset_colors, expected);
+    }
+
+    #[test]
+    fn parse_osc133_exit_code() {
+        for (end, expected) in [
+            ("D;0", Some(0)),
+            ("D;130", Some(130)),
+            ("D;-1073741510", Some(-1073741510)),
+            ("D;7;aid=42;err=x", Some(7)),
+            ("D", None),
+            ("D;", None),
+            ("D;;1", None),
+            ("D;aid=42", None),
+            ("D;aid=42;1", None),
+            ("D;+1", None),
+            ("D; 1", None),
+            ("D;1x", None),
+            ("D;0x1", None),
+            ("D;-", None),
+            ("D;2147483648", None),
+            ("D;\u{661}", None),
+        ] {
+            for terminator in ["\x07", "\x1b\\"] {
+                let mut parser = Processor::<TestSyncHandler>::new();
+                let mut handler = MockHandler::default();
+                parser.advance(&mut handler, format!("\x1b]133;{end}{terminator}").as_bytes());
+                assert_eq!(handler.prompts, [(SemanticPrompt::OutputEnd, expected)], "{end}");
+            }
+        }
+
+        // Not UTF-8, and codes where they do not belong.
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = MockHandler::default();
+        parser.advance(&mut handler, b"\x1b]133;D;\xff\x07\x1b]133;C;1\x07\x1b]133;A;1\x07");
+        parser.advance(&mut handler, b"\x1b]133;DD;1\x07\x1b]133;d;1\x07\x1b]133;;1\x07");
+        assert_eq!(
+            handler.prompts,
+            [
+                (SemanticPrompt::OutputEnd, None),
+                (SemanticPrompt::OutputStart, None),
+                (SemanticPrompt::PromptStart, None),
+            ]
+        );
     }
 
     #[test]
