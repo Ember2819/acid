@@ -5,6 +5,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
 cd "$root"
 case "${1:-}" in
     "") cargo test --locked --all-targets ;;
+    --install) exec sh tests/install.sh ;;
     --shell) exec python3 tests/shell_integration.py ;;
     --terminal)
         export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/vendor-tests"
@@ -29,5 +30,5 @@ case "${1:-}" in
         bin/test-pointer "$app"
         bin/test-ime "$app"
         ;;
-    *) echo "Usage: bin/test [--shell|--terminal|--platform|--wayland|--files]" >&2; exit 2 ;;
+    *) echo "Usage: bin/test [--install|--shell|--terminal|--platform|--wayland|--files]" >&2; exit 2 ;;
 esac

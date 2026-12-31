@@ -1,0 +1,51 @@
+#!/bin/sh
+# Invoked by make install and make install-files with the same destinations.
+set -eu
+umask 022
+: "${BINDIR:?run make install-files}" "${DATADIR:?run make install-files}"
+DESTDIR=${DESTDIR:-}
+binary=${CARGO_TARGET_DIR:-target}/release/multi-term
+
+# Exec must name the actual executable even when the graphical session has
+# a different PATH. The package staging directory is never part of this path.
+case "$BINDIR" in
+    /*) program=$BINDIR/multi-term ;;
+    *) program=$PWD/$BINDIR/multi-term ;;
+esac
+case "$program" in
+    *[[:cntrl:]=]*) echo "The desktop entry needs a binary path without control characters or '='" >&2; exit 2 ;;
+esac
+# These are the two levels of escaping in a quoted desktop entry argument.
+program=$(printf '%s\n' "$program" | sed 's/\\/\\\\\\\\/g; s/["`$]/\\\\&/g; s/%/%%/g')
+# GLib checks argv[0] for existence before decoding %% field codes.
+# Let env find this one exceptional path after field expansion.
+case "$program" in
+    *%*) program="env \"$program\"" ;;
+    *[![:alnum:]_./+-]*) program="\"$program\"" ;;
+esac
+export program
+
+# Replace each file atomically. A running session keeps its executable.
+copy_file() (
+    destination=$DESTDIR$2
+    mkdir -p -- "$(dirname -- "$destination")"
+    tmp=$(mktemp -- "$destination.XXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    if [ "$1" = share/multi-term.desktop ]; then
+        awk 'sub(/^Exec=multi-term/, "") {print "Exec=" ENVIRON["program"] $0; next}
+             {print}' "$1" > "$tmp"
+        chmod "$3" "$tmp"
+    else
+        install -m "$3" -- "$1" "$tmp"
+    fi
+    mv -fT -- "$tmp" "$destination"
+    trap - EXIT
+)
+
+copy_file "$binary" "$BINDIR/multi-term" 755
+copy_file assets/icon.svg "$DATADIR/icons/hicolor/scalable/apps/multi-term.svg" 644
+copy_file share/multi-term.desktop "$DATADIR/applications/multi-term.desktop" 644
+for ext in bash zsh; do
+    copy_file "share/shell-integration/multi-term.$ext" "$DATADIR/multi-term/shell-integration/multi-term.$ext" 644
+done
+printf '%s\n' "Installed $DESTDIR$BINDIR/multi-term"
