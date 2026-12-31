@@ -744,6 +744,27 @@ read -r _"#
     }
 
     #[test]
+    fn reports_area_and_cell_pixels_in_order_for_the_resized_grid() {
+        let (mut t, _) = run(r#"stty raw -echo
+printf 'AWAIT'
+dd bs=1 count=1 >/dev/null 2>&1
+printf '\033[14t\033[16t\033[18t'
+dd bs=1 count=35 2>/dev/null | tr '\033' E
+read -r _"#);
+        wait("child startup", || t.contains("AWAIT"));
+        t.resize(Size {
+            columns: 160,
+            rows: 50,
+            width: 14,
+            height: 32,
+        });
+        t.input(vec![b'!']);
+        wait("grid dimensions in pixels and cells", || {
+            t.contains("E[4;1600;2240tE[6;32;14tE[8;50;160t")
+        });
+    }
+
+    #[test]
     fn color_replies_follow_the_palette_at_each_query() {
         // The query and reset can be in a single PTY read. Consulting the
         // palette after the parser lets go of the screen loses the first color.

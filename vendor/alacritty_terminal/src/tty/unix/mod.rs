@@ -440,8 +440,8 @@ impl ToWinsize for WindowSize {
         let ws_row = self.num_lines as libc::c_ushort;
         let ws_col = self.num_cols as libc::c_ushort;
 
-        let ws_xpixel = ws_col * self.cell_width as libc::c_ushort;
-        let ws_ypixel = ws_row * self.cell_height as libc::c_ushort;
+        let ws_xpixel = ws_col.saturating_mul(self.cell_width);
+        let ws_ypixel = ws_row.saturating_mul(self.cell_height);
         Winsize { ws_row, ws_col, ws_xpixel, ws_ypixel }
     }
 }
@@ -449,6 +449,14 @@ impl ToWinsize for WindowSize {
 unsafe fn set_nonblocking(fd: c_int) -> Result<(), IoError> {
     let res = unsafe { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK) };
     if res == 0 { Ok(()) } else { Err(IoError::last_os_error()) }
+}
+
+#[test]
+fn winsize_pixels_saturate_without_wrapping() {
+    let size = WindowSize { num_lines: 1024, num_cols: 2048, cell_width: 64, cell_height: 96 };
+    let win = size.to_winsize();
+    assert_eq!((win.ws_row, win.ws_col), (1024, 2048));
+    assert_eq!((win.ws_ypixel, win.ws_xpixel), (u16::MAX, u16::MAX));
 }
 
 #[test]
