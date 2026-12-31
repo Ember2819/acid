@@ -271,12 +271,72 @@ impl Metrics {
         }
     }
 
+    /// Draw readable text before the pane stops moving. Scale the cell
+    /// positions continuously but keep glyphs in a few reusable sizes.
+    pub fn transition(
+        self,
+        native: Self,
+        scale: f32,
+        cells: &[Cell],
+        large_card: bool,
+    ) -> (Self, f32) {
+        let (low, high) = if large_card {
+            ((native.font * 0.54).min(6.5), (native.font * 0.80).min(8.))
+        } else {
+            (native.font * 0.67, native.font * 0.88)
+        };
+        if self.font <= low {
+            return (self, 0.);
+        }
+        let smooth = |t: f32| {
+            let t = t.clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        let mut text = self;
+        let weight = if self.font < native.font && costly_to_scale(cells) {
+            // A dense font chart can contain thousands of unique glyphs.
+            // Don't upload a new atlas for every step of the motion.
+            text.font = native.font;
+            smooth((self.font / native.font - 0.92) / 0.07)
+        } else {
+            let delta = ((native.font - self.font) * scale).round() / scale;
+            text.font = native.font - delta;
+            smooth((self.font - low) / (high - low))
+        };
+        (text, weight)
+    }
+
     pub fn preview(self, bounds: Rect, size: Size) -> Self {
         let scale = (bounds.w / (self.width * size.columns as f32))
             .min(bounds.h / (self.height * size.rows as f32))
             .clamp(0.02, 1.);
         self.scaled(scale)
     }
+}
+
+// Bound the amount of shaping and rasterization that motion can introduce.
+// Repeated characters are cheap, regardless of script.
+fn costly_to_scale(cells: &[Cell]) -> bool {
+    if cells.len() > 32_768 {
+        return true;
+    }
+    let mut distinct = std::collections::HashSet::new();
+    let mut composed = 0;
+    for cell in cells {
+        if !cell.c.is_ascii()
+            && distinct.insert((cell.c, cell.flags & Flags::BOLD_ITALIC))
+            && distinct.len() > 96
+        {
+            return true;
+        }
+        if marks_of(cell).is_some() {
+            composed += 1;
+            if composed > 256 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn bounds(r: Rect) -> Bounds<Pixels> {
@@ -833,7 +893,10 @@ impl Paint<'_> {
                         match glyph {
                             Glyph::Blank => continue,
                             Glyph::Single(font, id, emoji) => {
-                                let origin = point(px(left), px(top + baseline));
+                                // Reuse the same subpixel variant while a fractional
+                                // advance carries this cell across the display.
+                                let origin =
+                                    point(self.window.pixel_snap(px(left)), px(top + baseline));
                                 self.draw_glyph(origin, font, id, emoji, m.font, color);
                                 continue;
                             }
@@ -1166,6 +1229,54 @@ mod tests {
             get(c, Flags::empty(), &[(1, 0.)]);
         }
         assert!(cache.other.len() <= MAX_GLYPHS);
+    }
+
+    #[test]
+    fn growing_text_keeps_its_grid_and_reuses_the_last_glyph_size() {
+        for scale in [1., 1.25, 1.5, 1.6, 2.] {
+            for font in [9., 15., 22., 36.] {
+                let native = Metrics::new(font, 0.6, 1.4, scale);
+                for large in [false, true] {
+                    let mut previous = 0.;
+                    for i in 1..=100 {
+                        let grid = native.scaled(i as f32 / 100.);
+                        let (text, alpha) = grid.transition(native, scale, &[], large);
+                        assert_eq!((text.width, text.height), (grid.width, grid.height));
+                        assert!((previous..=1.).contains(&alpha));
+                        if alpha > 0. {
+                            assert!((text.font - grid.font).abs() * scale <= 0.501);
+                        }
+                        if i == 100 {
+                            assert_eq!((text.font, alpha), (font, 1.));
+                        }
+                        previous = alpha;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn motion_cost_depends_on_variety_not_language() {
+        let cells = |text: String| {
+            text.chars()
+                .map(|c| Cell {
+                    c,
+                    ..Cell::default()
+                })
+                .collect::<Vec<_>>()
+        };
+        let simple = cells("かな한글あいう汉字".repeat(360));
+        let many = cells(('\u{4e00}'..).take(2048).collect());
+        assert!(!costly_to_scale(&simple));
+        assert!(costly_to_scale(&many));
+        let native = Metrics::new(15., 0.6, 1.4, 1.);
+        let grid = native.scaled(0.82);
+        assert_eq!(grid.transition(native, 1., &many, true).1, 0.);
+        assert_eq!(grid.transition(native, 1., &simple, true).1, 1.);
+        let (text, alpha) = native.scaled(0.95).transition(native, 1., &many, true);
+        assert!(alpha > 0. && alpha < 1.);
+        assert_eq!(text.font, native.font);
     }
 
     #[test]

@@ -724,41 +724,57 @@ impl View {
             };
         let close_to_target = (r.w - target.w).abs() < 1. && (r.h - target.h).abs() < 1.;
         let animate = !native && (!live || !close_to_target || detail < 0.999);
-        // The cached texture stays stable during motion. Once a large
-        // preview comes to rest, render its actual cells at the final scale.
+        // A cached image can be scaled cheaply. Switch to real glyphs while
+        // the last part of an expansion is still in motion, and reverse the
+        // blend on the way out. Keep the camera on cropped prompt previews.
         let image = if animate {
             desk.miniature(id, &screen)
         } else {
             None
         };
-        // A cropped preview is at its native size already, and a different view.
-        let sharp = !full
+        let settled_card = !full && detail < 0.001 && close_to_target;
+        let large_card = self.positions.len() <= 4
+            && self.positions.iter().any(|(pane, _)| *pane == id)
             && !image
                 .as_ref()
-                .is_some_and(|i| i.cropped(body, metrics.width))
-            && close_to_target
-            && detail < 0.001
-            && self.positions.len() <= 4
-            && sized.font >= 8.;
-        if sharp {
+                .is_some_and(|i| i.cropped(body, metrics.width));
+        let (text, mut fraction) = if !animate {
+            (sized, 1.)
+        } else if settled_card {
+            (sized, (large_card && sized.font >= 8.) as u8 as f32)
+        } else if live || !full && (detail > 0.001 || large_card) {
+            sized.transition(metrics, scale, &screen.cells, large_card)
+        } else {
+            (sized, 0.)
+        };
+        if fraction > 0. {
             desk.visible.insert(id);
         }
-        if animate
-            && !sharp
-            && let Some(image) = image
-        {
-            if let Some(trace) = &mut self.trace {
-                trace.previews += 1;
+        if fraction < 1. {
+            if let Some(image) = image {
+                if let Some(trace) = &mut self.trace {
+                    trace.previews += 1;
+                }
+                p.preview(
+                    body,
+                    image,
+                    metrics.width,
+                    detail,
+                    dim * (1. - fraction),
+                    bg,
+                );
+            } else {
+                if let Some(trace) = &mut self.trace {
+                    trace.misses += 1;
+                }
+                fraction = 1.;
             }
-            p.preview(body, image, metrics.width, detail, dim, bg);
-        } else {
-            if animate
-                && !sharp
-                && let Some(trace) = &mut self.trace
-            {
-                trace.misses += 1;
-            }
-            p.terminal(body, &screen, sized, self.pty_focus == Some(id), dim);
+        }
+        if fraction > 0. {
+            let alpha = p.alpha;
+            p.alpha *= fraction;
+            p.terminal(body, &screen, text, self.pty_focus == Some(id), dim);
+            p.alpha = alpha;
         }
         if live {
             if !animate && self.menu == Some(Menu::Find(id)) {
