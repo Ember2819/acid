@@ -376,31 +376,13 @@ impl View {
         p.panel(r, radius::FLOAT, base, Some(t.ink(0.16)));
         let header = if area.h > 365. { 60. } else { 40. };
         let footer = if area.h > 365. { 66. } else { 48. };
-        p.text(
-            Rect::new(r.x + 21., r.y, r.w - 42., header),
-            "Preferences",
-            16.,
-            W::SEMIBOLD,
-            t.text(),
-        );
-        // Keep errors next to the Save button even on a narrow split. An alert
-        // at the bottom of the window would cover these buttons.
+        // Reserve any warning above Save before placing the list and picker.
         let message = self.save_error.as_deref().or_else(|| desk.message());
-        let note_height = if let Some(text) = message {
-            let width = r.w - 42.;
-            let lines = p.wrap_once(text, width, 12.5, W::MEDIUM);
-            let height = if lines.is_some() { 44. } else { 28. };
-            let note = Rect::new(r.x + 21., r.bottom() - footer - height + 9., width, 17.);
-            let color = mix(t.text(), t.ansi[1], 0.56);
-            if let Some((first, second)) = lines {
-                p.text(note, first, 12.5, W::MEDIUM, color);
-                p.text(note.offset(0., 17.), second, 12.5, W::MEDIUM, color);
-            } else {
-                p.text(note, text, 12.5, W::MEDIUM, color);
-            }
-            height
-        } else {
-            0.
+        let lines = message.and_then(|text| p.wrap_once(text, r.w - 42., 12.5, W::MEDIUM));
+        let note_height = match (message, lines) {
+            (None, _) => 0.,
+            (_, Some(_)) => 44.,
+            _ => 28.,
         };
         let content = Rect::new(
             r.x + 1.,
@@ -446,6 +428,37 @@ impl View {
             )
         };
         let selected = slot(self.choice);
+        let below = selected.bottom() + 3.;
+        let options = Rect::new(r.x + 15., below, r.w - 30., content.bottom() - below - 6.);
+        if let Some(picker) = &state.picker
+            && picker.needs_drawer(options.h)
+        {
+            // Leave the parent controls out of both the paint and hit lists.
+            return self.draw_options(r, true, p);
+        }
+
+        p.text(
+            Rect::new(r.x + 21., r.y, r.w - 42., header),
+            "Preferences",
+            16.,
+            W::SEMIBOLD,
+            t.text(),
+        );
+        if let Some(text) = message {
+            let note = Rect::new(
+                r.x + 21.,
+                r.bottom() - footer - note_height + 9.,
+                r.w - 42.,
+                17.,
+            );
+            let color = mix(t.text(), t.ansi[1], 0.56);
+            if let Some((first, second)) = lines {
+                p.text(note, first, 12.5, W::MEDIUM, color);
+                p.text(note.offset(0., 17.), second, 12.5, W::MEDIUM, color);
+            } else {
+                p.text(note, text, 12.5, W::MEDIUM, color);
+            }
+        }
         let highlight = self.motion.rect(Key::Choice, selected, selected, 110.);
         p.clip(content, |p| {
             p.round(highlight, radius::CONTROL, mix(base, t.accent, 0.09));
@@ -625,9 +638,7 @@ impl View {
             }
             if max_offset > 0. {
                 p.scroll_edges(content, base, offset, max_offset - offset);
-                let h = (content.h * content.h / (content.h + max_offset)).max(17.);
-                let y = content.y + (content.h - h) * offset / max_offset;
-                p.round(Rect::new(content.right() - 5., y, 3., h), 1.5, t.ink(0.26));
+                p.scroll_thumb(content, offset, max_offset - offset);
             }
         });
         let bottom = r.bottom() - footer;
@@ -659,7 +670,7 @@ impl View {
         p.centered(save, "Save", 13., W::SEMIBOLD, t.on_accent());
         self.hit(Target::Cancel, cancel);
         self.hit(Target::Confirm, save);
-        self.draw_options(r.inset(15.), selected.bottom() + 3., p);
+        self.draw_options(options, false, p);
         p.alpha = 1.;
     }
 }

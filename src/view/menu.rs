@@ -58,6 +58,21 @@ impl ListScroll {
         self.start
     }
 
+    /// Place the indicator in the gutter outside the selection highlight.
+    pub fn draw_thumb(&self, p: &mut Paint, list: Rect, row: f32) {
+        if self.total <= self.rows {
+            return;
+        }
+        let below = self.total - self.rows - self.start;
+        let track = Rect::new(
+            list.x,
+            list.y + 3.,
+            list.w,
+            (self.rows as f32 * row - 6.).min(list.h - 6.),
+        );
+        p.scroll_thumb(track, self.start as f32 * row, below as f32 * row);
+    }
+
     pub fn scroll(&mut self, choice: &mut usize, delta: f32) {
         self.pixels += delta;
         let steps = (self.pixels / 28.) as isize;
@@ -745,10 +760,7 @@ impl View {
                 let (heading, detail, btn) = match menu {
                     Menu::ReplaceLayout(_) => (
                         "Replace saved layout?",
-                        format!(
-                            "Overwrite “{}” with these tabs and splits?",
-                            self.edit.text.trim()
-                        ),
+                        "These tabs and splits will replace".into(),
                         if self.saving_slowly() {
                             "Saving…"
                         } else {
@@ -757,18 +769,15 @@ impl View {
                     ),
                     Menu::Confirm(_) => (
                         "End this terminal?",
-                        "Jobs in this terminal may lose unsaved work.".into(),
+                        "Running jobs will stop.".into(),
                         "End terminal",
                     ),
                     _ => (
                         "End this session?",
                         if desk.terms.len() == 1 {
-                            "The running terminal will be stopped.".into()
+                            "The running terminal will stop.".into()
                         } else {
-                            format!(
-                                "All {} running terminals will be stopped.",
-                                desk.terms.len()
-                            )
+                            format!("All {} terminals will stop.", desk.terms.len())
                         },
                         "End session",
                     ),
@@ -780,11 +789,21 @@ impl View {
                     W::SEMIBOLD,
                     t.text(),
                 );
-                let note = Rect::new(r.x + 21., r.y + 48., r.w - 42., 24.);
+                let note = Rect::new(r.x + 21., r.y + 49., r.w - 42., 20.);
+                let ink = t.ink(0.86);
                 if let Some(error) = &self.save_error {
                     draw_warning(p, Rect { h: 36., ..note }, error);
                 } else {
-                    p.text(note, &detail, 14., W::NORMAL, t.ink(0.86));
+                    // Keep consequences and identifiers on separate lines.
+                    // A long layout name should never shorten a warning.
+                    p.text(note, &detail, 14., W::NORMAL, ink);
+                    let second = note.offset(0., note.h);
+                    if matches!(menu, Menu::ReplaceLayout(_)) {
+                        let name = format!("“{}”.", self.edit.text.trim());
+                        p.identifier(second, &name, 14., W::MEDIUM, t.text());
+                    } else {
+                        p.text(second, "You may lose unsaved work.", 14., W::NORMAL, ink);
+                    }
                 }
                 let yes = Rect::new(r.right() - 142., r.bottom() - 52., 123., 34.);
                 let cancel = Rect::new(yes.x - 99., yes.y, 89., 34.);
@@ -979,6 +998,7 @@ impl View {
                             self.hit(edit, key_pad.intersect(rows));
                         }
                     }
+                    self.menu_scroll.draw_thumb(p, rows, row);
                 });
                 if footer > 0. {
                     let strip = Rect::new(r.x + 1., r.bottom() - footer - 1., r.w - 2., footer);

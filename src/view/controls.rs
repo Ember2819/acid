@@ -1048,7 +1048,7 @@ impl View {
                 Target::Dismiss | Target::Cancel => self.hide_menu(desk),
                 Target::Preference(i, step) => self.change_preference(i, step, desk, cx),
                 Target::Option(i) => self.select_option(i, desk, cx),
-                Target::CloseOptions => self.close_options(),
+                Target::CloseOptions | Target::OptionsBack => self.close_options(),
                 Target::LayoutTab(forward) => self.browse_diagram(forward),
                 Target::MenuItem(i) => {
                     self.choice = i;

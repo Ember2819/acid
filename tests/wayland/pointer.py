@@ -471,6 +471,31 @@ def browse_layout_preview(desk):
 
 
 @test
+def compact_preferences_picker(desk):
+    """Back returns to Preferences. A filtered result is selectable without saving."""
+    app, mouse, [shell] = start(desk)
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    initial = config.read_text()
+    x, y = 200, 200
+    desk.swaymsg(
+        f"[pid={app.process.pid}] floating enable, resize set 320 px 200 px, "
+        f"move absolute position {x} px {y} px"
+    )
+    desk.until("a compact drawer", lambda: (w := app.floating()) and w["rect"]["width"] == 320)
+    settle(desk)
+    app.press("ctrl+comma", "Down", "space")
+    app.type("no such typeface")
+    mouse.click(x + 28, y + 28)  # Back, even from an empty result list.
+    app.press("Up", "space")
+    app.type("paper")
+    mouse.click(x + 132, y + 66)
+    equal(config.read_text(), initial, "The picker bypassed Save")
+    mouse.click(x + 245, y + 170)
+    desk.until("the selected theme to be saved", lambda: '"paper"' in config.read_text())
+    equal(app.shells(), [shell], "Shell after choosing a theme")
+
+
+@test
 def click_to_edit_shortcut(desk):
     """Clicking a shortcut label records a new key without invoking the command."""
     app, mouse, [one] = start(desk)

@@ -818,6 +818,8 @@ impl View {
                         snippet(p, code, hit);
                         self.hit(Target::MenuItem(i), b);
                     }
+                    let list = Rect::new(r.x, y + 2., r.w, r.bottom() - y - 7.);
+                    self.menu_scroll.draw_thumb(p, list, line_h);
                 });
             }
         }

@@ -534,6 +534,22 @@ impl Paint<'_> {
         self.panel(r, radius, self.theme.panel(), Some(self.theme.ink(0.17)));
     }
 
+    /// Keep the thumb proportional to the part of the list in view. Menus
+    /// scroll by whole rows, so their last visible action stays fully legible.
+    pub fn scroll_thumb(&mut self, r: Rect, above: f32, below: f32) {
+        let overflow = above + below;
+        if overflow <= 0. || r.h <= 0. {
+            return;
+        }
+        let h = (r.h * r.h / (r.h + overflow)).max(17.).min(r.h);
+        let y = r.y + (r.h - h) * above / overflow;
+        self.round(
+            Rect::new(r.right() - 5., y, 3., h),
+            1.5,
+            self.theme.ink(0.31),
+        );
+    }
+
     /// Soften a clipped row as it scrolls past the header or footer. Limit
     /// each fade to the amount cut off so a whole row always stays crisp.
     pub fn scroll_edges(&mut self, r: Rect, color: u32, above: f32, below: f32) {
@@ -704,6 +720,11 @@ impl Paint<'_> {
     /// hard-coded offsets. Elide at the last whole glyph that fits.
     pub fn text(&mut self, r: Rect, text: &str, sz: f32, weight: FontWeight, color: u32) -> f32 {
         self.label(r, text, sz, weight, color, Elide::End).0
+    }
+
+    /// Keep both ends of the identifier visible, including distinguishing suffixes.
+    pub fn identifier(&mut self, r: Rect, text: &str, size: f32, weight: FontWeight, color: u32) {
+        self.label(r, text, size, weight, color, Elide::Middle);
     }
 
     /// Whether the tab needs a full title on hover.

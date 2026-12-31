@@ -124,6 +124,7 @@ enum Target {
     ResetShortcut,
     Preference(usize, i8),
     Option(usize),
+    OptionsBack,
     CloseOptions,
     Menu,
     Confirm,

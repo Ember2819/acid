@@ -1,6 +1,15 @@
 //! Small, searchable font and theme selectors contained in the settings drawer.
 use super::*;
 
+const HEADER: f32 = 44.;
+const ROW: f32 = 32.;
+const GUTTER: f32 = 8.;
+const MAX_ROWS: usize = 9;
+
+fn picker_height(rows: usize) -> f32 {
+    HEADER + rows.clamp(1, MAX_ROWS) as f32 * ROW + GUTTER
+}
+
 #[derive(Clone)]
 struct Entry {
     label: String,
@@ -69,6 +78,11 @@ impl Picker {
             loading: field == Field::Theme && original.themes.loading(),
             submit: false,
         }
+    }
+
+    /// Filtering must not move the search field under the pointer.
+    pub(super) fn needs_drawer(&self, available: f32) -> bool {
+        picker_height(self.entries.len()) > available
     }
 
     fn next(&mut self, step: isize) {
@@ -213,108 +227,132 @@ impl View {
         }
     }
 
-    pub(super) fn draw_options(&mut self, area: Rect, below: f32, p: &mut Paint) {
+    pub(super) fn draw_options(&mut self, area: Rect, drawer: bool, p: &mut Paint) {
         let Some(picker) = self.preferences.as_mut().and_then(|s| s.picker.as_mut()) else {
             return;
         };
         let t = p.theme;
-        let head = 44.;
-        let row = 32.;
         let n = picker.visible.len();
-        let cap = (((area.h - head - 6.) / row).floor() as usize).clamp(1, 9);
-        let rows = n.clamp(1, cap);
+        let cap = ((area.h - HEADER - GUTTER) / ROW).floor().max(1.) as usize;
+        let rows = n.clamp(1, if drawer { cap } else { cap.min(MAX_ROWS) });
         let start = picker.scroll.reveal(picker.index, n, rows);
-        let end =
-            Rect::new(area.x, below, area.w, head + rows as f32 * row + 6.).clamp_inside(area);
+        // Animate in local coordinates. Moving or resizing the drawer should
+        // never send a floating list through the header or Save button.
+        let end = Rect::new(0., 0., area.w, picker_height(rows));
         let pose = self.motion.animate(
             Key::Options,
             Pose::new(end.offset(0., -5.), 0., 1.),
             Pose::new(end, 1., 1.),
             125.,
         );
-        let r = pose.rect.rounded();
-        p.alpha = pose.alpha;
-        p.popup(r, radius::TILE, 16., 0.36);
+        p.alpha *= pose.alpha;
+        let r = if drawer {
+            area
+        } else {
+            let r = Rect::new(
+                area.x,
+                area.y + pose.rect.y,
+                area.w,
+                pose.rect.h.min(area.h),
+            )
+            .rounded();
+            p.popup(r, radius::TILE, 16., 0.36);
+            r
+        };
         let placeholder = if picker.field == Field::Font {
             "Find a typeface"
         } else {
             "Find a theme"
         };
+        let lead = if drawer { 43. } else { 35. };
+        let back = Rect::new(r.x + 4., r.y + 4., lead - 5., HEADER - 8.);
+        if drawer && self.hover == Some(Target::OptionsBack) {
+            p.round(back.center(28., 28.), radius::SMALL, t.raised());
+        }
         p.icon(
-            Icon::Search,
-            Rect::new(r.x + 7., r.y, 24., head),
-            15.,
-            t.ink(0.72),
+            if drawer { Icon::Back } else { Icon::Search },
+            back,
+            if drawer { 17. } else { 15. },
+            t.ink(if drawer { 0.9 } else { 0.72 }),
         );
         self.ime.field = Some(picker.filter.draw(
             p,
-            Rect::new(r.x + 35., r.y, r.w - 49., head),
+            Rect::new(r.x + lead, r.y, r.w - lead - 14., HEADER),
             placeholder,
         ));
         p.round(
-            Rect::new(r.x + 12., r.y + head - 3., r.w - 24., 1.),
+            Rect::new(r.x + 12., r.y + HEADER - 3., r.w - 24., 1.),
             0.,
             t.ink(0.1),
         );
         let rect = |i| {
             Rect::new(
-                r.x + 6.,
-                r.y + head + (i - start) as f32 * row,
-                r.w - 12.,
-                row,
+                r.x + GUTTER,
+                r.y + HEADER + (i - start) as f32 * ROW,
+                r.w - 2. * GUTTER,
+                ROW,
             )
         };
+        let list = Rect::new(r.x, r.y + HEADER, r.w, r.h - HEADER - GUTTER);
         let mut hits = vec![];
-        if n == 0 {
-            let message = if picker.loading {
-                "Loading themes…"
+        p.clip(list, |p| {
+            if n == 0 {
+                let message = if picker.loading {
+                    "Loading themes…"
+                } else {
+                    "No results"
+                };
+                p.centered(rect(start), message, 13., W::NORMAL, t.ink(0.65));
             } else {
-                "No results"
-            };
-            p.centered(rect(start), message, 13., W::NORMAL, t.ink(0.65));
-        } else {
-            let selected = rect(picker.index);
-            let highlight = self
-                .motion
-                .rect(Key::OptionsChoice, selected, selected, 95.);
-            p.round(highlight, radius::SMALL, mix(t.panel(), t.accent, 0.14));
-            for i in start..start + rows {
-                let index = picker.visible[i];
-                let entry = &picker.entries[index];
-                let a = rect(i);
-                let mut width = a.w - 42.;
-                if let Some(palette) = entry.palette {
-                    width -= 126.;
-                    let strip = Rect::new(a.right() - 128., a.cy() - 10., 118., 20.);
-                    p.panel(strip, radius::SMALL, palette.background, Some(t.ink(0.16)));
-                    for (i, &color) in palette.ansi[1..=6].iter().enumerate() {
-                        p.round(
-                            Rect::new(strip.x + 8. + i as f32 * 17.5, strip.y + 5., 14., 10.),
-                            4.,
-                            color,
+                let selected = (picker.index - start) as f32 * ROW;
+                let y = self.motion.follow(Key::OptionsChoice, selected, 95.);
+                p.round(
+                    rect(start).offset(0., y),
+                    radius::SMALL,
+                    mix(t.panel(), t.accent, 0.14),
+                );
+                for i in start..start + rows {
+                    let index = picker.visible[i];
+                    let entry = &picker.entries[index];
+                    let a = rect(i);
+                    let mut width = a.w - 42.;
+                    if let Some(palette) = entry.palette {
+                        width -= 126.;
+                        let strip = Rect::new(a.right() - 128., a.cy() - 10., 118., 20.);
+                        p.panel(strip, radius::SMALL, palette.background, Some(t.ink(0.16)));
+                        for (i, &color) in palette.ansi[1..=6].iter().enumerate() {
+                            p.round(
+                                Rect::new(strip.x + 8. + i as f32 * 17.5, strip.y + 5., 14., 10.),
+                                4.,
+                                color,
+                            );
+                        }
+                    }
+                    p.text(
+                        Rect::new(a.x + 31., a.y, width, a.h),
+                        &entry.label,
+                        13.,
+                        W::MEDIUM,
+                        t.text(),
+                    );
+                    if index == picker.selected {
+                        p.icon(
+                            Icon::Check,
+                            Rect::new(a.x + 4., a.y, 24., a.h),
+                            15.,
+                            t.accent,
                         );
                     }
+                    hits.push((Target::Option(i), a.intersect(list)));
                 }
-                p.text(
-                    Rect::new(a.x + 31., a.y, width, a.h),
-                    &entry.label,
-                    13.,
-                    W::MEDIUM,
-                    t.text(),
-                );
-                if index == picker.selected {
-                    p.icon(
-                        Icon::Check,
-                        Rect::new(a.x + 4., a.y, 24., a.h),
-                        15.,
-                        t.accent,
-                    );
-                }
-                hits.push((Target::Option(i), a));
             }
-        }
+            picker.scroll.draw_thumb(p, list, ROW);
+        });
         self.hit(Target::CloseOptions, self.size);
         self.hit(Target::Menu, r);
+        if drawer {
+            self.hit(Target::OptionsBack, back);
+        }
         for (target, rect) in hits {
             self.hit(target, rect);
         }
