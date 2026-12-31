@@ -34,7 +34,7 @@ use crate::{
     copy_mode::{CopyMode, Outcome, Status},
     input::encode_paste,
     layout::Id,
-    paste::{Input, Queue, Ticket},
+    paste::{Input, PasteTarget, Queue, Ticket},
     prompts::{self, Output},
     text_index::{Hit, Link, TextIndex, link_at, wide},
     theme::{Theme, ansi_rgb, dark},
@@ -455,7 +455,7 @@ impl Terminal {
         let changes = std::mem::take(&mut pending.changes);
         if changes.exit {
             self.exited = pending.status.take();
-            *self.held.get_mut() = Queue::default();
+            self.held.get_mut().cancel_all();
             self.paste_error = None;
             self.master = None;
         }
@@ -594,15 +594,62 @@ impl Terminal {
     /// When the kernel is collecting lines, ask before ending that work. A
     /// shell without a line editor may also ask at an idle prompt.
     fn line_mode(&self) -> bool {
-        let Some(master) = &self.master else {
-            return false;
-        };
+        self.local_modes()
+            .is_some_and(|modes| modes & libc::ICANON != 0)
+    }
+
+    fn local_modes(&self) -> Option<libc::tcflag_t> {
+        let master = self.master.as_ref()?;
         let mut mode = std::mem::MaybeUninit::<libc::termios>::uninit();
         // SAFETY: master is an open PTY, and mode is only read once it was filled.
         unsafe {
-            libc::tcgetattr(master.as_raw_fd(), mode.as_mut_ptr()) == 0
-                && mode.assume_init().c_lflag & libc::ICANON != 0
+            (libc::tcgetattr(master.as_raw_fd(), mode.as_mut_ptr()) == 0)
+                .then(|| mode.assume_init().c_lflag)
         }
+    }
+
+    /// At a prompt or during a plain command, text may be type-ahead for a
+    /// command about to start. An editor, remote login, or silent password
+    /// prompt has taken over the terminal and must still be there at delivery.
+    fn paste_target(&self) -> PasteTarget {
+        let group = self.foreground();
+        let flags = self.local_modes().map(|m| m & (libc::ICANON | libc::ECHO));
+        let full_screen = self.mode().contains(TermMode::ALT_SCREEN);
+        // A shell builtin such as read -s may have the shell's own process group.
+        let silent_line = flags == Some(libc::ICANON);
+        let interactive = flags != Some(libc::ICANON | libc::ECHO);
+        let pinned = silent_line || full_screen || group != self.pid && interactive;
+        PasteTarget {
+            group: pinned.then_some(group),
+            full_screen,
+            silent_line,
+        }
+    }
+
+    fn accepts_target(&self, target: PasteTarget) -> bool {
+        let Some(group) = target.group else {
+            return true;
+        };
+        if target.full_screen && !self.mode().contains(TermMode::ALT_SCREEN) {
+            return false;
+        }
+        if target.silent_line
+            && self.local_modes().map(|m| m & (libc::ICANON | libc::ECHO)) != Some(libc::ICANON)
+        {
+            return false;
+        }
+        let now = self.foreground();
+        if now == group {
+            return true;
+        }
+        // A nested shell can still be waiting for the job it just started.
+        // A suspended job, by contrast, has given control back to its shell.
+        !target.full_screen
+            && !target.silent_line
+            && now != self.pid
+            && stat_fields(group).is_some_and(|(state, pgid, session)| {
+                pgid == group && session == self.pid && !matches!(state, 'T' | 't' | 'Z' | 'X')
+            })
     }
 
     pub fn refresh_process(&mut self) -> bool {
@@ -691,7 +738,7 @@ impl Terminal {
 
     fn deliver(&self, input: Input) {
         let bytes = match input {
-            Input::Paste(text) => encode_paste(text, self.mode()),
+            Input::Paste(text, _) => encode_paste(text, self.mode()),
             Input::Typed(bytes) | Input::Report(bytes) => bytes,
         };
         if self.master.is_some() && !bytes.is_empty() {
@@ -725,13 +772,24 @@ impl Terminal {
     ) {
         self.paste_error = None;
         self.prepare_input();
-        self.held.get_mut().wait(selection, start);
+        let target = self.paste_target();
+        self.held.get_mut().wait(selection, target, start);
     }
 
     /// The text arrived. It was accepted before copy mode, if that is active by now.
     pub fn finish_paste(&mut self, ticket: Ticket, text: String) {
-        let ready = self.held.borrow_mut().finish(ticket, text);
-        ready.into_iter().for_each(|input| self.deliver(input));
+        // A second paste can arrive first and wait here for the first one.
+        // Check each recipient at release, before sending any dependent keys.
+        for input in self.held.get_mut().finish(ticket, text) {
+            if let Input::Paste(_, target) = input
+                && !self.accepts_target(target)
+            {
+                self.held.get_mut().cancel_all();
+                self.paste_error = Some("Paste dropped. Program changed");
+                return;
+            }
+            self.deliver(input);
+        }
     }
 
     /// Give up on a paste, and on what was typed after it. Returns whether that was anything.

@@ -1051,6 +1051,83 @@ def paste_from_a_slow_program(desk):
 
 
 @test
+def paste_does_not_outlive_its_program(desk):
+    """An editor's late paste never runs in the shell. Type-ahead during a plain command still does."""
+    app = desk.app()
+    [shell] = app.launch()
+    for name, enter, leave in (
+        ("editor", r"stty raw -echo; printf '\e[?1049h'", r"printf '\e[?1049l'; stty sane"),
+        ("login", "stty raw -echo", "stty sane"),
+        ("plain", ":", ":"),
+    ):
+        app.run(f"({enter}; echo > $MT_DIR/{name}-ready; until [ -e $MT_DIR/{name}-end ]; do sleep .05; done; "
+                f"{leave}; echo > $MT_DIR/{name}-gone)")
+        app.wait_file(f"{name}-ready")
+        with offer(desk, f"rec late-{name}") as source:
+            app.press("ctrl+shift+v", "Return")
+            (app.dir / f"{name}-end").touch()
+            app.wait_file(f"{name}-gone")
+            time.sleep(0.2)
+            source.send_signal(signal.SIGCONT)
+            if name == "plain":
+                app.wait_file(f"rec-late-{name}")
+            else:
+                time.sleep(0.4)
+                check(app.file(f"rec-late-{name}") is None, f"The shell ran a paste meant for the {name}")
+                app.press("Escape")
+        app.expect_shell(shell, where=f"after a late paste ({name})")
+
+
+@test
+def paste_waiting_behind_another(desk):
+    """Recheck an editor's paste when a slower primary selection finally arrives."""
+    app = desk.app()
+    [shell] = app.launch()
+    app.run(
+        r"echo ready > $MT_DIR/plain; until [[ -e $MT_DIR/start ]]; do sleep .05; done; "
+        r"(stty raw -echo; printf '\e[?1049h'; echo started > $MT_DIR/editing; "
+        r"until [[ -e $MT_DIR/stop ]]; do sleep .05; done; "
+        r"printf '\e[?1049l'; stty sane); echo done > $MT_DIR/prompt"
+    )
+    app.wait_file("plain")
+    with offer(desk, ":; ", primary=True) as first:
+        app.press("shift+Insert")
+        (app.dir / "start").touch()
+        app.wait_file("editing")
+        desk.copy("rec overtaken")
+        app.press("ctrl+shift+v", "Return")
+        time.sleep(0.25)
+        (app.dir / "stop").touch()
+        app.wait_file("prompt")
+        time.sleep(0.1)
+        first.send_signal(signal.SIGCONT)
+        time.sleep(0.5)
+        check(app.file("rec-overtaken") is None, "A queued paste missed its editor and ran in the shell")
+        app.press("Escape", "ctrl+u")
+    app.expect_shell(shell, where="after pastes from two owners")
+
+
+@test
+def paste_after_hidden_input(desk):
+    """When read -s times out, its paste must not reach the same shell's next prompt."""
+    app = desk.app()
+    [shell] = app.launch()
+    with offer(desk, "rec late-hidden") as source:
+        app.run("echo ready > $MT_DIR/secret; read -rst 1.8 value; echo done > $MT_DIR/prompt")
+        app.wait_file("secret")
+        time.sleep(0.1)
+        app.press("ctrl+shift+v", "Return")
+        check(app.file("prompt") is None, "The read was already over before paste")
+        app.wait_file("prompt")
+        time.sleep(0.1)
+        source.send_signal(signal.SIGCONT)
+        time.sleep(0.45)
+        check(app.file("rec-late-hidden") is None, "Input for read -s reached the next prompt")
+        app.press("Escape")
+    app.expect_shell(shell, where="after a silent read timed out")
+
+
+@test
 def paste_follows_its_field(desk):
     """Slow field reads stay in order. Closing or replacing the field cancels the read."""
     app = desk.app("--tabs", "2")
