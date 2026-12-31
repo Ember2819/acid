@@ -339,6 +339,18 @@ impl Terminal {
             .into(),
             drain_on_exit: true,
         };
+        // Secure the reader before executing anything. Under a process or
+        // thread limit, leave the original panes usable and never launch an
+        // unmonitored job. Dropping the sender cancels a failed start.
+        let (start, reader) = std::sync::mpsc::sync_channel::<EventLoop<tty::Pty, Proxy>>(1);
+        std::thread::Builder::new()
+            .name("PTY reader".into())
+            .spawn(move || {
+                if let Ok(driver) = reader.recv() {
+                    driver.run();
+                }
+            })
+            .map_err(|e| anyhow!("Cannot start another terminal reader · {e}"))?;
         let pty = tty::new(&options, size.winsize(), id)
             .map_err(|err| anyhow!("Could not start a terminal in {} · {err}", cwd.display()))?;
         let pid = pty.child().id();
@@ -348,7 +360,9 @@ impl Terminal {
         // A TUI may query the terminal before even the first GPUI frame.
         // Connect the writer before the parser can consume the first byte.
         replies.output.get_or_init(|| tx.clone());
-        driver.spawn();
+        start
+            .send(driver)
+            .map_err(|_| anyhow!("Terminal reader stopped during startup"))?;
         let mut terminal = Self {
             term,
             tx,

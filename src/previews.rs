@@ -109,12 +109,12 @@ pub struct Previews {
 }
 
 impl Previews {
-    pub fn new() -> (Self, async_channel::Receiver<Reply>) {
+    pub fn new() -> std::io::Result<(Self, async_channel::Receiver<Reply>)> {
         let (sender, jobs) = async_channel::bounded::<Request>(128);
         let (results, receiver) = async_channel::bounded(12);
         // One worker per session, not per shell. Never let a fast writer
         // accumulate a queue of outdated frames behind another terminal.
-        let _ = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("terminal previews".into())
             .spawn(move || {
                 let mut rasterizer = None;
@@ -147,8 +147,8 @@ impl Previews {
                         break;
                     }
                 }
-            });
-        (
+            })?;
+        Ok((
             Self {
                 sender,
                 slots: HashMap::new(),
@@ -158,7 +158,7 @@ impl Previews {
                 density: 1.,
             },
             receiver,
-        )
+        ))
     }
 
     pub fn listen(receiver: async_channel::Receiver<Reply>, cx: &mut Context<Workspace>) {

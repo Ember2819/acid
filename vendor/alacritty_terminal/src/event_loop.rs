@@ -222,139 +222,143 @@ where
         Ok(())
     }
 
-    pub fn spawn(mut self) -> JoinHandle<(Self, State)> {
-        thread::spawn_named("PTY reader", move || {
-            let mut state = State::default();
-            let mut buf = vec![0u8; READ_BUFFER_SIZE];
+    pub fn spawn(self) -> JoinHandle<(Self, State)> {
+        thread::spawn_named("PTY reader", move || self.run())
+    }
 
-            // While no process has the PTY open, the kernel reports a hangup without end. Only hear
-            // about changes then. Everything written after a reopen is one.
-            let mut hung_up = false;
-            let mut poll_opts = PollMode::Level;
-            let mut interest = PollingEvent::readable(0);
+    /// Run on a preallocated reader thread. Callers can reserve one before
+    /// spawning the child process so a thread limit cannot strand a new PTY.
+    pub fn run(mut self) -> (Self, State) {
+        let mut state = State::default();
+        let mut buf = vec![0u8; READ_BUFFER_SIZE];
 
-            // Register TTY through EventedRW interface.
-            if let Err(err) = unsafe { self.pty.register(&self.poll, interest, poll_opts) } {
-                error!("Event loop registration error: {err}");
-                self.terminal.lock().exit();
-                return (self, state);
+        // While no process has the PTY open, the kernel reports a hangup without end. Only hear
+        // about changes then. Everything written after a reopen is one.
+        let mut hung_up = false;
+        let mut poll_opts = PollMode::Level;
+        let mut interest = PollingEvent::readable(0);
+
+        // Register TTY through EventedRW interface.
+        if let Err(err) = unsafe { self.pty.register(&self.poll, interest, poll_opts) } {
+            error!("Event loop registration error: {err}");
+            self.terminal.lock().exit();
+            return (self, state);
+        }
+
+        let mut events = Events::with_capacity(NonZeroUsize::new(1024).unwrap());
+
+        let mut pipe = if self.ref_test {
+            Some(File::create("./alacritty.recording").expect("create alacritty recording"))
+        } else {
+            None
+        };
+
+        let shutdown = 'event_loop: loop {
+            // Wakeup the event loop when a synchronized update timeout was reached.
+            let handler = state.parser.sync_timeout();
+            let timeout =
+                handler.sync_timeout().map(|st| st.saturating_duration_since(Instant::now()));
+
+            events.clear();
+            if let Err(err) = self.poll.wait(&mut events, timeout) {
+                match err.kind() {
+                    ErrorKind::Interrupted => continue,
+                    _ => {
+                        error!("Event loop polling error: {err}");
+                        break 'event_loop false;
+                    },
+                }
             }
 
-            let mut events = Events::with_capacity(NonZeroUsize::new(1024).unwrap());
-
-            let mut pipe = if self.ref_test {
-                Some(File::create("./alacritty.recording").expect("create alacritty recording"))
-            } else {
-                None
-            };
-
-            let shutdown = 'event_loop: loop {
-                // Wakeup the event loop when a synchronized update timeout was reached.
-                let handler = state.parser.sync_timeout();
-                let timeout =
-                    handler.sync_timeout().map(|st| st.saturating_duration_since(Instant::now()));
-
-                events.clear();
-                if let Err(err) = self.poll.wait(&mut events, timeout) {
-                    match err.kind() {
-                        ErrorKind::Interrupted => continue,
-                        _ => {
-                            error!("Event loop polling error: {err}");
-                            break 'event_loop false;
-                        },
-                    }
-                }
-
-                // Handle synchronized update timeout.
-                if events.is_empty() && self.rx.peek().is_none() {
-                    state.parser.stop_sync(&mut *self.terminal.lock());
-                    self.event_proxy.send_event(Event::Wakeup);
-                    continue;
-                }
-
-                // Handle channel events, if there are any.
-                if !self.drain_recv_channel(&mut state) {
-                    break true;
-                }
-
-                for event in events.iter() {
-                    match event.key {
-                        tty::PTY_CHILD_EVENT_TOKEN => {
-                            if let Some(tty::ChildEvent::Exited(status)) =
-                                self.pty.next_child_event()
-                            {
-                                if let Some(status) = status {
-                                    self.event_proxy.send_event(Event::ChildExit(status));
-                                }
-                                if self.drain_on_exit {
-                                    let _ = self.pty_read(&mut state, &mut buf, pipe.as_mut());
-                                }
-                                break 'event_loop false;
-                            }
-                        },
-
-                        tty::PTY_READ_WRITE_TOKEN => {
-                            #[cfg(not(target_os = "linux"))]
-                            if event.is_interrupt() {
-                                // Don't try to do I/O on a dead PTY.
-                                continue;
-                            }
-
-                            // A hangup can come with unread output, so it is `read` which tells
-                            // when that is over. The child may live on without its terminal.
-                            hung_up = false;
-                            if event.readable {
-                                if let Err(err) = self.pty_read(&mut state, &mut buf, pipe.as_mut())
-                                {
-                                    hung_up = is_hangup(&err);
-                                    if !hung_up {
-                                        error!("Error reading from PTY in event loop: {err}");
-                                        break 'event_loop false;
-                                    }
-                                }
-                            }
-
-                            if event.writable {
-                                if let Err(err) = self.pty_write(&mut state) {
-                                    hung_up = is_hangup(&err);
-                                    if !hung_up {
-                                        error!("Error writing to PTY in event loop: {err}");
-                                        break 'event_loop false;
-                                    }
-                                }
-                            }
-                        },
-                        _ => (),
-                    }
-                }
-
-                // Register write interest or a hangup if necessary. Each time the kernel then
-                // reports a hangup again, so not without a change.
-                let needs_write = state.needs_write();
-                let mode = if hung_up { PollMode::Edge } else { PollMode::Level };
-                if needs_write != interest.writable || mode != poll_opts {
-                    interest.writable = needs_write;
-                    poll_opts = mode;
-
-                    // Re-register with new interest.
-                    if let Err(err) = self.pty.reregister(&self.poll, interest, poll_opts) {
-                        error!("Event loop registration error: {err}");
-                        break false;
-                    }
-                }
-            };
-
-            // An I/O failure must not leave an apparently live, unresponsive pane.
-            if !shutdown {
-                self.terminal.lock().exit();
+            // Handle synchronized update timeout.
+            if events.is_empty() && self.rx.peek().is_none() {
+                state.parser.stop_sync(&mut *self.terminal.lock());
                 self.event_proxy.send_event(Event::Wakeup);
+                continue;
             }
 
-            // The evented instances are not dropped here so deregister them explicitly.
-            let _ = self.pty.deregister(&self.poll);
+            // Handle channel events, if there are any.
+            if !self.drain_recv_channel(&mut state) {
+                break true;
+            }
 
-            (self, state)
-        })
+            for event in events.iter() {
+                match event.key {
+                    tty::PTY_CHILD_EVENT_TOKEN => {
+                        if let Some(tty::ChildEvent::Exited(status)) =
+                            self.pty.next_child_event()
+                        {
+                            if let Some(status) = status {
+                                self.event_proxy.send_event(Event::ChildExit(status));
+                            }
+                            if self.drain_on_exit {
+                                let _ = self.pty_read(&mut state, &mut buf, pipe.as_mut());
+                            }
+                            break 'event_loop false;
+                        }
+                    },
+
+                    tty::PTY_READ_WRITE_TOKEN => {
+                        #[cfg(not(target_os = "linux"))]
+                        if event.is_interrupt() {
+                            // Don't try to do I/O on a dead PTY.
+                            continue;
+                        }
+
+                        // A hangup can come with unread output, so it is `read` which tells
+                        // when that is over. The child may live on without its terminal.
+                        hung_up = false;
+                        if event.readable {
+                            if let Err(err) = self.pty_read(&mut state, &mut buf, pipe.as_mut())
+                            {
+                                hung_up = is_hangup(&err);
+                                if !hung_up {
+                                    error!("Error reading from PTY in event loop: {err}");
+                                    break 'event_loop false;
+                                }
+                            }
+                        }
+
+                        if event.writable {
+                            if let Err(err) = self.pty_write(&mut state) {
+                                hung_up = is_hangup(&err);
+                                if !hung_up {
+                                    error!("Error writing to PTY in event loop: {err}");
+                                    break 'event_loop false;
+                                }
+                            }
+                        }
+                    },
+                    _ => (),
+                }
+            }
+
+            // Register write interest or a hangup if necessary. Each time the kernel then
+            // reports a hangup again, so not without a change.
+            let needs_write = state.needs_write();
+            let mode = if hung_up { PollMode::Edge } else { PollMode::Level };
+            if needs_write != interest.writable || mode != poll_opts {
+                interest.writable = needs_write;
+                poll_opts = mode;
+
+                // Re-register with new interest.
+                if let Err(err) = self.pty.reregister(&self.poll, interest, poll_opts) {
+                    error!("Event loop registration error: {err}");
+                    break false;
+                }
+            }
+        };
+
+        // An I/O failure must not leave an apparently live, unresponsive pane.
+        if !shutdown {
+            self.terminal.lock().exit();
+            self.event_proxy.send_event(Event::Wakeup);
+        }
+
+        // The evented instances are not dropped here so deregister them explicitly.
+        let _ = self.pty.deregister(&self.poll);
+
+        (self, state)
     }
 }
 

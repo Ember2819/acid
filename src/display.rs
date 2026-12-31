@@ -1,8 +1,6 @@
 //! Window lifetime is shorter than shell lifetime. Serialize Wayland/X11
 //! connect and disconnect operations so a fast reattach never gets lost.
-use std::{
-    cell::Cell, io::Write, os::unix::net::UnixListener, process::ExitCode, rc::Rc, time::Duration,
-};
+use std::{cell::Cell, io::Write, process::ExitCode, rc::Rc, time::Duration};
 
 use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender};
@@ -26,20 +24,21 @@ pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
     let (app, selections) = gpui_platform_linux::application_with_selections();
     let start = move |result: Result<()>, cx: &mut App| {
         cx.set_global(selections);
-        let workspace = result
+        let startup = result
             .context("Could not connect to the display")
-            .and_then(|()| Workspace::new(options, command_result, cx));
-        match workspace {
-            Ok(workspace) => {
-                view::open(workspace.clone(), None, cx);
+            .and_then(|()| {
+                let workspace = Workspace::new(options, command_result, cx)?;
                 if let Instance::Owner(listener) = instance {
-                    listen(workspace, listener, cx);
+                    let requests =
+                        launch::listen(listener).context("Could not start the session listener")?;
+                    listen(workspace.clone(), requests, cx);
                 }
-            }
-            Err(e) => {
-                failed.set(Some(e));
-                cx.quit();
-            }
+                view::open(workspace, None, cx);
+                Ok(())
+            });
+        if let Err(e) = startup {
+            failed.set(Some(e));
+            cx.quit();
         }
     };
 
@@ -93,8 +92,7 @@ enum Event {
     End,
 }
 
-fn listen(workspace: Entity<Workspace>, listener: UnixListener, cx: &mut App) {
-    let requests = launch::listen(listener);
+fn listen(workspace: Entity<Workspace>, requests: Receiver<()>, cx: &mut App) {
     let (idle, release) = async_channel::bounded(1);
     workspace.update(cx, |desk, _| {
         desk.session = Some(Session {

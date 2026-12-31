@@ -419,10 +419,12 @@ fn reply(mut stream: UnixStream, deadline: Instant) -> Result<Reply> {
 /// Delivers one message per request to show the window. Requests that arrive
 /// together may share a message. Dropping the receiver releases the session name
 /// no later than the next connection.
-pub fn listen(listener: UnixListener) -> async_channel::Receiver<()> {
+pub fn listen(listener: UnixListener) -> io::Result<async_channel::Receiver<()>> {
     let (tx, rx) = async_channel::bounded(1);
-    thread::spawn(move || serve(listener, tx));
-    rx
+    thread::Builder::new()
+        .name("session listener".into())
+        .spawn(move || serve(listener, tx))?;
+    Ok(rx)
 }
 
 fn serve(listener: UnixListener, tx: async_channel::Sender<()>) {
@@ -679,7 +681,7 @@ mod tests {
             return;
         };
         let requests = match acquire(&options(&name)).unwrap() {
-            Instance::Owner(listener) => listen(listener),
+            Instance::Owner(listener) => listen(listener).unwrap(),
             Instance::Attached => return println!("\nevent: attached"),
             Instance::Standalone => unreachable!(),
         };
@@ -845,7 +847,7 @@ line
     #[test]
     fn activating_a_session_from_its_own_process_does_not_wait() {
         let scope = scope_for(&display());
-        let requests = listen(own(&scope, "main"));
+        let requests = listen(own(&scope, "main")).unwrap();
         assert!(activate_in(&scope, "main", Duration::ZERO).unwrap());
         requests.recv_blocking().unwrap();
     }
@@ -864,14 +866,14 @@ line
 
         // The owner's UI has stopped, but its listener thread is still running.
         let name = display();
-        drop(listen(own(&scope_for(&name), "main")));
+        drop(listen(own(&scope_for(&name), "main")).unwrap());
         let mut launch = Launch::new(&name, "main");
         assert_eq!(launch.next(), "owner");
         launch.stop();
 
         // The UI stops without taking a request that was already accepted.
         let name = display();
-        let requests = listen(own(&scope_for(&name), "main"));
+        let requests = listen(own(&scope_for(&name), "main")).unwrap();
         let mut launch = Launch::new(&name, "main");
         while requests.is_empty() {
             thread::sleep(RETRY);
@@ -904,7 +906,7 @@ line
     #[test]
     fn replies_only_after_the_request_is_taken() {
         let socket = format!("{}main", scope_for(&display()));
-        let requests = listen(bind(&socket));
+        let requests = listen(bind(&socket)).unwrap();
         let pending = connect(socket.as_bytes()).unwrap();
         let late = pending.try_clone().unwrap();
         assert!(reply(pending, Instant::now() + SHORT).is_err());

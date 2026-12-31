@@ -82,7 +82,7 @@ impl Workspace {
             alert = Some(error.to_string());
             Bindings::default()
         });
-        let (previews, results) = Previews::new();
+        let (previews, results) = Previews::new()?;
         let mut desk = Self {
             previews,
             bindings,
