@@ -437,8 +437,8 @@ impl<T> Term<T> {
     }
 
     pub fn new<D: Dimensions>(config: Config, dimensions: &D, event_proxy: T) -> Term<T> {
-        let num_cols = dimensions.columns();
-        let num_lines = dimensions.screen_lines();
+        let num_cols = dimensions.columns().max(MIN_COLUMNS);
+        let num_lines = dimensions.screen_lines().max(MIN_SCREEN_LINES);
 
         let history_size = config.scrolling_history;
         let grid = Grid::new(num_lines, num_cols, history_size);
@@ -694,8 +694,10 @@ impl<T> Term<T> {
         let old_cols = self.columns();
         let old_lines = self.screen_lines();
 
-        let num_cols = size.columns();
-        let num_lines = size.screen_lines();
+        // A two-cell character cannot be written or reflowed at width one.
+        // A compositor may briefly report a zero-sized surface during a resize.
+        let num_cols = size.columns().max(MIN_COLUMNS);
+        let num_lines = size.screen_lines().max(MIN_SCREEN_LINES);
 
         if old_cols == num_cols && old_lines == num_lines {
             debug!("Term::resize dimensions unchanged");
@@ -3556,6 +3558,18 @@ mod tests {
         // The wrapped glyph was replaced after it was written.
         let mut term = term_with_input(4, 3, "abc汉\r\x1b[Kx");
         assert_eq!(copy_line(&mut term, 0), Some("abc".into()));
+    }
+
+    #[test]
+    fn tiny_terminal_requests_preserve_both_cells_of_a_wide_character() {
+        let mut term = Term::new(Config::default(), &TermSize::new(0, 0), VoidListener);
+        assert_eq!((term.columns(), term.screen_lines()), (2, 1));
+        term.input('界');
+        term.resize(TermSize::new(8, 3));
+        term.resize(TermSize::new(1, 0));
+        assert_eq!((term.columns(), term.screen_lines()), (2, 1));
+        assert_eq!(term.grid[Line(0)][Column(0)].c, '界');
+        assert!(term.grid[Line(0)][Column(1)].flags.contains(Flags::WIDE_CHAR_SPACER));
     }
 
     #[test]

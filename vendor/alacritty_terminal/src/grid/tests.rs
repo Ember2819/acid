@@ -215,6 +215,19 @@ fn shrink_reflow_twice() {
 }
 
 #[test]
+fn shrink_reflow_keeps_room_for_wide_characters_in_history() {
+    let mut grid = Grid::<Cell>::new(1, 2, 1);
+    grid[Line(0)][Column(0)] = cell('界');
+    grid[Line(0)][Column(0)].flags = Flags::WIDE_CHAR;
+    grid[Line(0)][Column(1)].flags = Flags::WIDE_CHAR_SPACER;
+    grid.scroll_up(&(Line(0)..Line(1)), 1);
+    grid.resize(true, 1, 1);
+    assert_eq!(grid.columns(), 2);
+    assert_eq!(grid[Line(-1)][Column(0)].c, '界');
+    assert!(grid[Line(-1)][Column(1)].flags.contains(Flags::WIDE_CHAR_SPACER));
+}
+
+#[test]
 fn shrink_reflow_empty_cell_inside_line() {
     let mut grid = Grid::<Cell>::new(1, 5, 3);
     grid[Line(0)][Column(0)] = cell('1');

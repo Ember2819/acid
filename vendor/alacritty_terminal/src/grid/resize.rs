@@ -16,6 +16,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        let lines = lines.max(1);
+        let mut columns = columns.max(1);
+        // Raw grids can be a single column wide. With a wide glyph, however,
+        // shrinking to one column would defer the same glyph to the next row
+        // forever. Only scan when the caller actually requests that width.
+        if columns == 1
+            && self.columns > 1
+            && (self.topmost_line().0..=self.bottommost_line().0).any(|i| {
+                (&self[Line(i)]).into_iter().any(|cell| cell.flags().contains(Flags::WIDE_CHAR))
+            })
+        {
+            columns = 2;
+        }
+
         // Use empty template cell for resetting cells due to resize.
         let template = mem::take(&mut self.cursor.template);
 

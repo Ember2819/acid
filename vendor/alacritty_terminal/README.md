@@ -21,6 +21,8 @@ Multi Term carries the following compatibility and grid fixes.
 - Repair partial wide characters on erase and insert. Clamp deletion to the
   number of remaining cells and retain valid line-wrap flags.
 - Bound block selections after scrolling swaps their endpoints.
+- Enforce the published minimum terminal dimensions. Keep enough space for a
+  wide glyph when shrinking a raw grid to avoid endless reflow at width one.
 - Allocate the PTY read buffer with a zeroed vector. Untouched pages can stay
   unallocated when a workspace contains many idle shells.
 - Keep the palette override at the instant of a color query. Carry an optional
