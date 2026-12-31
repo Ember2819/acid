@@ -17,6 +17,7 @@ pub(super) struct Original {
     sidebar: bool,
     reduced: bool,
     picker: Option<choices::Picker>,
+    themes: choices::Themes,
     offset: f32,
     viewport: f32,
     reveal: bool,
@@ -89,12 +90,7 @@ impl Field {
         let s = &desk.settings;
         let on = |v| if v { "On" } else { "Off" };
         match self {
-            Self::Theme => PRESETS
-                .iter()
-                .find(|p| p.id == s.theme)
-                .map(|p| p.name)
-                .unwrap_or("Custom")
-                .into(),
+            Self::Theme => choices::theme_name(&s.theme),
             Self::Font => desk.fonts.mono.family.to_string(),
             Self::Size => format!("{} px", s.font_size),
             Self::Height => format!("{:.2}×", s.line_height),
@@ -122,16 +118,11 @@ impl Field {
         }
     }
 
-    fn change(self, desk: &Workspace, initial: &Settings, step: i8) -> Settings {
+    fn change(self, desk: &Workspace, original: &Original, step: i8) -> Settings {
+        let initial = &original.settings;
         let mut s = desk.settings.clone();
         match self {
-            Self::Theme => {
-                let mut options = PRESETS.iter().map(|p| p.id.to_owned()).collect::<Vec<_>>();
-                if !options.contains(&initial.theme) {
-                    options.push(initial.theme.clone());
-                }
-                s.theme = cycle(&options, &s.theme, step);
-            }
+            Self::Theme => s.theme = original.themes.cycle(&s.theme, step),
             Self::Font => {
                 let mut options = desk.fonts.families.to_vec();
                 if !initial.font.is_empty() && !options.contains(&initial.font) {
@@ -180,7 +171,12 @@ impl Field {
 }
 
 impl View {
-    pub(super) fn start_preferences(&mut self, desk: &mut Workspace, w: &Window) {
+    pub(super) fn start_preferences(
+        &mut self,
+        desk: &mut Workspace,
+        w: &Window,
+        cx: &mut Context<Workspace>,
+    ) {
         self.show_menu(Menu::Preferences, desk);
         self.preferences = Some(Original {
             settings: desk.settings.clone(),
@@ -189,6 +185,7 @@ impl View {
             sidebar: desk.sidebar,
             reduced: desk.reduced_motion,
             picker: None,
+            themes: choices::Themes::new(desk, self.handle, cx),
             offset: 0.,
             viewport: 0.,
             reveal: true,
@@ -213,13 +210,13 @@ impl View {
         original.reveal = true;
         if step == 0 {
             if matches!(field, Field::Theme | Field::Font) {
-                original.picker = Some(choices::Picker::new(*field, desk, &original.settings));
+                original.picker = Some(choices::Picker::new(*field, desk, original));
                 self.motion.remove(Key::Options);
                 self.motion.remove(Key::OptionsChoice);
             }
             return;
         }
-        let next = field.change(desk, &original.settings, step);
+        let next = field.change(desk, original, step);
         self.preview_setting(next, desk, cx);
     }
 
@@ -229,20 +226,27 @@ impl View {
         desk: &mut Workspace,
         cx: &mut Context<Workspace>,
     ) {
-        let palette = if next.theme == desk.settings.theme {
-            Ok(desk.theme)
-        } else {
-            next.palette()
+        let Some(original) = self.preferences.as_ref() else {
+            return;
         };
-        match palette {
-            Ok(theme) => {
-                let moved = next.vertical_tabs != desk.settings.vertical_tabs;
-                desk.apply(next, theme, cx);
-                if moved {
-                    self.reveal_tab = true;
-                }
-            }
-            Err(e) => desk.alert = Some(e.to_string()),
+        let theme = if next.theme == desk.settings.theme {
+            desk.theme
+        } else if let Some(theme) = original.themes.palette(&next.theme) {
+            theme
+        } else if next.theme == "system" && original.themes.loading() {
+            // A shortcut can select System before the first frame. Keep the
+            // current colors until its palette has been read.
+            desk.theme
+        } else {
+            self.save_error = Some("The theme is unavailable".to_owned());
+            cx.notify();
+            return;
+        };
+        self.save_error = None;
+        let moved = next.vertical_tabs != desk.settings.vertical_tabs;
+        desk.apply(next, theme, cx);
+        if moved {
+            self.reveal_tab = true;
         }
         cx.notify();
     }
@@ -259,7 +263,23 @@ impl View {
         if save && desk.settings != original.settings {
             let before = original.settings.clone();
             let after = desk.settings.clone();
-            self.save_edit(move || after.save(&before), Self::end_preferences, cx);
+            self.save_edit(
+                move || {
+                    if after.theme != before.theme {
+                        // Don't leave a broken file reference in the user's settings if
+                        // the palette changed or disappeared during the preview.
+                        after.palette().map_err(|_| {
+                            anyhow::anyhow!(
+                                "Can’t read the “{}” theme. Check its file or choose another.",
+                                choices::theme_name(&after.theme)
+                            )
+                        })?;
+                    }
+                    after.save(&before)
+                },
+                Self::end_preferences,
+                cx,
+            );
             return;
         }
         if !save {

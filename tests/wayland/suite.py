@@ -1368,6 +1368,38 @@ def theme_picker_is_local_until_selected(desk):
 
 
 @test
+def personal_theme_discovery_and_save(desk):
+    """Save a palette by name, preserving other settings. Never save a missing file."""
+    folder = desk.dirs["config"] / "multi-term"
+    themes = folder / "themes"
+    themes.mkdir(parents=True)
+    config = folder / "config.toml"
+    text = 'theme = "graphite" # keep\npadding = 14\n'
+    config.write_text(text)
+    custom = themes / "Copper Sky.toml"
+    data = 'background = "#224466"\nforeground = "#eeeeee"\n'
+    custom.write_text(data)
+    # A stray invalid file, directory or FIFO mustn't block the other themes.
+    (themes / "broken.toml").write_text("not a palette")
+    (themes / "nested.toml").mkdir()
+    os.mkfifo(themes / "pending.toml")
+    app = desk.app()
+    one, = app.launch()
+    desk.wtype(*app.chords("ctrl+comma", "space"), "copper sky", "-k", "Return")
+    time.sleep(0.3)
+    equal(config.read_text(), text, "Theme should not be saved until confirmed")
+    custom.unlink()
+    app.press("Return")
+    time.sleep(0.4)
+    equal(config.read_text(), text, "A missing theme was written to settings")
+    custom.write_text(data)
+    app.press("Return")
+    desk.until("confirmed custom theme", lambda: "themes/Copper Sky.toml" in config.read_text())
+    equal(config.read_text(), text.replace("graphite", "themes/Copper Sky.toml"), "Saved relative path")
+    app.expect_shell(one)
+
+
+@test
 def settings_theme_after_preview(desk):
     """An external theme adopted on closing Preferences stays under observation."""
     config = desk.dirs["config"] / "multi-term/config.toml"

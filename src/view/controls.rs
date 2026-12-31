@@ -227,7 +227,7 @@ impl View {
                     self.invoke(Focus(tab.active), w, desk, cx);
                 }
             }
-            Preferences => self.start_preferences(desk, w),
+            Preferences => self.start_preferences(desk, w, cx),
             SaveLayout => self.show_menu(Menu::SaveLayout, desk),
             Sessions => self.show_catalog(Menu::Sessions, desk, cx),
             Layouts => self.show_catalog(Menu::Layouts, desk, cx),

@@ -1,11 +1,15 @@
 //! Small, searchable font and theme selectors contained in the settings drawer.
 use super::*;
 
+#[derive(Clone)]
 struct Entry {
     label: String,
     value: String,
     palette: Option<Theme>,
 }
+
+mod themes;
+pub(super) use themes::{Themes, theme_name};
 
 /// Wait for a short dwell so crossing the list doesn't flash a succession
 /// of light and dark terminal backgrounds. The drawer keeps its own colors.
@@ -25,27 +29,15 @@ pub(super) struct Picker {
     selected: usize,
     scroll: menu::ListScroll,
     preview: Preview,
+    loading: bool,
+    submit: bool,
 }
 
 impl Picker {
-    pub(super) fn new(field: Field, desk: &Workspace, initial: &Settings) -> Self {
+    pub(super) fn new(field: Field, desk: &Workspace, original: &Original) -> Self {
+        let initial = &original.settings;
         let (entries, current): (Vec<_>, _) = if field == Field::Theme {
-            let mut entries: Vec<_> = PRESETS
-                .iter()
-                .map(|p| Entry {
-                    label: p.name.into(),
-                    value: p.id.into(),
-                    palette: p.palette.or_else(|| Settings::default().palette().ok()),
-                })
-                .collect();
-            if !entries.iter().any(|e| e.value == initial.theme) {
-                entries.push(Entry {
-                    label: "Custom".to_owned(),
-                    value: initial.theme.clone(),
-                    palette: initial.palette().ok(),
-                });
-            }
-            (entries, desk.settings.theme.clone())
+            (original.themes.entries.clone(), desk.settings.theme.clone())
         } else {
             let mut names = desk.fonts.families.as_ref().clone();
             if !initial.font.is_empty() && !names.contains(&initial.font) {
@@ -74,6 +66,8 @@ impl Picker {
             selected: index,
             scroll: menu::ListScroll::default(),
             preview: Preview::default(),
+            loading: field == Field::Theme && original.themes.loading(),
+            submit: false,
         }
     }
 
@@ -84,6 +78,12 @@ impl Picker {
 
     fn edit(&mut self, k: &Keystroke, cx: &App) {
         self.filter.edit(k, cx);
+        self.index = 0;
+        self.scroll = menu::ListScroll::default();
+        self.filter_entries();
+    }
+
+    fn filter_entries(&mut self) {
         let query = self.filter.value().to_lowercase();
         self.visible = self
             .entries
@@ -91,8 +91,6 @@ impl Picker {
             .enumerate()
             .filter_map(|(i, e)| e.label.to_lowercase().contains(&query).then_some(i))
             .collect();
-        self.index = 0;
-        self.scroll = menu::ListScroll::default();
     }
 }
 
@@ -188,7 +186,9 @@ impl View {
             return false;
         };
         let len = picker.visible.len();
+        picker.submit = false;
         match k.key.as_str() {
+            "enter" if picker.loading && len == 0 => picker.submit = true,
             "escape" => self.close_options(),
             "enter" => {
                 let i = picker.index;
@@ -263,7 +263,12 @@ impl View {
         };
         let mut hits = vec![];
         if n == 0 {
-            p.centered(rect(start), "No results", 13., W::NORMAL, t.ink(0.65));
+            let message = if picker.loading {
+                "Loading themes…"
+            } else {
+                "No results"
+            };
+            p.centered(rect(start), message, 13., W::NORMAL, t.ink(0.65));
         } else {
             let selected = rect(picker.index);
             let highlight = self
