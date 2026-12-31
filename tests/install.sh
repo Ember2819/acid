@@ -72,13 +72,16 @@ for path in "$HOME/.local" "$work/tools & tests" "$work/tools 100%"; do
         env -i PATH=/usr/bin:/bin HOME="$HOME" XDG_DATA_HOME="$path/share" \
             XDG_RUNTIME_DIR="$work" XDG_DATA_DIRS="$work/empty" \
             "$gio" - <<'PY'
+import gi
+gi.require_version("GioUnix", "2.0")
 from gi.repository import GioUnix
 from pathlib import Path
 from time import monotonic, sleep
 
 app = GioUnix.DesktopAppInfo.new("multi-term.desktop")
 assert app and app.launch([], None)
-app.launch_action("Independent", None)
+# Older GioUnix typelibs expose this as a function without a bound receiver.
+GioUnix.DesktopAppInfo.launch_action(app, "Independent", None)
 deadline = monotonic() + 3
 while True:
     result = (Path.home() / "ran").read_text().splitlines()

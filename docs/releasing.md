@@ -4,7 +4,7 @@ A server release ships with the desktop source at the same Git tag. Update both 
 
 ## Build locally
 
-Use stable Rust, GNU tar, binutils, Python 3.11 or newer and Zig on Linux. The build script uses Zig for SQLite and Rust’s bundled musl linker. The initial release used Zig 0.17.1.
+Use stable Rust, GNU tar, binutils, Python 3.11 or newer and Zig on Linux. The build script uses Zig for SQLite and Rust’s bundled musl linker. The initial release used Rust 1.100.0 and Zig 0.17.1. Keep the CI and release toolchains aligned.
 
 ```sh
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl

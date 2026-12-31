@@ -26,8 +26,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config desktop-file-utils \
             libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libxcb1-dev libx11-dev libvulkan-dev libssl-dev libasound2-dev libzstd-dev shellcheck
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup default stable
+          rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.100.0
       - name: Check formatting and installer scripts
         run: |
           cargo fmt --check -p multi-term -p multi-term-backend
