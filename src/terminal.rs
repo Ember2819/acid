@@ -22,7 +22,7 @@ use alacritty_terminal::{
     tty,
     vte::ansi::{CursorShape, NamedColor},
 };
-use anyhow::{Context, Result};
+use anyhow::{Result, anyhow};
 use async_channel::Sender;
 
 use crate::{
@@ -335,7 +335,8 @@ impl Terminal {
             .into(),
             drain_on_exit: true,
         };
-        let pty = tty::new(&options, size.winsize(), id).context("Could not start the terminal")?;
+        let pty = tty::new(&options, size.winsize(), id)
+            .map_err(|err| anyhow!("Could not start a terminal in {} · {err}", cwd.display()))?;
         let pid = pty.child().id();
         let master = pty.file().try_clone()?;
         let driver = EventLoop::new(term.clone(), proxy, pty, true, false)?;

@@ -292,7 +292,7 @@ impl Workspace {
             }
             size = parent.size;
         }
-        if !cwd.is_dir() {
+        if !self.layout.tabs.is_empty() && !cwd.is_dir() {
             cwd = std::env::home_dir().unwrap_or_else(|| "/".into());
         }
         let mut term = Terminal::spawn(id, cwd, command, size, self.theme, self.sender.clone())?;

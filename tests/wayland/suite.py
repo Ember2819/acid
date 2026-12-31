@@ -1316,6 +1316,37 @@ def independent_command(desk):
 
 
 @test
+def independent_command_requires_its_directory(desk):
+    """A failed chdir must not run a command elsewhere, even in the launcher's cwd."""
+    touch = ["--", "sh", "-c", 'pwd > "$MT_DIR/ran"']
+    with tempfile.TemporaryDirectory(dir=desk.dirs["home"]) as tmp:
+        here = Path(tmp)
+        target = here / "inaccessible"
+        target.mkdir(mode=0)
+        try:
+            if not os.access(target, os.X_OK):
+                app = desk.app("-d", target, command=touch)
+                check(app.wait_exit() != 0, "Command with inaccessible -d directory succeeded")
+                check(app.file("ran") is None, "Ran the command in a different directory")
+                check(str(target) in desk.log(app.log), "Missing directory in launch error")
+        finally:
+            target.chmod(0o700)
+
+        target.rmdir()
+        vanished = here / "gone"
+        vanished.mkdir()
+        marker = here / "ran"
+        launch = [
+            "sh", "-c", 'cd "$1" && rmdir "$1" && shift && exec "$@"', "sh", vanished,
+            desk.binary, "--", "touch", marker,
+        ]
+        process = desk.spawn(launch, log="deleted-cwd.log")
+        check(process.wait(desk.timeout) != 0, "Command with a deleted cwd succeeded")
+        check(not marker.exists(), "Command launched after its directory disappeared")
+        check("working directory" in desk.log("deleted-cwd.log"), "Missing working directory error")
+
+
+@test
 def independent_command_reports_exit_status(desk):
     """Scripts can distinguish a nonzero status and a terminating signal."""
     failed = desk.app(command=["--", "sh", "-c", "exit 37"])

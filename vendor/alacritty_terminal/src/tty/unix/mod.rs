@@ -1,12 +1,11 @@
 //! TTY related functionality.
 
 use std::error::Error;
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::fs::File;
 use std::io::Error as IoError;
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 #[cfg(target_os = "macos")]
@@ -243,10 +242,11 @@ pub fn from_fd(
     builder.env_remove("XDG_ACTIVATION_TOKEN");
     builder.env_remove("DESKTOP_STARTUP_ID");
 
-    let working_directory = config
-        .working_directory
-        .as_ref()
-        .and_then(|path| CString::new(path.as_os_str().as_bytes()).ok());
+    // Let Command report an invalid path or a failed chdir through its spawn
+    // error pipe. Never execute the requested program in the parent's directory.
+    if let Some(directory) = &config.working_directory {
+        builder.current_dir(directory);
+    }
 
     unsafe {
         builder.pre_exec(move || {
@@ -254,11 +254,6 @@ pub fn from_fd(
             let err = libc::setsid();
             if err == -1 {
                 return Err(IoError::last_os_error());
-            }
-
-            // Set working directory, ignoring invalid paths.
-            if let Some(working_directory) = working_directory.as_ref() {
-                libc::chdir(working_directory.as_ptr());
             }
 
             set_controlling_terminal(slave_fd)?;
@@ -448,6 +443,27 @@ impl ToWinsize for WindowSize {
 unsafe fn set_nonblocking(fd: c_int) -> Result<(), IoError> {
     let res = unsafe { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK) };
     if res == 0 { Ok(()) } else { Err(IoError::last_os_error()) }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn spawn_propagates_invalid_working_directories() {
+    use std::io::ErrorKind;
+
+    let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
+    for (directory, expected) in [
+        ("/proc/self/exe/child", ErrorKind::NotADirectory),
+        ("/proc/self/fd/-1", ErrorKind::NotFound),
+        ("/\0broken", ErrorKind::InvalidInput),
+    ] {
+        let config = Options {
+            shell: Some(crate::tty::Shell::new("/bin/true".into(), Vec::new())),
+            working_directory: Some(directory.into()),
+            ..Options::default()
+        };
+        let error = new(&config, size, 0).err().expect("spawned in a different directory");
+        assert_eq!(error.kind(), expected, "{error}");
+    }
 }
 
 #[test]

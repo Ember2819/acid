@@ -127,7 +127,8 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
             }
             b"-d" | b"--directory" => {
                 let dir = PathBuf::from(value("a directory")?);
-                ensure!(dir.is_dir(), "{} is not a directory", dir.display());
+                fs::metadata(dir.join("."))
+                    .with_context(|| format!("Cannot enter {}", dir.display()))?;
                 directory = Some(dir.canonicalize()?);
             }
             b"-t" | b"--tabs" => {
@@ -163,7 +164,10 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
     );
     let directory = match directory {
         Some(directory) => directory,
-        // A terminal should still open from a directory that has been deleted.
+        // Only interactive launches can safely pick another starting location.
+        None if !command.is_empty() => {
+            env::current_dir().context("Cannot open the command's working directory")?
+        }
         None => env::current_dir()
             .ok()
             .or_else(|| env::home_dir().filter(|dir| dir.is_dir()))
