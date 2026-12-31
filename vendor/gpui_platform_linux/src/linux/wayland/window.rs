@@ -2073,6 +2073,12 @@ impl PlatformWindow for WaylandWindow {
         };
 
         if renderer.device_lost() {
+            // Retrying after a temporary descriptor shortage also gives
+            // the graphics loader a chance to open its shared libraries.
+            if !crate::has_window_capacity(0) {
+                state.redraw_requested = true;
+                return;
+            }
             let raw_window = RawWindow {
                 window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),
                 display: state

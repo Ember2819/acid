@@ -1782,6 +1782,10 @@ impl PlatformWindow for X11Window {
         };
 
         if renderer.device_lost() {
+            if !crate::has_window_capacity(0) {
+                inner.force_render_after_recovery = true;
+                return;
+            }
             let raw_window = RawWindow {
                 connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
                     &*self.0.xcb,
