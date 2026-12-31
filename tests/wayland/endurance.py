@@ -7,6 +7,7 @@ seconds one of these scenarios runs, on a different shell each time:
 
   overview  lift a terminal over the overview, type in it, and return
   splits    split a tab twice, type in the new shells, and close them
+  popout    move a shell to a native window, change tabs in main, and dock
   reattach  detach, reopen through the command line, and find the same shells
 
 Each cycle also types in two more shells, then compares processes and resources
@@ -232,7 +233,7 @@ class Endurance:
         self.count = options.terminals
         self.app = desk.app("--tabs", str(self.count))
         self.pid = self.app.process.pid
-        self.scenarios = [self.overview, self.splits, self.reattach]
+        self.scenarios = [self.overview, self.splits, self.popout, self.reattach]
         self.done = dict.fromkeys((s.__name__ for s in self.scenarios), 0)
         self.samples = []
         self.baseline = None
@@ -309,6 +310,29 @@ class Endurance:
             (self.app.dir / f"shell-{new.pane}-{new.pid}").unlink()
         self.desk.until("the terminal to regain its size", lambda: shell.size() == before)
         self.verify(shell, "unsplit")
+
+    def popout(self, shell):
+        """Visit another tab while the detached terminal owns a second surface."""
+        self.select(shell)
+        before = shell.size()
+        main = self.app.main()["id"]
+        self.app.press("ctrl+alt+Return")
+        pop = self.app.wait_floating()["id"]
+        self.desk.until("the terminal to fit its window", lambda: shell.size() != before)
+        self.verify(shell, "floating")
+        self.desk.swaymsg(f"[con_id={main}] focus")
+        self.app.wait_main()
+        neighbor = self.shells[(self.shells.index(shell) + 1) % self.count]
+        self.select(neighbor)
+        self.verify(neighbor, "neighbor")
+        self.desk.swaymsg(f"[con_id={pop}] focus")
+        self.app.wait_floating()
+        self.app.press("ctrl+alt+Return")
+        self.desk.until("the floating window to close", lambda: not self.app.floating())
+        equal(self.app.wait_main()["id"], main, "Dock destination")
+        self.app.wait_selected(shell)
+        self.desk.until("the docked terminal to regain its size", lambda: shell.size() == before)
+        self.verify(shell, "docked")
 
     def launch_again(self):
         """A second launch must reach the running session and exit."""
