@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the two portable server archives and a checksum-pinned installer."""
+"""Build the two portable server archives and a checksum-pinned installer."""
 import hashlib
 import json
 import os
@@ -16,6 +16,27 @@ dist.mkdir(parents=True, exist_ok=True)
 version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
 if version != tomllib.loads(Path("crates/backend/Cargo.toml").read_text())["package"]["version"]:
     raise SystemExit("Desktop and backend package versions must match")
+
+cpus = ("x86_64", "aarch64")
+cargo = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
+remaps = {cargo: "/cargo", Path.cwd(): "/multi-term"}
+
+
+def build():
+    if not shutil.which("zig"):
+        raise SystemExit("Install Zig for the bundled SQLite build")
+    # Remap source names in panic messages as well as debug information.
+    flags = [f"--remap-path-prefix={src}={dst}" for src, dst in remaps.items()]
+    args = ["bin/build", "--config", "build.rustflags=" + json.dumps(flags),
+            "-p", "multi-term-backend", "--bin", "multi-term-server"]
+    env = os.environ.copy()
+    for cpu in cpus:
+        triple = f"{cpu}-unknown-linux-musl"
+        name = triple.replace("-", "_")
+        env[f"CC_{name}"] = str(Path.cwd() / "bin/zig-cc")
+        env[f"CARGO_TARGET_{name.upper()}_LINKER"] = "rust-lld"
+        args.extend(["--target", triple])
+    subprocess.run(args, env=env, check=True)
 
 
 def digest(path):
@@ -56,10 +77,11 @@ def notices(triple, output):
         raise SystemExit(f"Missing dependency metadata: {deps}")
 
 
+build()
 installer = Path("packaging/install-server.sh.in").read_text().replace("@VERSION@", version)
 outfiles = []
 sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
-for cpu in ("x86_64", "aarch64"):
+for cpu in cpus:
     triple = f"{cpu}-unknown-linux-musl"
     archive = dist / f"multi-term-server-linux-{cpu}.tar.gz"
     with tempfile.TemporaryDirectory(dir=dist) as tmp:
@@ -67,6 +89,10 @@ for cpu in ("x86_64", "aarch64"):
         binary = target / triple / "release/multi-term-server"
         if "NEEDED" in subprocess.check_output(["readelf", "-d", binary], text=True):
             raise SystemExit(f"Expected a self-contained binary: {binary}")
+        contents = binary.read_bytes()
+        for src, dst in remaps.items():
+            if str(src) != dst and os.fsencode(src) + b"/" in contents:
+                raise SystemExit(f"Local source paths remain in {binary}. Check RUSTFLAGS.")
         shutil.copy(binary, folder)
         shutil.copy("packaging/install.sh", folder)
         shutil.copy("LICENSE", folder)

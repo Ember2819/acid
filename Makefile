@@ -17,7 +17,6 @@ server:
 	bin/build -p multi-term-backend --bin multi-term-server
 
 package-servers:
-	bin/build-servers
 	bin/package-servers
 
 install-server-bundles:

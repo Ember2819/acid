@@ -53,11 +53,23 @@ def exercise(desk, server):
     # Use a release bundle when testing the installer. Only the simulated
     # Tailscale interface exists in this private network namespace.
     if dist := os.environ.get("MT_TEST_BUNDLES"):
+        from pointer import Mouse, W, H
+
         version = host("--version").split()[-1]
         bundle = Path(env["XDG_DATA_HOME"]) / "multi-term" / "servers" / version
         shutil.copytree(dist, bundle)
-        command = host("machines", "install-command").strip()
-        check("tailscale0" in command, "Missing tailnet command")
+        mouse = Mouse(desk)
+        with patch.dict(desk.env, env):
+            sharing = desk.app()
+            sharing.wait_main()
+            sharing.press("ctrl+shift+n", "Tab")
+            time.sleep(1)
+            mouse.click(W / 2 + 275, H / 2 + 252)  # Copy install command
+            desk.until("tailnet installer on clipboard", lambda: "tailscale0" in desk.clipboard())
+            command = desk.clipboard()
+            check("sha256sum -c" in command, "Missing installer checksum check")
+            sharing.press("Escape", "ctrl+shift+q", "Return")
+            sharing.wait_exit()
         desk.run(["sh", "-c", command])
         binary = desk.dirs["home"] / ".local" / "bin" / "multi-term-server"
         check(version in desk.run([binary, "--version"]).decode(), "Installed a different server")

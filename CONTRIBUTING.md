@@ -40,7 +40,7 @@ bin/test --install
 Choose the additional checks that cover the change.
 
 - **Desktop** — run `bin/test --wayland` for the keyboard, pointer and IME suites. Use `bin/test --files` for file drops. The [test harness](tests/wayland/harness.py) creates a private Sway desktop with isolated home and state directories. Agent fixtures run offline. To narrow a case, try `bin/test-wayland target/release/multi-term -k agents_dependencies`.
-- **Tailnet** — run `make test-tailnet` with iproute2, unprivileged user namespaces and the desktop test dependencies. For the full installer path, build packages first and run `MT_TEST_BUNDLES="$PWD/target/dist" make test-tailnet`. The fixture uses a private network namespace and simulated Tailscale identities.
+- **Tailnet** — run `make test-tailnet` with iproute2, unprivileged user namespaces and the desktop test dependencies. To test **Copy install command** from the clipboard through installation, build the packages first and run `MT_TEST_BUNDLES="$PWD/target/dist" make test-tailnet`. This check uses curl, GCC, pkg-config and wayland-scanner. The fixture uses a private network namespace and simulated Tailscale identities.
 - **Terminal, shell or platform** — use `bin/test --terminal`, `bin/test --shell` or `bin/test --platform` respectively. See `bin/test-endurance --help` for long-running checks.
 - **Server releases** — use `make package-servers` and `make test-server-install`. These exercise the actual archives under a temporary home directory.
 

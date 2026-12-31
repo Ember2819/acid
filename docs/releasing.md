@@ -14,7 +14,7 @@ MT_TEST_BUNDLES="$PWD/target/dist" make test-tailnet
 (cd target/dist && sha256sum -c SHA256SUMS)
 ```
 
-Inspect both archives for the executable, offline installer and notices. Test each binary on its target architecture or under emulation. Review the generated installer and make sure no machine-specific details appear in any release asset.
+Inspect both archives for the executable, offline installer and notices. Test each binary on its target architecture or under emulation. The release workflow runs the native installer and starts the ARM64 executable under QEMU. The packager remaps Cargo and checkout paths in Rust diagnostics and rejects binaries that still contain those local paths. Review the generated files for other machine-specific details.
 
 ## Publish
 
