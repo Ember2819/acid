@@ -1,27 +1,41 @@
 //! Narrow the live overview in place. The query is edited in the toolbar so
 //! all the normal choices (open, inspect, pop out) act on the same tiles.
 use super::*;
-use crate::{bindings::Binding, commands::shortcut, icons::Icon, layout::neighbor};
+use crate::{activity::Mark, bindings::Binding, commands::shortcut, icons::Icon, layout::neighbor};
 use gpui::{FontWeight as W, Keystroke};
 
-/// Prefer exact tile numbers and titles. A leading '#' restricts the search
-/// to a tab, which can contain more than one terminal.
-fn rank(query: &str, number: usize, title: &str, process: &str, path: &str) -> Option<u8> {
-    let by_number = query.trim_start_matches('#').parse::<usize>().ok();
-    if by_number == Some(number) {
-        return Some(0);
+/// A tab number matches every pane in that tab. A dotted address singles
+/// one out. Allow the same leading zeroes that appear in the interface.
+fn address(text: &str, tab: usize, pane: Option<usize>) -> bool {
+    let (left, right) = text.split_once('.').unwrap_or((text, ""));
+    left.parse::<usize>().ok() == Some(tab)
+        && (right.is_empty() || pane.is_some_and(|n| right.parse::<usize>().ok() == Some(n)))
+}
+
+fn scope(text: &str, tab: usize, pane: Option<usize>, mark: Mark) -> bool {
+    match text {
+        "" => true,
+        "alert" => mark.is_alert(),
+        "failed" => mark == Mark::Failed,
+        "ready" => mark == Mark::Ready,
+        "running" => mark == Mark::Running,
+        number => address(number, tab, pane),
     }
-    if query.starts_with('#') {
-        return None;
+}
+
+fn rank(query: &str, title: &str, group: &str, process: &str, path: &str) -> Option<u8> {
+    if query.is_empty() {
+        return Some(0);
     }
     let title = title.to_lowercase();
     if title == query {
         return Some(0);
     }
-    if title.starts_with(query) {
+    let group = group.to_lowercase();
+    if title.starts_with(query) || group.starts_with(query) {
         return Some(1);
     }
-    if title.contains(query) {
+    if title.contains(query) || group.contains(query) {
         return Some(2);
     }
     let detail = format!("{process} {path}").to_lowercase();
@@ -32,7 +46,7 @@ fn rank(query: &str, number: usize, title: &str, process: &str, path: &str) -> O
         let mut chars = s.chars();
         query.chars().all(|ch| chars.any(|c| c == ch))
     };
-    (fuzzy(&title) || fuzzy(&detail)).then_some(4)
+    (fuzzy(&title) || fuzzy(&group) || fuzzy(&detail)).then_some(4)
 }
 
 impl View {
@@ -40,19 +54,36 @@ impl View {
         self.menu == Some(Menu::Switch) && matches!(self.mode, Mode::Grid(_))
     }
 
-    pub(super) fn grid_ids(&self, desk: &Workspace) -> Vec<Id> {
-        if !self.filtering() || self.edit.value().trim().is_empty() {
+    /// Shared by the overview and the keyboard switcher. A leading "#"
+    /// restricts the result set and can be followed by an ordinary query.
+    pub(super) fn matching_terminals(&self, desk: &Workspace) -> Vec<Id> {
+        let text = self.edit.value().trim().to_lowercase();
+        if text.is_empty() {
             return desk.layout.all();
         }
-        let query = self.edit.value().trim().to_lowercase();
+        let (filter, query) = match text.strip_prefix('#') {
+            Some(tail) => tail.split_once(char::is_whitespace).unwrap_or((tail, "")),
+            None => ("", text.as_str()),
+        };
+        let query = query.trim_start();
         let mut ranked = Vec::new();
         for (i, tab) in desk.layout.tabs.iter().enumerate() {
-            for id in tab.tree.ids() {
+            let ids = tab.tree.ids();
+            for (j, &id) in ids.iter().enumerate() {
+                let pane = (ids.len() > 1).then_some(j + 1);
                 let term = &desk.terms[&id];
+                if !scope(filter, i + 1, pane, term.activity.mark()) {
+                    continue;
+                }
+                if query.is_empty() || address(query, i + 1, pane) {
+                    ranked.push((0, id));
+                    continue;
+                }
+                let caption = desk.describe(id, i, pane.map(|n| n - 1));
                 if let Some(score) = rank(
-                    &query,
-                    i + 1,
-                    &desk.caption(id).title,
+                    query,
+                    &caption.title,
+                    &caption.group,
                     &term.process,
                     &term.path(),
                 ) {
@@ -93,12 +124,12 @@ impl View {
             self.edit.edit(k, cx);
             // Resolve immediately. A second key, including Enter, may arrive
             // before the next GPUI frame.
-            if let Some(id) = self.grid_ids(desk).first() {
+            if let Some(id) = self.matching_terminals(desk).first() {
                 self.mode = Mode::Grid(*id);
             }
             return;
         }
-        let ids = self.grid_ids(desk);
+        let ids = self.matching_terminals(desk);
         let Some(&first) = ids.first() else { return };
         let selected = self.selected(desk);
         let i = ids.iter().position(|i| *i == selected).unwrap_or(0);
@@ -195,17 +226,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grid_ranking_prefers_titles_and_respects_numbers() {
-        let score = |q, n| rank(q, n, "Büild tools", "cargo", "~/code/atlas");
-        assert_eq!(score("büild tools", 1), Some(0));
-        assert_eq!(score("büi", 1), Some(1));
-        assert_eq!(score("tools", 1), Some(2));
-        assert_eq!(score("cargo", 1), Some(3));
-        assert_eq!(score("atlas", 1), Some(3));
-        assert_eq!(score("btl", 1), Some(4));
-        assert_eq!(score("01", 1), Some(0));
-        assert_eq!(score("#12", 12), Some(0));
-        assert_eq!(score("#1", 12), None);
-        assert_eq!(score("missing", 1), None);
+    fn grid_ranking_prefers_titles_and_includes_the_group() {
+        let score = |q| rank(q, "Büild tools", "Compilers", "cargo", "~/code/atlas");
+        assert_eq!(score("büild tools"), Some(0));
+        assert_eq!(score("büi"), Some(1));
+        assert_eq!(score("tools"), Some(2));
+        assert_eq!(score("compilers"), Some(1));
+        assert_eq!(score("cargo"), Some(3));
+        assert_eq!(score("atlas"), Some(3));
+        assert_eq!(score("btl"), Some(4));
+        assert_eq!(score("missing"), None);
+    }
+
+    #[test]
+    fn a_scope_can_refer_to_a_tab_a_split_or_an_alert() {
+        assert!(address("01", 1, None));
+        assert!(address("2", 2, Some(3)));
+        assert!(address("02.03", 2, Some(3)));
+        assert!(!address("2.1", 2, Some(3)));
+        assert!(!address("2.1", 2, None));
+        assert!(!address("2.1.2", 2, Some(1)));
+        assert!(!address("1", 12, None));
+        assert!(scope("alert", 1, None, Mark::Failed));
+        assert!(scope("alert", 2, Some(2), Mark::Ready));
+        assert!(!scope("alert", 3, None, Mark::Running));
+        assert!(scope("running", 3, None, Mark::Running));
+        assert!(!scope("failed", 3, None, Mark::Ready));
     }
 }

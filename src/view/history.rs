@@ -531,6 +531,7 @@ impl View {
                 };
                 let goal = result_row(self.choice);
                 let hi = self.motion.rect(Key::Choice, goal, goal, 105.);
+                let address_w = p.number_width(desk.layout.address_digits()).max(28.);
                 p.clip(r.inset(2.), |p| {
                     p.round(hi, 5., mix(t.panel(), t.accent, 0.15));
                     for i in start..start + count {
@@ -547,16 +548,21 @@ impl View {
                         } else {
                             t.ink(0.67)
                         };
-                        p.number(Rect::new(b.x + 3., b.y, 28., b.h), &caption.number, ink);
+                        p.number(
+                            Rect::new(b.x + 3., b.y, address_w, b.h),
+                            &caption.number,
+                            ink,
+                        );
                         let name_w = (b.w * 0.24).min(115.);
                         p.text(
-                            Rect::new(b.x + 35., b.y, name_w, b.h),
+                            Rect::new(b.x + address_w + 7., b.y, name_w, b.h),
                             &caption.title,
                             13.,
                             W::MEDIUM,
                             t.text(),
                         );
-                        let code = Rect::new(b.x + name_w + 48., b.y, b.w - name_w - 58., b.h);
+                        let code_x = b.x + name_w + address_w + 20.;
+                        let code = Rect::new(code_x, b.y, b.right() - code_x - 10., b.h);
                         snippet(p, code, hit);
                         self.hit(Target::MenuItem(i), b);
                     }

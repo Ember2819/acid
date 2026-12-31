@@ -563,7 +563,7 @@ impl View {
             let t = p.theme;
             p.round(r.inset(4.), 5., mix(t.base(), t.foreground, 0.06 * hover));
         }
-        let info = desk.caption(tab.active);
+        let info = desk.tab_caption(tab.active);
         let ids = tab.tree.ids();
         let mark = if desk.settings.activity {
             ids.iter()
@@ -574,7 +574,12 @@ impl View {
             Mark::Quiet
         };
         let inset = if r.w < 125. { 6. } else { 11. };
-        let index = Rect::new(r.x + inset, r.y, 19., r.h);
+        let index = Rect::new(
+            r.x + inset,
+            r.y,
+            p.number_width(info.number.len()).max(19.),
+            r.h,
+        );
         let ink = if mark == Mark::Failed {
             p.theme.ansi[1]
         } else if active || mark == Mark::Ready {

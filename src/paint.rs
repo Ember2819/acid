@@ -380,6 +380,15 @@ impl Paint<'_> {
         }
     }
 
+    /// Tab numbers and pane addresses are ASCII drawn at 12 px in the
+    /// configured terminal face. A third digit or a split must not overlap
+    /// the label that follows it.
+    pub fn number_width(&self, digits: usize) -> f32 {
+        (self.fonts.cell_ratio * 12. * digits as f32 + 3.)
+            .ceil()
+            .max(18.)
+    }
+
     pub fn number(&mut self, r: Rect, text: &str, color: u32) {
         let run = TextRun {
             len: text.len(),

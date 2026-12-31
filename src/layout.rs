@@ -178,6 +178,19 @@ impl Tree {
         ids
     }
 
+    /// The index of a leaf in the same reading order as `ids`.
+    pub fn pane_index(&self, id: Id) -> Option<usize> {
+        let mut next = 0;
+        let mut found = None;
+        self.visit(&mut |pane| {
+            if pane == id {
+                found = Some(next);
+            }
+            next += 1;
+        });
+        found
+    }
+
     fn visit(&self, f: &mut impl FnMut(Id)) {
         match self {
             Self::Leaf(id) => f(*id),
@@ -450,6 +463,26 @@ impl Layout {
     pub fn all(&self) -> Vec<Id> {
         self.tabs.iter().flat_map(|tab| tab.tree.ids()).collect()
     }
+    /// Reserve one stable column for every result, including dotted pane
+    /// addresses. Keep the column aligned while scrolling a filtered list.
+    pub fn address_digits(&self) -> usize {
+        let digits = |n: usize| n.ilog10() as usize + 1;
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| {
+                let base = digits(i + 1).max(2);
+                if matches!(tab.tree, Tree::Leaf(_)) {
+                    return base;
+                }
+                let mut leaves = 0;
+                tab.tree.visit(&mut |_| leaves += 1);
+                base + 1 + digits(leaves)
+            })
+            .max()
+            .unwrap_or(2)
+    }
+
     pub fn tab_for(&self, id: Id) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.tree.contains(id))
     }
@@ -750,6 +783,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn address_columns_fit_the_longest_pane_number() {
+        let mut layout = Layout::default();
+        for id in 1..=100 {
+            layout.new_tab(id);
+        }
+        assert_eq!(layout.address_digits(), 3);
+        for id in 101..=109 {
+            layout.split(id, Axis::Columns);
+        }
+        assert_eq!(layout.address_digits(), "100.10".len());
+        let tree = &layout.current().tree;
+        assert_eq!(tree.pane_index(100), Some(0));
+        assert_eq!(tree.pane_index(109), Some(9));
+        assert_eq!(tree.pane_index(99), None);
+        layout.remove(100);
+        assert_eq!(layout.address_digits(), "100.9".len());
+        assert_eq!(layout.current().tree.pane_index(101), Some(0));
     }
 
     #[test]

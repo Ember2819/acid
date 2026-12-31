@@ -1,0 +1,128 @@
+//! A tab has a user-editable name. Each shell in a split also has a distinct
+//! title and an address in layout order, independent of its lifetime.
+use super::Workspace;
+use crate::layout::{Id, Tree};
+
+pub struct Caption {
+    pub number: String,
+    pub title: String,
+    pub detail: String,
+    pub group: String,
+}
+
+impl Workspace {
+    /// The tab strip and rename field describe the whole group.
+    pub fn tab_caption(&self, active: Id) -> Caption {
+        let tab = self
+            .layout
+            .tab_for(active)
+            .expect("a live terminal has a tab");
+        self.describe(active, tab, None)
+    }
+
+    /// A grid tile, a search result and a floating window refer to one PTY.
+    pub fn caption(&self, id: Id) -> Caption {
+        let tab = self.layout.tab_for(id).expect("a live terminal has a tab");
+        let tree = &self.layout.tabs[tab].tree;
+        let pane = match tree {
+            Tree::Leaf(_) => None,
+            Tree::Split { .. } => tree.pane_index(id),
+        };
+        self.describe(id, tab, pane)
+    }
+
+    pub fn describe(&self, id: Id, tab: usize, pane: Option<usize>) -> Caption {
+        let t = &self.terms[&id];
+        Caption::new(
+            tab,
+            pane,
+            &self.layout.tabs[tab].name,
+            &t.process,
+            t.label(),
+            t.path(),
+        )
+    }
+}
+
+impl Caption {
+    fn new(
+        tab: usize,
+        pane: Option<usize>,
+        name: &str,
+        process: &str,
+        label: &str,
+        path: String,
+    ) -> Self {
+        let folder = path
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("/");
+        let shell = matches!(
+            process,
+            "bash" | "zsh" | "sh" | "nu" | "fish" | "dash" | "ksh" | "elvish" | "xonsh"
+        );
+        let title = if pane.is_none() && !name.is_empty() {
+            name
+        } else if shell && label == process {
+            folder
+        } else {
+            label
+        };
+        let group = if pane.is_some() && name != title {
+            name
+        } else {
+            ""
+        };
+        let mut number = format!("{:02}", tab + 1);
+        if let Some(i) = pane {
+            number.push('.');
+            number.push_str(&(i + 1).to_string());
+        }
+        Self {
+            number,
+            title: title.to_owned(),
+            detail: if title == folder {
+                label.to_owned()
+            } else {
+                path
+            },
+            group: group.to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_follow_the_group_and_each_split_keeps_its_title() {
+        let caption =
+            |pane, label| Caption::new(1, pane, "Atlas", "bash", label, "~/src/api".into());
+        let tab = caption(None, "Tests");
+        assert_eq!(
+            (&*tab.number, &*tab.title, &*tab.detail),
+            ("02", "Atlas", "~/src/api")
+        );
+        let left = caption(Some(0), "Tests");
+        assert_eq!(
+            (&*left.number, &*left.title, &*left.group),
+            ("02.1", "Tests", "Atlas")
+        );
+        let right = caption(Some(1), "bash");
+        assert_eq!(
+            (&*right.number, &*right.title, &*right.detail),
+            ("02.2", "api", "bash")
+        );
+        assert!(caption(Some(2), "Atlas").group.is_empty());
+    }
+
+    #[test]
+    fn unlabeled_shells_use_their_folder_and_editors_use_their_program() {
+        let caption = |process| Caption::new(99, None, "", process, process, "/".into());
+        assert_eq!(caption("fish").title, "/");
+        assert_eq!(caption("nvim").title, "nvim");
+        assert_eq!(caption("nvim").number, "100");
+    }
+}

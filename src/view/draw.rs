@@ -49,6 +49,18 @@ impl View {
         {
             self.menu = None;
         }
+        // A title or status change can add or remove matches even when no
+        // key is pressed. Select the first visible result if the old one left.
+        let filtered = self.filtering().then(|| self.matching_terminals(desk));
+        if let Some(ids) = &filtered
+            && !ids.contains(&self.selected(desk))
+        {
+            self.mode = Mode::Grid(
+                ids.first()
+                    .copied()
+                    .unwrap_or_else(|| desk.layout.focused()),
+            );
+        }
         let selected = self.selected(desk);
         let focused = p.window.is_window_active()
             && self.menu.is_none()
@@ -101,7 +113,7 @@ impl View {
         } else {
             desk.visible.clear();
             desk.previews.begin();
-            self.draw_workspace(area, desk, p);
+            self.draw_workspace(area, desk, p, filtered);
             self.draw_drag(desk, p);
         }
         self.draw_link(p);
@@ -142,7 +154,13 @@ impl View {
         }
     }
 
-    fn draw_workspace(&mut self, area: Rect, desk: &mut Workspace, p: &mut Paint) {
+    fn draw_workspace(
+        &mut self,
+        area: Rect,
+        desk: &mut Workspace,
+        p: &mut Paint,
+        filtered: Option<Vec<Id>>,
+    ) {
         let selected = self.selected(desk);
         let overview = self.mode != Mode::Tabs;
         let grid_progress = self.motion.value(Key::Grid, overview as u8 as f32, 250.);
@@ -217,7 +235,7 @@ impl View {
             _ => 16.,
         };
         if overview || grid_progress > 0. {
-            let ids = self.grid_ids(desk);
+            let ids = filtered.unwrap_or_else(|| desk.layout.all());
             let top = BAR + (area.h * 0.034).clamp(6., 32.);
             let available = Rect::new(
                 gutter,
@@ -687,10 +705,12 @@ impl View {
                 p.round(Rect::new(x, head.cy() - 7., 2., 14.), 1., color);
                 x += 10.;
                 mark_slot.x = x;
-            } else if desk.settings.tab_numbers {
-                let number = Rect::new(x, head.y, 18., head.h);
+            } else if desk.settings.tab_numbers
+                && right - x > p.number_width(label.number.len()) + 16.
+            {
+                mark_slot.w = p.number_width(label.number.len());
                 p.number(
-                    number,
+                    mark_slot,
                     &label.number,
                     if active || selected {
                         theme.accent
@@ -698,9 +718,9 @@ impl View {
                         theme.ink(0.6)
                     },
                 );
-                x += 26.;
+                x = mark_slot.right() + 8.;
             }
-            if desk.settings.activity {
+            if desk.settings.activity && right - mark_slot.x >= mark_slot.w {
                 p.activity(mark_slot, desk.terms[&id].activity.mark());
             }
             let color = if active || hot || selected {
@@ -720,6 +740,8 @@ impl View {
                     Rect::new(x, head.y, right - x - 5., head.h),
                     if detached {
                         "In own window"
+                    } else if !label.group.is_empty() && (!full || native || lift) {
+                        &label.group
                     } else {
                         &label.detail
                     },

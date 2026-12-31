@@ -19,12 +19,7 @@ use crate::{
     theme::Theme,
 };
 
-/// Position is the keyboard shortcut, independent of the lifetime of a PTY.
-pub struct Caption {
-    pub number: String,
-    pub title: String,
-    pub detail: String,
-}
+mod caption;
 
 pub struct Workspace {
     pub layout: Layout,
@@ -273,40 +268,6 @@ impl Workspace {
             None => self.layout.new_tab(id),
         }
         Ok(id)
-    }
-
-    pub fn caption(&self, id: Id) -> Caption {
-        let i = self.layout.tab_for(id).expect("a live terminal has a tab");
-        let tab = &self.layout.tabs[i];
-        let t = &self.terms[&id];
-        let path = t.path();
-        let name = path
-            .rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("/");
-        let shell = matches!(
-            t.process.as_str(),
-            "bash" | "zsh" | "sh" | "nu" | "fish" | "dash" | "ksh" | "elvish" | "xonsh"
-        );
-        let title = if !tab.name.is_empty() {
-            tab.name.clone()
-        } else if shell && t.label() == t.process {
-            name.to_owned()
-        } else {
-            t.label().to_owned()
-        };
-        let detail = if title == name {
-            t.label().into()
-        } else {
-            path
-        };
-        let number = format!("{:02}", i + 1);
-        Caption {
-            number,
-            title,
-            detail,
-        }
     }
 
     pub fn focus(&mut self, id: Id) {

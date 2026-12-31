@@ -154,7 +154,7 @@ impl View {
         {
             let tab = &desk.layout.tabs[i];
             let text = if tab.name.is_empty() {
-                desk.caption(tab.active).title
+                desk.tab_caption(tab.active).title
             } else {
                 tab.name.clone()
             };
@@ -269,30 +269,26 @@ impl View {
             Some(Menu::Commands) => {}
             _ => return vec![],
         }
+        desk.bindings.relabel(&mut items);
+        let mut items = filter(items, &self.edit.text);
         if (self.menu == Some(Menu::Switch)
-            || (self.menu == Some(Menu::Commands) && !self.edit.text.is_empty()))
+            || (self.menu == Some(Menu::Commands) && !self.edit.text.trim().is_empty()))
             && self.single.is_none()
         {
-            for (i, tab) in desk.layout.tabs.iter().enumerate() {
-                for id in tab.tree.ids() {
-                    let t = &desk.terms[&id];
-                    let title = desk.caption(id).title;
-                    let key = if i < 9 && tab.active == id {
-                        desk.bindings.tab_label(i + 1)
-                    } else {
-                        String::new()
-                    };
-                    items.push(Command::new(
-                        Focus(id),
-                        format!("{title}   {}", t.path()),
-                        key,
-                        Icon::Layout,
-                    ));
-                }
+            for id in self.matching_terminals(desk) {
+                let key = desk
+                    .layout
+                    .tabs
+                    .iter()
+                    .take(9)
+                    .position(|tab| tab.active == id)
+                    .map(|i| desk.bindings.tab_label(i + 1))
+                    .unwrap_or_default();
+                // A terminal gets its caption only when its row is in view.
+                items.push(Command::new(Focus(id), "", key, Icon::Layout));
             }
         }
-        desk.bindings.relabel(&mut items);
-        filter(items, &self.edit.text)
+        items
     }
 
     pub(super) fn accept_menu(
@@ -628,6 +624,7 @@ impl View {
                 } else {
                     p.round(hi, 5., crate::theme::mix(t.panel(), t.accent, 0.18));
                 }
+                let number_w = p.number_width(desk.layout.address_digits()).max(26.);
                 for (i, item) in items.iter().enumerate().skip(start).take(n) {
                     let b = Rect::new(
                         r.x + 7.,
@@ -642,17 +639,6 @@ impl View {
                         t.text()
                     };
                     let muted = if selected { fg } else { t.ink(0.75) };
-                    let leading = Rect::new(b.x + 5., b.y, 26., b.h);
-                    if let Action::Focus(id) = item.action {
-                        let color = if id == self.selected(desk) {
-                            t.accent
-                        } else {
-                            muted
-                        };
-                        p.number(leading, &desk.caption(id).number, color);
-                    } else {
-                        p.icon(item.icon, leading, 16., muted);
-                    }
                     let key = &item.shortcut;
                     let key_w = p.measure(key, 12., W::MEDIUM).ceil() + 1.;
                     p.text(
@@ -662,13 +648,51 @@ impl View {
                         W::MEDIUM,
                         muted,
                     );
-                    p.text(
-                        Rect::new(b.x + 35., b.y, b.w - key_w - 51., b.h),
-                        &item.title,
-                        13.5,
-                        W::MEDIUM,
-                        fg,
-                    );
+                    let right = b.right() - key_w - 16.;
+                    if let Action::Focus(id) = item.action {
+                        let caption = desk.caption(id);
+                        let ink = if id == self.selected(desk) {
+                            t.accent
+                        } else {
+                            muted
+                        };
+                        let leading = Rect::new(b.x + 5., b.y, number_w, b.h);
+                        p.number(leading, &caption.number, ink);
+                        if desk.settings.activity {
+                            p.activity(leading, desk.terms[&id].activity.mark());
+                        }
+                        let x = leading.right() + 9.;
+                        let title_w = p.text(
+                            Rect::new(x, b.y, right - x, b.h),
+                            &caption.title,
+                            13.5,
+                            W::MEDIUM,
+                            fg,
+                        );
+                        let detail_x = x + title_w + 10.;
+                        let detail = if caption.group.is_empty() {
+                            caption.detail
+                        } else {
+                            caption.group
+                        };
+                        p.text(
+                            Rect::new(detail_x, b.y, right - detail_x, b.h),
+                            &detail,
+                            13.,
+                            W::NORMAL,
+                            t.ink(0.66),
+                        );
+                    } else {
+                        let leading = Rect::new(b.x + 5., b.y, 26., b.h);
+                        p.icon(item.icon, leading, 16., muted);
+                        p.text(
+                            Rect::new(b.x + 35., b.y, right - b.x - 35., b.h),
+                            &item.title,
+                            13.5,
+                            W::MEDIUM,
+                            fg,
+                        );
+                    }
                     self.hit(Target::MenuItem(i), b);
                 }
             }

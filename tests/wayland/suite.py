@@ -143,6 +143,44 @@ def overview_filter(desk):
 
 
 @test
+def named_split_search(desk):
+    """Both forms of Go To can target a specific shell in a renamed split."""
+    app = desk.app("--tabs", "2")
+    left, other = app.launch()
+    app.press("ctrl+shift+r")
+    app.type("Build farm", enter=True)
+    app.press("ctrl+shift+d")
+    _, _, right = app.wait_shells(3)
+    app.wait_selected(right)
+    split = sizes([left, right])
+
+    app.press("ctrl+shift+k")
+    app.type("#01.1", enter=True)
+    app.wait_selected(left)
+    app.press("ctrl+shift+o")
+    app.type("#1.2", enter=True)
+    app.wait_selected(right)
+    app.press("alt+2")
+    app.wait_selected(other)
+    app.press("ctrl+shift+k")
+    app.type("build farm", enter=True)
+    app.wait_selected(left)
+    app.press("ctrl+shift+k")
+    app.type(f"pane-{right.pane}", enter=True)
+    app.wait_selected(right)
+    desk.until("the original split dimensions", lambda: sizes([left, right]) == split)
+
+    # After a split moves into its own tab it no longer has a dotted address.
+    app.press("ctrl+shift+y")
+    app.wait_selected(right)
+    app.press("ctrl+shift+k")
+    app.type("#1.2", enter=True)
+    app.press("ctrl+a")
+    app.type("#1", enter=True)
+    app.expect_shell(left, where="after moving the other pane away")
+
+
+@test
 def native_popout_and_dock(desk):
     """Ctrl+Alt+Enter moves a running shell to a floating window and back."""
     app = desk.app("--tabs", "2")
@@ -513,6 +551,34 @@ def prompt_marks_and_output(desk):
     app.press("ctrl+shift+m", "ctrl+shift+Up", "ctrl+shift+Up", "ctrl+shift+Down", "shift+v", "y")
     desk.until("the last command's prompt", lambda: desk.clipboard() == f"$ {last}\n")
     app.expect_shell(shell, where="after jumping to shell prompts")
+
+
+@test
+def live_status_filter(desk):
+    """A command may fail after the filter has opened. The new result must be selected."""
+    app = desk.app("--tabs", "2")
+    job, other = app.launch()
+    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/multi-term.bash"
+    (desk.dirs["home"] / "prompt.bash").write_bytes(snippet.read_bytes())
+    app.run("source ~/prompt.bash; echo ready > $MT_DIR/hooked")
+    app.wait_file("hooked")
+    app.run('until [[ -e $MT_DIR/go ]]; do sleep .025; done; false')
+    app.press("alt+2")
+    app.wait_selected(other)
+    app.press("ctrl+shift+o")
+    app.type("#failed")
+    app.wait_selected(other)
+    (app.dir / "go").touch()
+    app.wait_selected(job)
+    app.press("Return")
+    app.expect_shell(job, where="in the newly failed terminal")
+    app.press("alt+2")
+    app.wait_selected(other)
+    # A consumed failure shouldn't show up again when using the switcher.
+    app.press("ctrl+shift+k")
+    app.type("#failed", enter=True)
+    app.press("Escape")
+    app.expect_shell(other, where="after the failure was acknowledged")
 
 
 @test
