@@ -7,6 +7,7 @@
 //! request. A client sends nothing and the owner returns one byte once the UI
 //! has taken the request or the session has reported resource pressure. If
 //! the owner exits before answering, a launch can start the session itself.
+use crate::blueprint::Blueprint;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
@@ -35,6 +36,8 @@ Usage: multi-term [OPTIONS] [-- COMMAND [ARGS...]]
 
   -s, --session NAME   Start or reconnect to a named session (default main)
   -l, --list-sessions  Print the names of running sessions, one per line
+      --layout NAME    Start from a saved layout (session defaults to NAME)
+      --list-layouts   Print the names of saved layouts, one per line
   -d, --directory DIR  Initial working directory for a new session
   -t, --tabs N         Start a new session with N shells
   -o, --overview       Start in the live overview
@@ -43,6 +46,9 @@ Usage: multi-term [OPTIONS] [-- COMMAND [ARGS...]]
   -e, -- COMMAND ...   Run a program independently and return its exit status
   -V, --version        Print the version
   -h, --help           Show this message
+
+A layout opens fresh shells in its saved folders. If the session is running,
+the same command reconnects to it and leaves its terminals alone.
 
 Close the main window to detach. Reopen Multi Term to resume the same session.
 F1 shows commands. Ctrl+Shift+Q ends a session after confirmation.";
@@ -57,6 +63,7 @@ pub struct Options {
     pub name: String,
     pub directory: PathBuf,
     pub count: usize,
+    pub layout: Option<String>,
     pub overview: bool,
     pub ephemeral: bool,
     pub hold: bool,
@@ -67,6 +74,7 @@ pub struct Options {
 enum Action {
     Run(Options),
     List,
+    ListLayouts,
     Help,
     Version,
 }
@@ -77,6 +85,10 @@ impl Options {
             Action::Run(options) => return Ok(Some(options)),
             Action::List => sessions()
                 .context("Could not list sessions")?
+                .iter()
+                .map(|name| format!("{name}\n"))
+                .collect(),
+            Action::ListLayouts => Blueprint::names()?
                 .iter()
                 .map(|name| format!("{name}\n"))
                 .collect(),
@@ -98,9 +110,10 @@ fn text(value: OsString) -> Result<String> {
 }
 
 fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
-    let mut name = "main".to_owned();
+    let mut name = None;
     let mut directory = None;
-    let mut count = 1;
+    let mut count = None;
+    let mut layout = None;
     let mut overview = false;
     let mut ephemeral = false;
     let mut hold = false;
@@ -122,8 +135,15 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
         };
         match flag {
             b"-s" | b"--session" => {
-                name = text(value("a session name")?)?;
-                validate_name(&name)?;
+                let session = text(value("a session name")?)?;
+                validate_name(&session)?;
+                name = Some(session);
+            }
+            b"--layout" => {
+                ensure!(layout.is_none(), "Specify --layout only once");
+                let requested = text(value("a saved layout name")?)?;
+                Blueprint::validate_name(&requested)?;
+                layout = Some(requested);
             }
             b"-d" | b"--directory" => {
                 let dir = PathBuf::from(value("a directory")?);
@@ -132,11 +152,13 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
                 directory = Some(dir.canonicalize()?);
             }
             b"-t" | b"--tabs" => {
-                count = text(value("a number of tabs")?)?
-                    .parse()
-                    .ok()
-                    .filter(|n| (1..=128).contains(n))
-                    .context("Choose between 1 and 128 initial tabs")?;
+                count = Some(
+                    text(value("a number of tabs")?)?
+                        .parse()
+                        .ok()
+                        .filter(|n| (1..=128).contains(n))
+                        .context("Choose between 1 and 128 initial tabs")?,
+                );
             }
             b"-o" | b"--overview" => overview = true,
             b"--ephemeral" => ephemeral = true,
@@ -148,6 +170,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
                 break;
             }
             b"-l" | b"--list-sessions" if bytes == flag => return Ok(Action::List),
+            b"--list-layouts" if bytes == flag => return Ok(Action::ListLayouts),
             b"-h" | b"--help" if bytes == flag => return Ok(Action::Help),
             b"-V" | b"--version" if bytes == flag => return Ok(Action::Version),
             _ => bail!("Unknown option {}\n\n{HELP}", arg.display()),
@@ -162,6 +185,19 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
         !hold || !command.is_empty(),
         "Use --hold with -- COMMAND or -e COMMAND"
     );
+    if let Some(saved) = &layout {
+        ensure!(
+            directory.is_none() && count.is_none() && command.is_empty(),
+            "A saved layout supplies its own tabs and folders. Use --layout without --tabs, --directory or a command"
+        );
+        if name.is_none() {
+            if !ephemeral {
+                validate_name(saved)
+                    .context("Use -s with a shorter session name for this layout")?;
+            }
+            name = Some(saved.clone());
+        }
+    }
     let directory = match directory {
         Some(directory) => directory,
         // Only interactive launches can safely pick another starting location.
@@ -174,9 +210,10 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
             .unwrap_or_else(|| "/".into()),
     };
     Ok(Action::Run(Options {
-        name,
+        name: name.unwrap_or_else(|| "main".into()),
         directory,
-        count,
+        count: count.unwrap_or(1),
+        layout,
         overview,
         ephemeral,
         hold,
@@ -604,6 +641,7 @@ mod tests {
             name: name.into(),
             directory: "/tmp".into(),
             count: 1,
+            layout: None,
             overview: false,
             ephemeral: false,
             hold: false,
@@ -1046,6 +1084,30 @@ line
     }
 
     #[test]
+    fn a_layout_has_a_session_of_its_own_unless_overridden() {
+        let plain = run(&["--layout", "Local work", "-o"]);
+        assert_eq!(plain.name, "Local work");
+        assert_eq!(plain.layout.as_deref(), Some("Local work"));
+        assert!(!plain.ephemeral && plain.overview);
+        for args in [
+            ["--layout=Local work", "--session=other"],
+            ["--session=other", "--layout=Local work"],
+        ] {
+            let options = run(&args);
+            assert_eq!(options.layout.as_deref(), Some("Local work"));
+            assert_eq!(options.name, "other");
+        }
+        let long = "締".repeat(32);
+        assert!(parse(&["--layout", &long]).is_err());
+        assert_eq!(run(&["--layout", &long, "-s", "dev"]).name, "dev");
+        assert!(run(&["--ephemeral", "--layout", &long]).ephemeral);
+        assert!(matches!(
+            parse(&["--list-layouts"]).unwrap(),
+            Action::ListLayouts
+        ));
+    }
+
+    #[test]
     fn rejects_invalid_arguments() {
         for args in [
             &["-s"][..],
@@ -1061,6 +1123,15 @@ line
             &["--hold=yes", "--", "true"],
             &["--overview=yes"],
             &["--list-sessions=x"],
+            &["--list-layouts=x"],
+            &["--layout"],
+            &["--layout", ""],
+            &["--layout", "../other"],
+            &["--layout", "a", "--layout=b"],
+            &["--layout", "a", "-t", "1"],
+            &["-d", "/", "--layout", "a"],
+            &["--layout=a", "--", "echo"],
+            &["--layout=a", "-e", "ls"],
             &["--=x"],
             &["-s=x"],
             &["ls"],

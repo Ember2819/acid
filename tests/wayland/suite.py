@@ -6,6 +6,7 @@ on rendering: files written by the shells, their kernel terminal sizes, process
 identity, and the compositor's window tree.
 """
 import argparse
+import json
 import os
 import resource
 import signal
@@ -315,6 +316,98 @@ def layout_sheet(app, save):
 
 def layout_file(desk, name):
     return desk.dirs["state"] / "multi-term" / "layouts" / f"{name}.toml"
+
+
+def cli_layout(desk):
+    """A saved two-tab workspace with focus in the right pane of tab two."""
+    base = Path(tempfile.mkdtemp(prefix="Studio ", dir=desk.root))
+    test = base / "Tests"
+    test.mkdir()
+    path = layout_file(desk, base.name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"""schema = 1
+active = 1
+
+[[tabs]]
+active = 0
+nodes = [{{ pane = {json.dumps(str(base))} }}]
+
+[[tabs]]
+active = 1
+nodes = [
+    {{ columns = 0.35 }},
+    {{ pane = {json.dumps(str(base))} }},
+    {{ pane = {json.dumps(str(test))} }},
+]
+""")
+    return base, test, path
+
+
+@test
+def launch_layout_and_reconnect(desk):
+    """One shortcut opens a project, then reopens its live shells without replay."""
+    base, tests, path = cli_layout(desk)
+    name = base.name
+    check(name in desk.run([desk.binary, "--list-layouts"]).decode().splitlines(), "Layout missing")
+    app = desk.app(layout_session=name)
+    app.wait_main()
+    first, left, right = app.wait_shells(3)
+    app.wait_selected(right)
+    equal(app.expect_shell(right)["cwd"], str(tests), "Saved focus and folder")
+    desk.until("saved split ratio", lambda: 0.45 < left.size()[0] / right.size()[0] < 0.65)
+    app.press("ctrl+alt+Left")
+    equal(app.expect_shell(left)["cwd"], str(base), "Left folder")
+    app.press("alt+1")
+    app.wait_selected(first)
+    app.run("MARK=kept")
+    app.expect_shell(first, "kept")
+    app.press("ctrl+shift+b")
+    desk.until("detachment", lambda: not app.windows())
+    equal(desk.run([desk.binary, "--list-sessions"]).decode().splitlines(), [name], "Session name")
+    path.unlink()  # Attaching must not depend on the template still existing.
+    desk.run(app.args)
+    app.wait_main()
+    app.wait_selected(first)
+    equal(app.shells(), [first, left, right], "Reconnecting never adds shells")
+    app.expect_shell(first, "kept")
+
+
+@test
+def launch_layout_with_a_separate_session(desk):
+    """Two independent sessions can start from the same layout, including in overview."""
+    base, _, _ = cli_layout(desk)
+    a = desk.app("--layout", base.name)
+    a.wait_main()
+    first_batch = a.wait_shells(3)
+    a.press("ctrl+shift+b")
+    desk.until("first session detached", lambda: not a.windows())
+    b = desk.app("--overview", f"--layout={base.name}")
+    b.wait_main()
+    new = b.wait_shells(3)
+    b.press("Escape")
+    b.wait_selected(new[-1])
+    b.expect_shell(new[-1])
+    equal(set(desk.run([desk.binary, "--list-sessions"]).decode().splitlines()), {a.name, b.name},
+          "List separate sessions")
+    equal(a.shells(), first_batch, "Launching a copy affected the original")
+    check(not set(new).intersection(first_batch), "Two sessions somehow share a shell")
+
+
+@test
+def launch_layout_fails_cleanly(desk):
+    """Validate every directory before starting even the first shell."""
+    base, tests, path = cli_layout(desk)
+    tests.rmdir()
+    for kind in ("missing directory", "invalid layout", "missing layout"):
+        if kind == "invalid layout":
+            path.write_text("schema = 0\n")
+        if kind == "missing layout":
+            path.unlink()
+        app = desk.app("--layout", base.name)
+        desk.until("a startup error", lambda: app.process.poll() is not None)
+        equal(app.process.returncode, 1, kind)
+        equal(list(app.dir.glob("shell-*")), [], "Partial startup")
+        equal(app.windows(), [], "Window left by a failed launch")
 
 
 @test

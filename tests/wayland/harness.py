@@ -439,16 +439,18 @@ MODIFIERS = ("ctrl", "shift", "alt")
 class App:
     """One Multi Term session with a name no other session has."""
 
-    def __init__(self, desktop, *args, command=None, attach_keyboard=True, trace=False):
+    def __init__(self, desktop, *args, command=None, attach_keyboard=True, trace=False, layout_session=None):
         self.desk = desktop
-        self.name = f"test-{secrets.token_hex(6)}"
-        self.dir = desktop.root / self.name
+        tag = f"test-{secrets.token_hex(6)}"
+        self.name = layout_session or tag
+        self.dir = desktop.root / tag
         self.dir.mkdir(mode=0o700)
-        self.log = f"{self.name}.log"
+        self.log = f"{tag}.log"
         self.env = desktop.env | {"MT_DIR": str(self.dir)}
         if trace:
             self.env["WAYLAND_DEBUG"] = "client"
-        self.args = [desktop.binary, "--session", self.name, *args]
+        flag = "--layout" if layout_session else "--session"
+        self.args = [desktop.binary, flag, self.name, *args]
         if attach_keyboard:
             desktop.attach_keyboard()
         self.process = desktop.spawn(self.args + (command or []), log=self.log, env=self.env)

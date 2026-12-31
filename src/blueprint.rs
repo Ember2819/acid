@@ -118,6 +118,13 @@ impl Blueprint {
         self.save_in(&directory()?, name, confirmed)
     }
 
+    pub fn validate_name(name: &str) -> Result<()> {
+        if let Some(error) = name_error(name) {
+            bail!(error);
+        }
+        Ok(())
+    }
+
     /// Every saved layout's name, in alphabetical order. The files aren't opened, so
     /// loading one can still fail.
     pub fn names() -> Result<Vec<String>> {
@@ -417,9 +424,7 @@ fn name_error(name: &str) -> Option<&'static str> {
 }
 
 fn file(dir: &Path, name: &str) -> Result<PathBuf> {
-    if let Some(error) = name_error(name) {
-        bail!(error);
-    }
+    Blueprint::validate_name(name)?;
     Ok(dir.join(format!("{name}.toml")))
 }
 

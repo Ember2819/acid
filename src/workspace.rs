@@ -15,6 +15,7 @@ use gpui::{AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, Win
 
 use crate::{
     bindings::Bindings,
+    blueprint::Blueprint,
     launch::Options,
     layout::{Axis, Id, Layout},
     paint::{Fonts, Metrics},
@@ -116,11 +117,18 @@ impl Workspace {
             alert: None,
             file_error: alert,
         };
-        for i in 0..opts.count {
-            let cmd = if i == 0 { opts.command.as_slice() } else { &[] };
-            desk.add(None, cmd)?;
+        if let Some(name) = opts.layout {
+            // The session is new and has no window yet. Use the same validation,
+            // shell staging and failure cleanup as the in-app layout picker.
+            let stage = desk.stage_layout(Blueprint::load(&name)?, Default::default());
+            desk.append_layout(stage()?);
+        } else {
+            for i in 0..opts.count {
+                let cmd = if i == 0 { opts.command.as_slice() } else { &[] };
+                desk.add(None, cmd)?;
+            }
+            desk.layout.index = 0;
         }
-        desk.layout.index = 0;
         let workspace = cx.new(|cx: &mut Context<Self>| {
             Previews::listen(results, cx);
             cx.spawn(async move |weak, cx| {
