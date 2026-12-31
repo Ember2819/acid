@@ -45,6 +45,14 @@ const MAX_INTERMEDIATES: usize = 2;
 const MAX_OSC_PARAMS: usize = 16;
 const MAX_OSC_RAW: usize = 1024;
 
+/// Longest OSC accepted with the `std` feature (8MiB), enough for 6MiB of clipboard text.
+#[cfg(feature = "std")]
+const MAX_OSC_LEN: usize = 0x80_0000;
+
+/// OSC buffer capacity kept for the next sequence with the `std` feature.
+#[cfg(feature = "std")]
+const KEEP_OSC_CAPACITY: usize = 0x1_0000;
+
 /// Parser for raw _VTE_ protocol which delegates actions to a [`Perform`]
 ///
 /// [`Perform`]: trait.Perform.html
@@ -179,6 +187,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             State::Escape => self.advance_esc(performer, byte),
             State::EscapeIntermediate => self.advance_esc_intermediate(performer, byte),
             State::OscString => self.advance_osc_string(performer, byte),
+            State::OscIgnore => self.advance_osc_ignore(performer, byte),
             State::SosPmApcString => self.anywhere(performer, byte),
             State::Ground => unreachable!(),
         }
@@ -422,15 +431,22 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 self.state = State::Escape
             },
             0x3B => {
-                #[cfg(not(feature = "std"))]
-                {
-                    if self.osc_raw.is_full() {
-                        return;
-                    }
+                // The last parameter takes the rest of the string, semicolons included.
+                if self.osc_num_params == MAX_OSC_PARAMS - 1 {
+                    self.action_osc_put(performer, byte)
+                } else {
+                    self.action_osc_put_param()
                 }
-                self.action_osc_put_param()
             },
-            _ => self.action_osc_put(byte),
+            _ => self.action_osc_put(performer, byte),
+        }
+    }
+
+    #[inline(always)]
+    fn advance_osc_ignore<P: Perform>(&mut self, performer: &mut P, byte: u8) {
+        match byte {
+            0x07 => self.state = State::Ground,
+            _ => self.anywhere(performer, byte),
         }
     }
 
@@ -526,9 +542,6 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             // First param is special - 0 to current byte index.
             0 => self.osc_params[param_idx] = (0, idx),
 
-            // Only process up to MAX_OSC_PARAMS.
-            MAX_OSC_PARAMS => return,
-
             // All other params depend on previous indexing.
             _ => {
                 let prev = self.osc_params[param_idx - 1];
@@ -541,20 +554,33 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     }
 
     #[inline(always)]
-    fn action_osc_put(&mut self, byte: u8) {
+    fn action_osc_put<P: Perform>(&mut self, performer: &mut P, byte: u8) {
+        #[cfg(feature = "std")]
+        let full = self.osc_raw.len() == MAX_OSC_LEN;
         #[cfg(not(feature = "std"))]
-        {
-            if self.osc_raw.is_full() {
-                return;
-            }
+        let full = self.osc_raw.is_full();
+        if full {
+            return self.osc_overflow(performer);
         }
         self.osc_raw.push(byte);
+    }
+
+    /// Drop an OSC that is too long, and ignore the rest of it.
+    #[cold]
+    fn osc_overflow<P: Perform>(&mut self, performer: &mut P) {
+        let command = if self.osc_num_params == 0 { 0 } else { self.osc_params[0].1 };
+        performer.osc_ignored(&self.osc_raw[..command]);
+        self.osc_raw = Default::default();
+        self.osc_num_params = 0;
+        self.state = State::OscIgnore;
     }
 
     fn osc_end<P: Perform>(&mut self, performer: &mut P, byte: u8) {
         self.action_osc_put_param();
         self.osc_dispatch(performer, byte);
         self.osc_raw.clear();
+        #[cfg(feature = "std")]
+        self.osc_raw.shrink_to(KEEP_OSC_CAPACITY);
         self.osc_num_params = 0;
     }
 
@@ -743,6 +769,7 @@ enum State {
     Escape,
     EscapeIntermediate,
     OscString,
+    OscIgnore,
     SosPmApcString,
     #[default]
     Ground,
@@ -789,7 +816,14 @@ pub trait Perform {
     fn unhook(&mut self) {}
 
     /// Dispatch an operating system command.
+    ///
+    /// At most 16 parameters are split. The last of these holds the rest of the
+    /// command, including any further semicolons.
     fn osc_dispatch(&mut self, _params: &[&[u8]], _bell_terminated: bool) {}
+
+    /// Called instead of `osc_dispatch` when an operating system command is too
+    /// long, with its first parameter. The rest of the command is discarded.
+    fn osc_ignored(&mut self, _command: &[u8]) {}
 
     /// A final character has arrived for a CSI sequence
     ///
@@ -850,6 +884,7 @@ mod tests {
     #[derive(Debug, PartialEq, Eq)]
     enum Sequence {
         Osc(Vec<Vec<u8>>, bool),
+        OscIgnored(Vec<u8>),
         Csi(Vec<Vec<u16>>, Vec<u8>, bool, char),
         Esc(Vec<u8>, bool, u8),
         DcsHook(Vec<Vec<u16>>, Vec<u8>, bool, char),
@@ -863,6 +898,10 @@ mod tests {
         fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
             let params = params.iter().map(|p| p.to_vec()).collect();
             self.dispatched.push(Sequence::Osc(params, bell_terminated));
+        }
+
+        fn osc_ignored(&mut self, command: &[u8]) {
+            self.dispatched.push(Sequence::OscIgnored(command.to_vec()));
         }
 
         fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, c: char) {
@@ -944,10 +983,100 @@ mod tests {
         match &dispatcher.dispatched[0] {
             Sequence::Osc(params, _) => {
                 assert_eq!(params.len(), MAX_OSC_PARAMS);
+                let (rest, params) = params.split_last().unwrap();
                 assert!(params.iter().all(Vec::is_empty));
+                assert_eq!(rest, &vec![b';'; params::MAX_PARAMS + 1 - params.len()]);
             },
             _ => panic!("expected osc sequence"),
         }
+    }
+
+    #[test]
+    fn osc_params_keep_every_semicolon() {
+        for semicolons in 0..40 {
+            let command = (0..=semicolons).map(|i| format!("{i}")).collect::<Vec<_>>().join(";");
+            let input = format!("\x1b]{command}\x07\x1b]2;x\x07");
+
+            // Whole, and one byte at a time.
+            for chunk in [input.len(), 1] {
+                let mut dispatcher = Dispatcher::default();
+                let mut parser = Parser::new();
+                for bytes in input.as_bytes().chunks(chunk) {
+                    parser.advance(&mut dispatcher, bytes);
+                }
+
+                let next = Sequence::Osc(vec![b"2".to_vec(), b"x".to_vec()], true);
+                assert_eq!(dispatcher.dispatched.len(), 2);
+                assert_eq!(dispatcher.dispatched[1], next);
+                match &dispatcher.dispatched[0] {
+                    Sequence::Osc(params, true) => {
+                        assert_eq!(params.len(), (semicolons + 1).min(MAX_OSC_PARAMS));
+                        assert_eq!(params.join(&b';'), command.as_bytes());
+                    },
+                    _ => panic!("expected osc sequence"),
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn osc_length_limit() {
+        // Text, and separators, which only take up space in the last parameter.
+        for (fill, uncounted) in [(b'a', 0), (b';', MAX_OSC_PARAMS - 2)] {
+            for end in ["\x07", "\x1b\\", "\x18"] {
+                for excess in [0, 1, 100_000] {
+                    let mut dispatcher = Dispatcher::default();
+                    let mut parser = Parser::new();
+                    let fill = vec![fill; MAX_OSC_LEN - 1 + uncounted + excess];
+                    parser.advance(&mut dispatcher, b"\x1b]8;");
+                    parser.advance(&mut dispatcher, &fill);
+                    assert!(parser.osc_raw.capacity() <= MAX_OSC_LEN);
+                    if excess > 0 {
+                        assert_eq!(parser.osc_raw.capacity(), 0);
+                    }
+                    parser.advance(&mut dispatcher, end.as_bytes());
+                    assert!(parser.osc_raw.capacity() <= KEEP_OSC_CAPACITY);
+                    parser.advance(&mut dispatcher, b"z\x1b]2;x\x07");
+
+                    let mut sequences = dispatcher.dispatched.into_iter();
+                    match sequences.next() {
+                        Some(Sequence::Osc(params, bell)) => {
+                            assert_eq!((excess, bell), (0, end == "\x07"));
+                            assert_eq!(params[1..].join(&b';'), fill);
+                        },
+                        Some(Sequence::OscIgnored(command)) => {
+                            assert!(excess > 0);
+                            assert_eq!(command, b"8");
+                        },
+                        _ => panic!("expected osc sequence"),
+                    }
+                    match end {
+                        "\x07" => (),
+                        "\x1b\\" => {
+                            let st = Sequence::Esc(vec![], false, b'\\');
+                            assert_eq!(sequences.next(), Some(st));
+                        },
+                        _ => {
+                            let execute = Sequence::Execute(end.as_bytes()[0]);
+                            assert_eq!(sequences.next(), Some(execute));
+                        },
+                    }
+                    let next = Sequence::Osc(vec![b"2".to_vec(), b"x".to_vec()], true);
+                    assert_eq!(sequences.next(), Some(Sequence::Print('z')));
+                    assert_eq!(sequences.next(), Some(next));
+                    assert_eq!(sequences.next(), None);
+                }
+            }
+        }
+
+        // The command itself is too long.
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+        parser.advance(&mut dispatcher, b"\x1b]");
+        parser.advance(&mut dispatcher, &vec![b'8'; MAX_OSC_LEN + 1]);
+        parser.advance(&mut dispatcher, b";\x07");
+        assert_eq!(dispatcher.dispatched, [Sequence::OscIgnored(vec![])]);
     }
 
     #[test]
@@ -1035,16 +1164,14 @@ mod tests {
 
         assert_eq!(dispatcher.dispatched.len(), 1);
         match &dispatcher.dispatched[0] {
+            #[cfg(feature = "std")]
             Sequence::Osc(params, _) => {
                 assert_eq!(params.len(), 2);
                 assert_eq!(params[0], b"52");
-
-                #[cfg(feature = "std")]
                 assert_eq!(params[1].len(), NUM_BYTES + INPUT_END.len());
-
-                #[cfg(not(feature = "std"))]
-                assert_eq!(params[1].len(), MAX_OSC_RAW - params[0].len());
             },
+            #[cfg(not(feature = "std"))]
+            Sequence::OscIgnored(command) => assert_eq!(command, b"52"),
             _ => panic!("expected osc sequence"),
         }
     }
@@ -1345,21 +1472,16 @@ mod tests {
         // Exceed max buffer size
         parser.advance(&mut dispatcher, &[b'a'; NUM_BYTES]);
 
-        // Terminate escape for dispatch
+        // Do not dispatch a partial clipboard. The next OSC must survive.
         parser.advance(&mut dispatcher, INPUT_END);
-
-        assert_eq!(dispatcher.dispatched.len(), 1);
-        match &dispatcher.dispatched[0] {
-            Sequence::Osc(params, _) => {
-                assert_eq!(params.len(), 2);
-                assert_eq!(params[0], b"52");
-                assert_eq!(params[1].len(), OSC_BUFFER_SIZE - params[0].len());
-                for item in params[1].iter() {
-                    assert_eq!(*item, b'a');
-                }
-            },
-            _ => panic!("expected osc sequence"),
-        }
+        parser.advance(&mut dispatcher, b"\x1b]8;;a\x07");
+        assert_eq!(
+            dispatcher.dispatched,
+            [
+                Sequence::OscIgnored(b"52".to_vec()),
+                Sequence::Osc(vec![b"8".to_vec(), vec![], b"a".to_vec()], true)
+            ]
+        );
     }
 
     #[cfg(not(feature = "std"))]

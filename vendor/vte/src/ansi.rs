@@ -38,6 +38,12 @@ const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
 /// Maximum number of bytes read in one synchronized update (2MiB).
 const SYNC_BUFFER_SIZE: usize = 0x20_0000;
 
+/// Longest title kept, in bytes. The title stack can hold thousands of copies.
+const MAX_TITLE_LEN: usize = 4096;
+
+/// Longest hyperlink kept, in bytes, with its parameters. Every cell can hold its own.
+const MAX_HYPERLINK_LEN: usize = 0x4000;
+
 /// Number of bytes in the BSU/ESU CSI sequences.
 const SYNC_ESCAPE_LEN: usize = 8;
 
@@ -51,7 +57,8 @@ const ESU_CSI: [u8; SYNC_ESCAPE_LEN] = *b"\x1b[?2026l";
 pub struct Hyperlink {
     /// Identifier for the given hyperlink.
     pub id: Option<String>,
-    /// Resource identifier of the hyperlink.
+    /// Resource identifier of the hyperlink. Empty if it was too long or not UTF-8, so that the
+    /// text is still known to be a link, but one that leads nowhere.
     pub uri: String,
 }
 
@@ -189,28 +196,29 @@ fn xparse_color(color: &[u8]) -> Option<Rgb> {
 
 /// Parse colors in `rgb:r(rrr)/g(ggg)/b(bbb)` format.
 fn parse_rgb_color(color: &[u8]) -> Option<Rgb> {
-    let colors = str::from_utf8(color).ok()?.split('/').collect::<Vec<_>>();
+    let mut colors = str::from_utf8(color).ok()?.split('/');
 
-    if colors.len() != 3 {
-        return None;
-    }
-
-    // Scale values instead of filling with `0`s.
+    // Scale values instead of filling with zeros.
     let scale = |input: &str| {
-        if input.len() > 4 {
-            None
-        } else {
-            let max = u32::pow(16, input.len() as u32) - 1;
-            let value = u32::from_str_radix(input, 16).ok()?;
-            Some((255 * value / max) as u8)
+        if !(1..=4).contains(&input.len()) || !input.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+            return None;
         }
+        let max = 16u32.pow(input.len() as u32) - 1;
+        let value = u32::from_str_radix(input, 16).ok()?;
+        Some((255 * value / max) as u8)
     };
 
-    Some(Rgb { r: scale(colors[0])?, g: scale(colors[1])?, b: scale(colors[2])? })
+    let rgb =
+        Rgb { r: scale(colors.next()?)?, g: scale(colors.next()?)?, b: scale(colors.next()?)? };
+    colors.next().is_none().then_some(rgb)
 }
 
 /// Parse colors in `#r(rrr)g(ggg)b(bbb)` format.
 fn parse_legacy_color(color: &[u8]) -> Option<Rgb> {
+    // Each of the three components has the same width, from one to four digits.
+    if !matches!(color.len(), 3 | 6 | 9 | 12) || !color.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
     let item_len = color.len() / 3;
 
     // Truncate/Fill to two byte precision.
@@ -243,6 +251,11 @@ fn parse_number(input: &[u8]) -> Option<u8> {
 fn parse_exit_code(input: &[u8]) -> Option<i32> {
     // Unlike the standard library, do not accept a plus sign.
     str::from_utf8(input).ok().filter(|code| !code.starts_with('+'))?.parse().ok()
+}
+
+/// Split the rest of an OSC, which the parser leaves in the last parameter.
+fn osc_options<'a>(params: &'a [&'a [u8]]) -> impl Iterator<Item = &'a [u8]> + Clone {
+    params.iter().flat_map(|param| param.split(|&b| b == b';'))
 }
 
 /// Internal state for VTE processor.
@@ -1355,15 +1368,22 @@ where
         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
 
         fn unhandled(params: &[&[u8]]) {
+            if !log::log_enabled!(log::Level::Debug) {
+                return;
+            }
+
             let mut buf = String::new();
             for items in params {
                 buf.push('[');
-                for item in *items {
+                for item in items.iter().take(64) {
                     let _ = write!(buf, "{:?}", *item as char);
+                }
+                if items.len() > 64 {
+                    buf.push_str("...");
                 }
                 buf.push_str("],");
             }
-            debug!("[unhandled osc_dispatch]: [{}] at line {}", &buf, line!());
+            debug!("[unhandled osc_dispatch]: [{}] at line {}", buf, line!());
         }
 
         if params.is_empty() || params[0].is_empty() {
@@ -1374,13 +1394,31 @@ where
             // Set window title.
             b"0" | b"2" => {
                 if params.len() >= 2 {
-                    let title = params[1..]
-                        .iter()
-                        .flat_map(|x| str::from_utf8(x))
-                        .collect::<Vec<&str>>()
-                        .join(";")
-                        .trim()
-                        .to_owned();
+                    // Copy only the visible prefix, even for a very long final field.
+                    let mut title = String::new();
+                    for (i, param) in params[1..].iter().enumerate() {
+                        if i > 0 {
+                            title.push(';');
+                        }
+                        if let Ok(mut part) = str::from_utf8(param) {
+                            if i == 0 {
+                                part = part.trim_start();
+                            }
+                            let available = MAX_TITLE_LEN - title.len();
+                            let mut end = part.len().min(available);
+                            while !part.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            title.push_str(&part[..end]);
+                            if end != part.len() {
+                                break;
+                            }
+                        }
+                        if title.len() >= MAX_TITLE_LEN {
+                            break;
+                        }
+                    }
+                    title.truncate(title.trim_end().len());
                     self.handler.set_title(Some(title));
                     return;
                 }
@@ -1389,28 +1427,33 @@ where
 
             // Set color index.
             b"4" => {
-                if params.len() <= 1 || params.len() % 2 == 0 {
-                    unhandled(params);
-                    return;
+                let mut options = osc_options(&params[1..]);
+                // One palette per sequence. Check the count before changing any colors.
+                let len = options.clone().take(513).count();
+                if !(2..=512).contains(&len) || len % 2 != 0 {
+                    return unhandled(params);
                 }
 
-                for chunk in params[1..].chunks(2) {
-                    let index = match parse_number(chunk[0]) {
+                let mut valid = true;
+                while let (Some(index), Some(value)) = (options.next(), options.next()) {
+                    let index = match parse_number(index) {
                         Some(index) => index,
                         None => {
-                            unhandled(params);
+                            valid = false;
                             continue;
                         },
                     };
-
-                    if let Some(c) = xparse_color(chunk[1]) {
+                    if let Some(c) = xparse_color(value) {
                         self.handler.set_color(index as usize, c);
-                    } else if chunk[1] == b"?" {
+                    } else if value == b"?" {
                         let prefix = alloc::format!("4;{index}");
                         self.handler.dynamic_color_sequence(prefix, index as usize, terminator);
                     } else {
-                        unhandled(params);
+                        valid = false;
                     }
+                }
+                if !valid {
+                    unhandled(params);
                 }
             },
 
@@ -1421,17 +1464,21 @@ where
                 // NOTE: The escape sequence is of form 'OSC 8 ; params ; URI ST', where
                 // URI is URL-encoded. However `;` is a special character and might be
                 // passed as is, thus we need to rebuild the URI.
-                let mut uri = str::from_utf8(params[2]).unwrap_or_default().to_string();
-                for param in params[3..].iter() {
-                    uri.push(';');
-                    uri.push_str(str::from_utf8(param).unwrap_or_default());
+                let fields = &params[2..];
+                if fields.len() == 1 && fields[0].is_empty() {
+                    return self.handler.set_hyperlink(None);
                 }
 
-                // The OSC 8 escape sequence must be stopped when getting an empty `uri`.
-                if uri.is_empty() {
-                    self.handler.set_hyperlink(None);
-                    return;
+                // A prefix can be a different URL. Check before allocating, then keep it all
+                // or leave a non-clickable marker, even if the label looks like another URL.
+                let len = fields.iter().map(|field| field.len()).sum::<usize>() + fields.len() - 1;
+                if link_params.len() + len > MAX_HYPERLINK_LEN {
+                    return self.osc_ignored(params[0]);
                 }
+                let uri = match String::from_utf8(fields.join(&b';')) {
+                    Ok(uri) => uri,
+                    Err(_) => return self.osc_ignored(params[0]),
+                };
 
                 // Link parameters are in format of `key1=value1:key2=value2`. Currently only
                 // key `id` is defined.
@@ -1528,11 +1575,19 @@ where
                 }
 
                 // Reset color indexes given as parameters.
-                for param in &params[1..] {
+                let mut valid = true;
+                let options = osc_options(&params[1..]);
+                if options.clone().nth(256).is_some() {
+                    return unhandled(params);
+                }
+                for param in options {
                     match parse_number(param) {
                         Some(index) => self.handler.reset_color(index as usize),
-                        None => unhandled(params),
+                        None => valid = false,
                     }
+                }
+                if !valid {
+                    unhandled(params);
                 }
             },
 
@@ -1545,7 +1600,8 @@ where
                 let mark = match params.get(1).copied() {
                     // Right-hand and continuation prompts belong to the prompt before them.
                     Some(b"A" | b"N" | b"P")
-                        if params[2..].iter().all(|o| !o.starts_with(b"k=") || *o == b"k=i") =>
+                        if osc_options(&params[2..])
+                            .all(|o| !o.starts_with(b"k=") || o == b"k=i") =>
                     {
                         SemanticPrompt::PromptStart
                     },
@@ -1569,6 +1625,14 @@ where
             b"112" => self.handler.reset_color(NamedColor::Cursor as usize),
 
             _ => unhandled(params),
+        }
+    }
+
+    #[inline]
+    fn osc_ignored(&mut self, command: &[u8]) {
+        // The text that follows belongs to neither the previous link nor its own.
+        if command == b"8" {
+            self.handler.set_hyperlink(Some(Hyperlink { id: None, uri: String::new() }));
         }
     }
 
@@ -2095,10 +2159,21 @@ mod tests {
         identity_reported: bool,
         color: Option<Rgb>,
         reset_colors: Vec<usize>,
+        palette: Vec<(usize, Option<Rgb>)>,
         prompts: Vec<(SemanticPrompt, Option<i32>)>,
+        titles: Vec<Option<String>>,
+        links: Vec<Option<Hyperlink>>,
     }
 
     impl Handler for MockHandler {
+        fn set_title(&mut self, title: Option<String>) {
+            self.titles.push(title);
+        }
+
+        fn set_hyperlink(&mut self, link: Option<Hyperlink>) {
+            self.links.push(link);
+        }
+
         fn semantic_prompt(&mut self, mark: SemanticPrompt, exit_code: Option<i32>) {
             self.prompts.push((mark, exit_code));
         }
@@ -2124,8 +2199,14 @@ mod tests {
             *self = Self::default();
         }
 
-        fn set_color(&mut self, _: usize, c: Rgb) {
+        fn set_color(&mut self, index: usize, c: Rgb) {
             self.color = Some(c);
+            self.palette.push((index, Some(c)));
+        }
+
+        fn dynamic_color_sequence(&mut self, prefix: String, index: usize, _: &str) {
+            assert_eq!(prefix, format!("4;{index}"));
+            self.palette.push((index, None));
         }
 
         fn reset_color(&mut self, index: usize) {
@@ -2142,7 +2223,10 @@ mod tests {
                 identity_reported: false,
                 color: None,
                 reset_colors: Vec::new(),
+                palette: Vec::new(),
                 prompts: Vec::new(),
+                titles: Vec::new(),
+                links: Vec::new(),
             }
         }
     }
@@ -2413,6 +2497,173 @@ mod tests {
                 (SemanticPrompt::PromptStart, None),
             ]
         );
+    }
+
+    fn parse(bytes: impl AsRef<[u8]>) -> MockHandler {
+        let mut handler = MockHandler::default();
+        #[cfg(feature = "std")]
+        Processor::<TestSyncHandler>::new().advance(&mut handler, bytes.as_ref());
+        #[cfg(not(feature = "std"))]
+        {
+            // Give the fixed-size parser room to reach the ANSI layer's limits.
+            let mut parser = crate::Parser::<{ 2 * MAX_HYPERLINK_LEN }>::new_with_size();
+            let mut state = ProcessorState::<TestSyncHandler>::default();
+            parser.advance(&mut Performer::new(&mut state, &mut handler), bytes.as_ref());
+        }
+        handler
+    }
+
+    /// Text with this many semicolons, each followed by a different number.
+    fn semicolons(count: usize) -> String {
+        (1..=count).map(|i| format!(";{i}")).collect()
+    }
+
+    #[test]
+    fn parse_osc8_semicolons() {
+        for count in 0..40 {
+            for tail in ["", ";", ";;"] {
+                for end in ["\x07", "\x1b\\"] {
+                    let uri = format!("https://a.com/{}{tail}", semicolons(count));
+                    let id = Some("x".to_owned());
+                    let links = parse(format!("\x1b]8;a=b:id=x;{uri}{end}t\x1b]8;;{end}")).links;
+                    assert_eq!(links, [Some(Hyperlink { id, uri }), None]);
+                }
+            }
+        }
+
+        // Only separators are still a URI, unlike none at all.
+        let links = parse(format!("\x1b]8;;{}\x07", ";".repeat(20))).links;
+        assert_eq!(links, [Some(Hyperlink { id: None, uri: ";".repeat(20) })]);
+    }
+
+    #[test]
+    fn parse_osc8_unusable() {
+        let nowhere = || Some(Hyperlink { id: None, uri: String::new() });
+
+        // Never keep only the readable parts.
+        for uri in [&b"\xff"[..], b"https://a.com/;\xff;b", b"https://a.com/;;;;;;;;;;;;;;;;\xff"] {
+            let links = parse([b"\x1b]8;;", uri, b"\x07"].concat()).links;
+            assert_eq!(links, [nowhere()]);
+        }
+
+        let uri = "a".repeat(MAX_HYPERLINK_LEN - 4);
+        let link = Some(Hyperlink { id: Some("x".into()), uri: uri.clone() });
+        assert_eq!(parse(format!("\x1b]8;id=x;{uri}\x07")).links, [link]);
+        assert_eq!(parse(format!("\x1b]8;id=xy;{uri}\x07")).links, [nowhere()]);
+        assert_eq!(parse(format!("\x1b]8;id=x;{uri}a\x07")).links, [nowhere()]);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn overlong_osc_is_not_applied() {
+        let long = "a".repeat(crate::MAX_OSC_LEN);
+
+        // The text after an ignored link does not belong to the link before it.
+        let handler = parse(format!("\x1b]8;;b\x07\x1b]8;;{long}\x07\x1b]8;;\x07"));
+        let link = |uri: &str| Some(Hyperlink { id: None, uri: uri.into() });
+        assert_eq!(handler.links, [link("b"), link(""), None]);
+
+        let handler = parse(format!("\x1b]2;{long}\x07\x1b]133;A;{long}\x07\x1b]104;{long}\x07"));
+        assert!(handler.links.is_empty() && handler.titles.is_empty());
+        assert!(handler.prompts.is_empty() && handler.reset_colors.is_empty());
+    }
+
+    #[test]
+    fn parse_title_semicolons() {
+        for command in [0, 2] {
+            for count in 0..40 {
+                let title = format!("a{} b;;c", semicolons(count));
+                let titles = parse(format!("\x1b]{command};  {title} \x07")).titles;
+                assert_eq!(titles, [Some(title)]);
+            }
+        }
+    }
+
+    #[test]
+    fn long_titles_are_cut_between_characters() {
+        for (text, kept) in [("a", 4096), ("é", 4096), ("漢", 4095), ("🦀", 4096)] {
+            let titles = parse(format!("\x1b]2;{}\x07", text.repeat(5000))).titles;
+            assert_eq!(titles, [Some(text.repeat(kept / text.len()))]);
+        }
+    }
+
+    #[test]
+    fn parse_osc133_many_options() {
+        for count in 0..40 {
+            let options = semicolons(count);
+            for (mark, expected) in [
+                ("A", Some((SemanticPrompt::PromptStart, None))),
+                ("C", Some((SemanticPrompt::OutputStart, None))),
+                ("D;3", Some((SemanticPrompt::OutputEnd, Some(3)))),
+            ] {
+                let prompts = parse(format!("\x1b]133;{mark}{options};k=i;x\x07")).prompts;
+                assert_eq!(prompts, Vec::from_iter(expected));
+            }
+
+            // A secondary prompt, wherever the option is.
+            let prompts = parse(format!("\x1b]133;A{options};k=s;x\x07")).prompts;
+            assert_eq!(prompts, []);
+        }
+    }
+
+    #[test]
+    fn parse_osc104_many_colors() {
+        for count in 1..40 {
+            let colors = parse(format!("\x1b]104{}\x07", semicolons(count))).reset_colors;
+            assert_eq!(colors, Vec::from_iter(1..=count));
+        }
+    }
+
+    #[test]
+    fn parse_osc4_full_palette() {
+        for n in [1, 7, 8, 9, 23, 255, 256, 257, 258] {
+            let mut input = String::from("\x1b]4");
+            let mut expected = Vec::new();
+            let mut reset = String::from("\x1b]104");
+            for i in 0..n {
+                let index = i % 256;
+                write!(reset, ";{index}").unwrap();
+                if i % 3 == 0 {
+                    write!(input, ";{index};?").unwrap();
+                    expected.push((index, None));
+                } else {
+                    write!(input, ";{index};#{index:02x}21ff").unwrap();
+                    expected.push((index, Some(Rgb { r: index as u8, g: 33, b: 255 })));
+                }
+            }
+            assert!(parse(format!("{input};0\x07")).palette.is_empty());
+            if n > 256 {
+                expected.clear();
+            }
+            assert_eq!(parse(format!("{input}\x07")).palette, expected);
+            let colors: Vec<_> = expected.iter().map(|c| c.0).collect();
+            assert_eq!(parse(format!("{reset}\x07")).reset_colors, colors);
+        }
+    }
+
+    #[test]
+    fn malformed_palette_entries_do_not_disturb_their_neighbors() {
+        for bad in [
+            "#ffff",
+            "#0000000",
+            "#+00",
+            "#000000000000000000000000000000000000000000000000000",
+            "rgb:1/2/3/4",
+            "rgb:1/+1/2",
+            "rgb:12345/6/7",
+        ] {
+            let handler = parse(format!("\x1b]4;5;?;27;{bad};253;?\x1b\\"));
+            assert_eq!(handler.palette, [(5, None), (253, None)]);
+        }
+    }
+
+    #[test]
+    fn title_ends_at_a_separator_or_multibyte_boundary() {
+        let kept = "a".repeat(MAX_TITLE_LEN - 1);
+        for (tail, expected) in [(";a;b", ";"), (";🦀", ";"), ("🦀;a", ""), ("   ", "")] {
+            let titles = parse(format!("\x1b]2;  {kept}{tail}\x07")).titles;
+            assert_eq!(titles, [Some(format!("{kept}{expected}"))]);
+        }
     }
 
     #[test]
