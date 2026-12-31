@@ -303,6 +303,15 @@ impl Workspace {
         cx.quit();
     }
 
+    /// Resume only the mailboxes that changed while there were no windows.
+    pub fn attach_ui(&mut self) {
+        for (&id, term) in &mut self.terms {
+            if term.attach_ui() {
+                let _ = self.sender.try_send(id);
+            }
+        }
+    }
+
     fn window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
         if self.main.is_some_and(|h| h.window_id() == id) {
             self.main = None;
@@ -326,6 +335,9 @@ impl Workspace {
             if self.ephemeral {
                 self.quit(cx);
             } else if let Some(session) = &self.session {
+                for t in self.terms.values() {
+                    t.detach_ui();
+                }
                 session.last_window_closed(cx);
             }
         }

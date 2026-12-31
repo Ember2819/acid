@@ -83,6 +83,9 @@ fn open_reserved(workspace: Entity<Workspace>, pane: Option<Id>, cx: &mut App) {
     let task = cx.open_window(options, move |window, cx| {
         workspace.update(cx, |desk, cx| {
             desk.opening.remove(&pane);
+            if desk.opened && desk.main.is_none() && desk.detached.is_empty() {
+                desk.attach_ui();
+            }
             desk.opened = true;
             if let Some(id) = pane {
                 desk.detached.insert(id, window.window_handle());

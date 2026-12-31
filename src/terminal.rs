@@ -46,8 +46,17 @@ pub struct Changes {
 }
 
 #[derive(Default)]
+struct Pending {
+    changes: Changes,
+    /// After the last window closes, only process exit needs the UI thread.
+    detached: bool,
+    /// One notification covers everything until the UI reads this mailbox.
+    queued: bool,
+}
+
+#[derive(Default)]
 struct Mailbox {
-    changes: Mutex<Changes>,
+    pending: Mutex<Pending>,
     /// The UI already knows the snapshot is stale. Re-arm once it reads
     /// the current screen or checks the foreground process.
     unseen: AtomicBool,
@@ -110,20 +119,23 @@ impl EventListener for Proxy {
             Event::Wakeup if self.mailbox.unseen.swap(true, Ordering::AcqRel) => return,
             _ => {}
         }
-        let mut changes = self.mailbox.changes.lock().unwrap();
-        let waiting = *changes != Changes::default();
+        let mut pending = self.mailbox.pending.lock().unwrap();
+        let detached = pending.detached;
+        let changes = &mut pending.changes;
         match event {
             Event::Wakeup => changes.output = true,
             Event::Bell => changes.bell = true,
             Event::Exit => changes.exit = true,
             Event::Title(title) => changes.title = Some(clean_label(&title)),
             Event::ResetTitle => changes.title = Some(String::new()),
+            Event::ClipboardStore(..) if detached => return,
             Event::ClipboardStore(ClipboardType::Clipboard, text) => changes.clipboard = Some(text),
             Event::ClipboardStore(ClipboardType::Selection, text) => changes.primary = Some(text),
             _ => return,
         }
-        drop(changes);
-        if !waiting {
+        if !pending.queued && (!detached || pending.changes.exit) {
+            pending.queued = true;
+            drop(pending);
             let _ = self.sender.try_send(self.id);
         }
     }
@@ -324,11 +336,45 @@ impl Terminal {
     }
 
     pub fn take_changes(&mut self) -> Changes {
-        let changes = std::mem::take(&mut *self.mailbox.changes.lock().unwrap());
+        let mut pending = self.mailbox.pending.lock().unwrap();
+        pending.queued = false;
+        if pending.detached && !pending.changes.exit {
+            return Changes::default();
+        }
+        let changes = std::mem::take(&mut pending.changes);
         if changes.output {
             self.cache = None;
         }
         changes
+    }
+
+    /// PTY reads, replies and process exit stay live. Keep the last title,
+    /// screen and bell for the next window. A detached clipboard write must
+    /// never replace the user's clipboard on reattachment.
+    pub fn detach_ui(&self) {
+        let mut pending = self.mailbox.pending.lock().unwrap();
+        pending.detached = true;
+        pending.changes.clipboard = None;
+        pending.changes.primary = None;
+    }
+
+    /// Return whether the app needs to enqueue a new notification for us.
+    pub fn attach_ui(&mut self) -> bool {
+        let mut pending = self.mailbox.pending.lock().unwrap();
+        if !std::mem::take(&mut pending.detached) {
+            return false;
+        }
+        if self.mailbox.unseen.swap(false, Ordering::AcqRel) {
+            pending.changes.output = true;
+        }
+        if pending.changes.output {
+            self.cache = None;
+        }
+        if pending.queued || pending.changes == Changes::default() {
+            return false;
+        }
+        pending.queued = true;
+        true
     }
 
     /// Hear about the next output, even if nobody looks at the screen.
@@ -856,6 +902,53 @@ printf '\033]52;c;bGFzdA==\007END'; read -r _"#);
         wait("the exit", || {
             rx.try_recv().is_ok() && t.take_changes().exit
         });
+    }
+
+    #[test]
+    fn detaching_silences_output_but_preserves_the_last_state_and_reports_exit() {
+        let (mut t, rx) = run(r#"stty -echo; printf 'BEGIN'; read -r _
+stty raw -echo
+printf '\033]2;build-1\007\033]52;c;YQ==\007\a\033]2;build-2\007\033[5n'
+dd bs=1 count=4 2>/dev/null | tr '\033' E
+stty sane -echo; printf 'AGAIN'; read -r _
+printf 'BYE'; exit 0"#);
+        wait("initial state", || t.contains("BEGIN"));
+        wait("the initial update", || rx.try_recv().is_ok());
+        t.take_changes();
+        t.screen();
+        t.detach_ui();
+        t.input(b"\r".to_vec());
+        wait("the PTY reply while detached", || t.contains("E[0nAGAIN"));
+        assert!(rx.is_empty());
+        assert!(t.attach_ui());
+        assert!(!t.attach_ui());
+        assert_eq!(
+            t.take_changes(),
+            Changes {
+                output: true,
+                title: Some("build-2".into()),
+                bell: true,
+                ..Changes::default()
+            }
+        );
+        t.detach_ui();
+        t.input(b"\r".to_vec());
+        wait("exit with pending screen changes", || {
+            rx.try_recv().is_ok() && t.take_changes().exit
+        });
+    }
+
+    #[test]
+    fn a_queued_update_at_detach_needs_only_one_wakeup_when_reattached() {
+        let (mut t, rx) = run(r#"printf 'QUEUED'; read -r _"#);
+        wait("an unread update", || !rx.is_empty());
+        t.detach_ui();
+        assert_eq!(rx.try_recv(), Ok(9));
+        assert_eq!(t.take_changes(), Changes::default());
+        assert!(t.attach_ui());
+        assert!(t.take_changes().output);
+        assert!(!t.attach_ui());
+        t.input(b"\r".to_vec());
     }
 
     #[test]
