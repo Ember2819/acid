@@ -2023,6 +2023,22 @@ def many_terminals(desk):
     equal(app.shells(), shells, "All 128 original shells")
 
 
+@test
+def full_screen_programs_get_shifted_paging_keys(desk):
+    """Shift+PageUp and the like scroll at a prompt, but belong to a program on the alternate screen."""
+    app = desk.app()
+    app.launch()
+    paging = "\x1b[5;2~\x1b[6;2~\x1b[1;2H\x1b[1;2F"
+    for name, enter, expected in (("prompt", "", ""), ("full", r"\e[?1049h", paging)):
+        # Bash reads raw bytes up to the q, so a missing key fails at once instead of timing out.
+        app.run(f"printf '{enter}'; echo > $MT_DIR/ready-{name}; IFS= read -rsd q keys; "
+                f"printf '\\e[?1049l'; printf '%s.' \"$keys\" > $MT_DIR/keys-{name}")
+        app.wait_file(f"ready-{name}")
+        app.press("shift+Prior", "shift+Next", "shift+Home", "shift+End")
+        app.type("q")
+        equal(app.wait_file(f"keys-{name}"), expected + ".", f"Keys that reached the {name} screen")
+
+
 # Running ---------------------------------------------------------------------
 
 

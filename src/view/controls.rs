@@ -545,7 +545,13 @@ impl View {
             if t.copy_status().is_some() {
                 return;
             }
-            if binding == Binding::Default && m.shift && !m.control && !m.alt && !m.platform {
+            let mode = t.mode();
+            // Full-screen applications own the paging keys. The alternate screen
+            // has no scrollback, but Shift+Insert still pastes the primary selection.
+            if binding == Binding::Default
+                && m == gpui::Modifiers::shift()
+                && (key == "insert" || !mode.contains(TermMode::ALT_SCREEN))
+            {
                 match key {
                     "pageup" => return t.scroll(Scroll::PageUp),
                     "pagedown" => return t.scroll(Scroll::PageDown),
@@ -573,7 +579,6 @@ impl View {
                 return;
             }
             self.key_recipient = Some(id);
-            let mode = t.mode();
             let bytes = key_event(k, mode, event.is_held, false);
             if !bytes.is_empty() && mode.contains(TermMode::REPORT_EVENT_TYPES) {
                 self.pressed.insert(k.key.clone(), id);
