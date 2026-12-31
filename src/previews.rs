@@ -34,10 +34,22 @@ fn preview_side(count: usize) -> u16 {
     }
 }
 
+/// Texture pixels per logical pixel. Follow the display while few terminals
+/// share the memory: 12 at 2x take about as much as 48 at 1x.
+fn density(count: usize, scale: f32) -> f32 {
+    let most = match count {
+        ..=12 => 2.,
+        13..=24 => 1.5,
+        _ => 1.,
+    };
+    scale.clamp(1., most)
+}
+
 #[derive(Clone)]
 pub struct Miniature {
     pub image: Arc<RenderImage>,
     framing: Framing,
+    density: f32,
 }
 
 impl Miniature {
@@ -45,8 +57,8 @@ impl Miniature {
         let source = self.image.size(0);
         self.framing.place(
             area,
-            source.width.0.max(1) as f32,
-            source.height.0.max(1) as f32,
+            source.width.0.max(1) as f32 / self.density,
+            source.height.0.max(1) as f32 / self.density,
             detail,
         )
     }
@@ -58,6 +70,7 @@ struct Request {
     theme: Theme,
     family: String,
     side: u16,
+    density: f32,
 }
 
 pub(crate) struct Reply {
@@ -82,6 +95,8 @@ pub struct Previews {
     shown: HashSet<Id>,
     dirty: HashSet<Id>,
     pending_uploads: VecDeque<Id>,
+    /// Resolution of the main window's previews, limited by the number of panes.
+    density: f32,
 }
 
 impl Previews {
@@ -102,6 +117,7 @@ impl Previews {
                         theme,
                         family,
                         side,
+                        density,
                     } = request;
                     let pixels = engine.render_limited(&screen, theme, &family, side as f32);
                     let image = Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
@@ -114,6 +130,7 @@ impl Previews {
                         thumbnail: Miniature {
                             image,
                             framing: Framing::capture(&screen),
+                            density,
                         },
                     };
                     if results.send_blocking(result).is_err() {
@@ -128,6 +145,7 @@ impl Previews {
                 pending_uploads: VecDeque::new(),
                 shown: HashSet::new(),
                 dirty: HashSet::new(),
+                density: 1.,
             },
             receiver,
         )
@@ -150,14 +168,23 @@ impl Previews {
                             };
                             slot.rendering = false;
                             slot.updated = Some(Instant::now());
-                            // Only schedule the first upload. Background jobs
-                            // updating an existing tile never wake a hidden view.
-                            if slot.frame.is_none() && !shown && desk.main.is_some() {
+                            // Preload on the first upload and when switching displays.
+                            // Routine updates to existing tiles never wake a hidden view.
+                            let new_size = slot
+                                .frame
+                                .as_ref()
+                                .is_none_or(|f| f.thumbnail.density != reply.thumbnail.density);
+                            if new_size && !shown && desk.main.is_some() {
                                 visible |= previews.pending_uploads.is_empty();
                                 previews.pending_uploads.push_back(id);
                             }
+                            let outdated = reply.thumbnail.density != previews.density;
                             slot.frame = Some(reply);
                             visible |= shown;
+                            // A display change can arrive while this job is in flight.
+                            if outdated && !shown && desk.main.is_some() {
+                                desk.warm_preview(id);
+                            }
                         }
                         if visible && desk.main.is_some() {
                             cx.notify();
@@ -235,7 +262,8 @@ impl Previews {
         family: &str,
         count: usize,
     ) -> Option<Miniature> {
-        let side = preview_side(count);
+        let density = self.density;
+        let side = (preview_side(count) as f32 * density).round() as u16;
         let slot = self.slots.entry(id).or_default();
         let matching = slot
             .frame
@@ -243,8 +271,11 @@ impl Previews {
             .filter(|f| f.theme == theme && f.family == family);
         // Keep the last frame usable while more detail is being prepared.
         // A previously larger preview can wait until its next output change.
-        let current =
-            matching.is_some_and(|f| f.side >= side && f.screen.ptr_eq(&Arc::downgrade(screen)));
+        let current = matching.is_some_and(|f| {
+            f.side >= side
+                && f.thumbnail.density == density
+                && f.screen.ptr_eq(&Arc::downgrade(screen))
+        });
         if !current && !slot.rendering {
             slot.rendering = self
                 .sender
@@ -254,6 +285,7 @@ impl Previews {
                     theme,
                     family: family.to_owned(),
                     side,
+                    density,
                 })
                 .is_ok();
         }
@@ -262,6 +294,28 @@ impl Previews {
 }
 
 impl Workspace {
+    /// Only the main window draws the overview. A pop-out may use a completely
+    /// different scale, and moving it must not invalidate the main window.
+    pub fn begin_previews(&mut self, scale: f32) {
+        self.previews.begin();
+        let density = density(self.terms.len(), scale);
+        if density != self.previews.density {
+            self.previews.density = density;
+            // At most 24 tiles have a density above one. Keep the previous
+            // images available until the worker sends replacements.
+            let ids: Vec<_> = self
+                .previews
+                .slots
+                .iter()
+                .filter(|(_, slot)| !slot.rendering && slot.frame.is_some())
+                .map(|(&id, _)| id)
+                .collect();
+            for id in ids {
+                self.warm_preview(id);
+            }
+        }
+    }
+
     pub fn miniature(&mut self, id: Id, screen: &Arc<Screen>) -> Option<Miniature> {
         self.previews.shown.insert(id);
         self.previews.request(
@@ -310,5 +364,22 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_resolution_follows_the_display_with_a_fixed_texture_budget() {
+        assert_eq!(density(2, 1.25), 1.25);
+        assert_eq!(density(12, 3.), 2.);
+        assert_eq!(density(13, 2.), 1.5);
+        assert_eq!(density(25, 2.), 1.);
+        for count in 1..=128 {
+            let side = f32::from(preview_side(count)) * density(count, 3.);
+            assert!(count as f32 * side * side <= 54. * 512. * 512.);
+        }
     }
 }

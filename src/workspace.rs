@@ -139,9 +139,10 @@ impl Workspace {
         Ok(workspace)
     }
 
-    pub fn metrics(&self) -> Metrics {
+    /// Windows on different outputs may each have their own scale.
+    pub fn metrics(&self, scale: f32) -> Metrics {
         self.fonts
-            .metrics(self.font_size, self.settings.line_height)
+            .metrics(self.font_size, self.settings.line_height, scale)
     }
 
     pub fn apply(&mut self, settings: Settings, theme: Theme, cx: &App) {

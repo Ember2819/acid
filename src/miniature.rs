@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// The longest texture side, in physical pixels.
-const MAX_SIDE: f32 = 512.;
+const MAX_SIDE: f32 = 1024.;
 /// Horizontal glyph positions per pixel, as in GPUI.
 const PHASES: usize = 4;
 /// Font sizes are shared in steps of 1/16 px. Resizing a pane by a column
@@ -89,7 +89,7 @@ impl Rasterizer {
     /// `gpui::RenderImage` expects.
     #[cfg(test)]
     pub fn render(&mut self, screen: &Screen, theme: Theme, family: &str) -> RgbaImage {
-        self.render_limited(screen, theme, family, MAX_SIDE)
+        self.render_limited(screen, theme, family, 512.)
     }
 
     pub fn render_limited(

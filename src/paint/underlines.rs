@@ -50,7 +50,7 @@ impl Pen {
     /// Takes logical pixels. Lines are one of those, or more for large fonts.
     pub fn new(font: f32, cell_w: f32, cell_h: f32, scale: f32) -> Self {
         let stroke = (font / 20.).max(1.) * scale;
-        let cell_h = (cell_h * scale) as i32;
+        let cell_h = (cell_h * scale + 0.01) as i32;
         // Half a pixel rounds down for lines, like GPUI does, but up for the rest.
         // The tallest style is three strokes high, and `fits` in tight rows too.
         let bold = (stroke.round() as i32).min(cell_h / 9).max(1);

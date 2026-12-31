@@ -61,6 +61,18 @@ impl Rect {
         Self::new(self.cx() - w / 2., self.cy() - h / 2., w, h)
     }
 
+    /// The nearest whole device pixels, so that content is sharp and moves
+    /// in the smallest steps the display has.
+    pub fn snapped(self, scale: f32) -> Self {
+        let at = |v: f32| (v * scale).round() / scale;
+        Self::new(
+            at(self.x),
+            at(self.y),
+            at(self.right()) - at(self.x),
+            at(self.bottom()) - at(self.y),
+        )
+    }
+
     pub fn rounded(self) -> Self {
         Self::new(
             self.x.round(),

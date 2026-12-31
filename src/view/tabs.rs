@@ -422,7 +422,9 @@ impl View {
                     if let Some(image) = desk.miniature(id, &screen) {
                         p.preview(viewport, image, 0., opacity, p.theme.background);
                     } else {
-                        let m = desk.metrics().preview(viewport, screen.size);
+                        let m = desk
+                            .metrics(p.window.scale_factor())
+                            .preview(viewport, screen.size);
                         p.terminal(viewport, &screen, m, false, opacity);
                     }
                 }

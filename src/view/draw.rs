@@ -108,7 +108,7 @@ impl View {
             );
         } else {
             desk.visible.clear();
-            desk.previews.begin();
+            desk.begin_previews(p.window.scale_factor());
             self.draw_workspace(area, desk, p, filtered);
             self.draw_drag(desk, p);
         }
@@ -266,7 +266,7 @@ impl View {
                     self.draw_pane(
                         Frame {
                             id,
-                            rect: pose.rect.rounded(),
+                            rect: pose.rect.snapped(p.window.scale_factor()),
                             target: pose.rect,
                             detail: 0.,
                             full: false,
@@ -333,7 +333,7 @@ impl View {
             p.alpha = pose.alpha;
             // Fading tiles are only previews. Never reflow hidden shell buffers.
             let full = is_lift || (!overview && panes.iter().any(|(pane, _)| *pane == id));
-            let r = pose.rect.rounded();
+            let r = pose.rect.snapped(p.window.scale_factor());
             if is_lift || (on_top && shade > 0.) {
                 p.shadow(r, RADIUS, 32., 0.55);
             }
@@ -519,18 +519,19 @@ impl View {
             r.w - 2. * pad,
             r.h - head_h - top_pad - 6.,
         )
-        .rounded();
+        .snapped(p.window.scale_factor());
         let dest = Rect::new(
             0.,
             0.,
             target.w - 2. * inset,
             target.h - header - if regular { 18. } else { 10. },
         );
-        let metrics = desk.metrics();
+        let scale = p.window.scale_factor();
+        let metrics = desk.metrics(scale);
         let t = desk.terms.get_mut(&id).unwrap();
         let live = full && !detached;
         if live && dest.w >= 1. && dest.h >= 1. {
-            let size = metrics.fit(dest);
+            let size = metrics.fit(dest, scale);
             if t.size != size && self.menu == Some(Menu::Find(id)) {
                 self.history.reflow();
                 p.window.request_animation_frame();

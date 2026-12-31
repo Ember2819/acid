@@ -59,7 +59,7 @@ impl Framing {
             line,
         } = self
         else {
-            return Rect::new(area.x, area.y, width * fit, height * fit).rounded();
+            return Rect::new(area.x, area.y, width * fit, height * fit);
         };
         // Stay close to the native texture resolution. Even very small
         // previews should retain room for at least six lines and 32 columns.
@@ -75,7 +75,7 @@ impl Framing {
         // the card, so the top line doesn't jump at each row boundary.
         let snapped = (clip / row_height - 0.001).ceil().max(0.) * row_height;
         let y = snapped + (clip - snapped) * (detail * 5.).clamp(0., 1.);
-        Rect::new(area.x - x, area.y - y, w, h).rounded()
+        Rect::new(area.x - x, area.y - y, w, h)
     }
 }
 

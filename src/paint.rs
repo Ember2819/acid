@@ -137,12 +137,8 @@ impl Fonts {
         font
     }
 
-    pub fn metrics(&self, size: f32, height: f32) -> Metrics {
-        Metrics {
-            font: size,
-            width: (size * self.cell_ratio).round().max(1.),
-            height: (size * height).round(),
-        }
+    pub fn metrics(&self, size: f32, height: f32, scale: f32) -> Metrics {
+        Metrics::new(size, self.cell_ratio, height, scale)
     }
 }
 
@@ -242,12 +238,28 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    pub fn fit(self, r: Rect) -> Size {
+    /// Cells are whole device pixels, not logical ones. Otherwise their widths
+    /// alternate at a fractional scale, and the same letter is rasterized at
+    /// several offsets within one line.
+    fn new(font: f32, ratio: f32, height: f32, scale: f32) -> Self {
+        // An exact half, as 13.5 px, must not depend on how `ratio` was rounded.
+        let snap = |v: f32| (v * scale + 0.001).round().max(1.) / scale;
+        Self {
+            font,
+            width: snap(font * ratio),
+            height: snap(font * height),
+        }
+    }
+
+    /// Programs are told the size of a cell in device pixels.
+    pub fn fit(self, r: Rect, scale: f32) -> Size {
+        // Cells of a fractional logical size may miss an exact fit by a rounding error.
+        let count = |space: f32, cell: f32| (space / cell + 0.001).floor();
         Size {
-            columns: (r.w / self.width).floor().clamp(2., 2048.) as usize,
-            rows: (r.h / self.height).floor().clamp(1., 1024.) as usize,
-            width: self.width as u16,
-            height: self.height as u16,
+            columns: count(r.w, self.width).clamp(2., 2048.) as usize,
+            rows: count(r.h, self.height).clamp(1., 1024.) as usize,
+            width: (self.width * scale).round() as u16,
+            height: (self.height * scale).round() as u16,
         }
     }
 
@@ -404,8 +416,8 @@ impl Paint<'_> {
     pub fn number(&mut self, r: Rect, text: &str, color: u32) {
         let line = self.mono_line(text, 12., color);
         let origin = point(
-            px((r.cx() - f32::from(line.width) * 0.5).round()),
-            px((r.cy() - 10.).round()),
+            self.window.pixel_snap(px(r.cx()) - line.width * 0.5),
+            self.window.pixel_snap(px(r.cy() - 10.)),
         );
         let _ = line.paint(origin, px(20.), TextAlign::Left, None, self.window, self.cx);
     }
@@ -430,7 +442,10 @@ impl Paint<'_> {
             let truncated = format!("{}…", &text[..text.floor_char_boundary(offset)]);
             line = self.shape(&truncated, sz, weight, color);
         }
-        let origin = point(px(r.x.round()), px((r.cy() - sz).round()));
+        let origin = point(
+            self.window.pixel_snap(px(r.x)),
+            self.window.pixel_snap(px(r.cy() - sz)),
+        );
         let _ = line.paint(
             origin,
             px(sz * 2.),
@@ -452,7 +467,9 @@ impl Paint<'_> {
         if area.w < 1. || area.h < 1. || self.alpha < 0.025 {
             return;
         }
-        let image = thumbnail.bounds(area, detail);
+        let image = thumbnail
+            .bounds(area, detail)
+            .snapped(self.window.scale_factor());
         let visible = bounds(area.intersect(image));
         let _ = self.window.paint_image(
             visible,
@@ -699,7 +716,8 @@ impl Paint<'_> {
         // One baseline for all rows, whichever fonts they fall back to.
         let base = self.layout("0", m.font, Flags::empty(), None);
         let padding = (px(cell_h) - base.ascent - base.descent) / 2.;
-        let baseline = f32::from(padding + base.ascent);
+        // The same device pixel in every row, even if this is half of one.
+        let baseline = f32::from(self.window.pixel_snap(padding + base.ascent));
         let underline = f32::from(underline_y_offset(px(cell_h), base.ascent, base.descent));
         let strikeout = (f32::from(base.ascent) * 0.5 + baseline) * 0.5;
         let pen = underlines::Pen::new(m.font, cell_w, cell_h, scale);
@@ -1101,6 +1119,30 @@ mod tests {
             get(c, Flags::empty(), &[(1, 0.)]);
         }
         assert!(cache.other.len() <= MAX_GLYPHS);
+    }
+
+    #[test]
+    fn cells_are_whole_device_pixels_at_every_scale() {
+        for scale in [1., 1.2, 1.25, 1.333_333_4, 1.5, 1.6, 1.75, 2., 3.] {
+            for font in 9..=36 {
+                for (ratio, height) in [(0.6, 1.4), (0.602, 1.), (0.55, 1.25)] {
+                    let m = Metrics::new(font as f32, ratio, height, scale);
+                    let edge = |v: f32| (v * scale - 0.5).ceil() as i32;
+                    for (cell, ideal) in [(m.width, ratio), (m.height, height)] {
+                        let size = edge(cell);
+                        assert!((cell - font as f32 * ideal).abs() * scale <= 0.51);
+                        for i in 0..400 {
+                            assert_eq!(edge(i as f32 * cell), i * size, "{font} {scale}");
+                        }
+                        let exact = Rect::new(0., 0., m.width * 80., m.height * 24.);
+                        let fit = m.fit(exact, scale);
+                        assert_eq!((fit.columns, fit.rows), (80, 24));
+                    }
+                }
+            }
+        }
+        let m = Metrics::new(15., 0.6, 1.4, 1.);
+        assert_eq!((m.width, m.height), (9., 21.));
     }
 
     #[test]

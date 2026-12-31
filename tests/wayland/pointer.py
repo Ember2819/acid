@@ -696,6 +696,53 @@ def click_overview_and_lift(desk):
 
 
 @test
+def selection_survives_display_scale_changes(desk):
+    """Keep the logical desktop fixed while switching its physical pixel density."""
+    app, mouse, [shell] = start(desk)
+    initial = shell.size(), cell(shell)
+
+    def set_scale(scale):
+        mode = f"{round(W * scale)}x{round(H * scale)}"
+        desk.swaymsg(f"output HEADLESS-1 mode --custom {mode} scale {scale}")
+        desk.until(
+            f"the terminal to report physical pixels at {scale}x",
+            lambda: abs(shell.size()[0] - (W - 32) * scale / cell(shell)[0]) <= 1.1,
+        )
+        settle(desk)
+
+    try:
+        for scale in (1.25, 2, 1.25):
+            set_scale(scale)
+            columns, rows = shell.size()
+            w, h = cell(shell)
+            row = rows * 2 // 3
+            # Well away from the top left, even a half-cell error accumulates.
+            start_col, end_col = columns // 2, columns - 5
+            line = "".join(chr(97 + i % 26) for i in range(columns - 1))
+            show(app, (line + "\n") * (row + 2))
+            y = BAR + 12 + (row + 0.5) * h / scale
+            mouse.drag(
+                (16 + (start_col + 0.15) * w / scale, y),
+                (16 + (end_col + 0.85) * w / scale, y),
+            )
+            equal(copied(app), line[start_col : end_col + 1], f"Selection at {scale}x")
+
+        app.press("ctrl+alt+Return")
+        app.wait_floating()
+        desk.until(
+            "the floating terminal to report its own pixel size",
+            lambda: (win := app.floating()) and
+            abs(shell.size()[0] - (win["rect"]["width"] - 32) * 1.25 / cell(shell)[0]) <= 1.1,
+        )
+        app.press("ctrl+alt+Return")
+        desk.until("the terminal to redock", lambda: not app.floating())
+    finally:
+        desk.swaymsg(f"output HEADLESS-1 mode --custom {W}x{H} scale 1")
+    desk.until("the original grid to return", lambda: (shell.size(), cell(shell)) == initial)
+    equal(app.shells(), [shell], "Shell after changing scales")
+
+
+@test
 def double_click_opens_from_overview(desk):
     """Double-clicking a terminal in the overview opens its tab."""
     app, mouse, shells = start(desk, "--tabs", "4")
