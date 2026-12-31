@@ -2024,6 +2024,20 @@ def many_terminals(desk):
 
 
 @test
+def keyboard_mode_returns_with_the_original_program(desk):
+    """A nested program must restore the shell's keyboard flags and Escape encoding."""
+    app = desk.app()
+    app.launch()
+    for name, borrow in (("push", r"\e[>1u\e[<u"), ("screen", r"\e[?1049h\e[=1u\e[?1049l")):
+        app.run(f"printf '\\e[=5u{borrow}\\e[?u'; echo > $MT_DIR/ready-{name}; "
+                f"IFS= read -rsd q keys; printf '\\e[=0u'; printf '%s.' \"$keys\" > $MT_DIR/keys-{name}")
+        app.wait_file(f"ready-{name}")
+        app.press("Escape")
+        app.type("q")
+        equal(app.wait_file(f"keys-{name}"), "\x1b[?5u\x1b[27u.", f"Keyboard mode after {name}")
+
+
+@test
 def full_screen_programs_get_shifted_paging_keys(desk):
     """Shift+PageUp and the like scroll at a prompt, but belong to a program on the alternate screen."""
     app = desk.app()

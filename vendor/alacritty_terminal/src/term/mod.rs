@@ -776,9 +776,7 @@ impl<T> Term<T> {
         }
 
         mem::swap(&mut self.keyboard_mode_stack, &mut self.inactive_keyboard_mode_stack);
-        let keyboard_mode =
-            self.keyboard_mode_stack.last().copied().unwrap_or(KeyboardModes::NO_MODE).into();
-        self.set_keyboard_mode(keyboard_mode, KeyboardModesApplyBehavior::Replace);
+        self.sync_keyboard_mode();
 
         mem::swap(&mut self.grid, &mut self.inactive_grid);
         self.mode ^= TermMode::ALT_SCREEN;
@@ -1119,16 +1117,16 @@ impl<T> Term<T> {
     }
 
     #[inline]
-    fn set_keyboard_mode(&mut self, mode: TermMode, apply: KeyboardModesApplyBehavior) {
-        let active_mode = self.mode & TermMode::KITTY_KEYBOARD_PROTOCOL;
-        self.mode &= !TermMode::KITTY_KEYBOARD_PROTOCOL;
-        let new_mode = match apply {
-            KeyboardModesApplyBehavior::Replace => mode,
-            KeyboardModesApplyBehavior::Union => active_mode.union(mode),
-            KeyboardModesApplyBehavior::Difference => active_mode.difference(mode),
-        };
-        trace!("Setting keyboard mode to {new_mode:?}");
-        self.mode |= new_mode;
+    fn keyboard_mode(&self) -> KeyboardModes {
+        self.keyboard_mode_stack.last().copied().unwrap_or(KeyboardModes::NO_MODE)
+    }
+
+    #[inline]
+    fn sync_keyboard_mode(&mut self) {
+        let mode = self.keyboard_mode();
+        trace!("Setting keyboard mode to {mode:?}");
+        self.mode.remove(TermMode::KITTY_KEYBOARD_PROTOCOL);
+        self.mode.insert(mode.into());
     }
 }
 
@@ -1368,8 +1366,7 @@ impl<T: EventListener> Handler for Term<T> {
         }
 
         trace!("Reporting active keyboard mode");
-        let current_mode =
-            self.keyboard_mode_stack.last().unwrap_or(&KeyboardModes::NO_MODE).bits();
+        let current_mode = self.keyboard_mode().bits();
         let text = format!("\x1b[?{current_mode}u");
         self.event_proxy.send_event(Event::PtyWrite(text));
     }
@@ -1391,7 +1388,7 @@ impl<T: EventListener> Handler for Term<T> {
         }
 
         self.keyboard_mode_stack.push(mode);
-        self.set_keyboard_mode(mode.into(), KeyboardModesApplyBehavior::Replace);
+        self.sync_keyboard_mode();
     }
 
     #[inline]
@@ -1403,10 +1400,7 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Attempting to pop {to_pop} keyboard modes from the stack");
         let new_len = self.keyboard_mode_stack.len().saturating_sub(to_pop as usize);
         self.keyboard_mode_stack.truncate(new_len);
-
-        // Reload active mode.
-        let mode = self.keyboard_mode_stack.last().copied().unwrap_or(KeyboardModes::NO_MODE);
-        self.set_keyboard_mode(mode.into(), KeyboardModesApplyBehavior::Replace);
+        self.sync_keyboard_mode();
     }
 
     #[inline]
@@ -1415,7 +1409,19 @@ impl<T: EventListener> Handler for Term<T> {
             return;
         }
 
-        self.set_keyboard_mode(mode.into(), apply);
+        // The active flags are the top of the stack. Changing only the terminal mode would hide
+        // them from a query, and lose them on returning from a push or the other screen.
+        let active = self.keyboard_mode();
+        let mode = match apply {
+            KeyboardModesApplyBehavior::Replace => mode,
+            KeyboardModesApplyBehavior::Union => active.union(mode),
+            KeyboardModesApplyBehavior::Difference => active.difference(mode),
+        };
+        match self.keyboard_mode_stack.last_mut() {
+            Some(top) => *top = mode,
+            None => self.keyboard_mode_stack.push(mode),
+        }
+        self.sync_keyboard_mode();
     }
 
     #[inline]
@@ -3773,5 +3779,41 @@ mod tests {
         // Reducing the history removes the line of the cursor.
         term.set_options(Config { scrolling_history: 3, ..Config::default() });
         assert_eq!(term.renderable_content().cursor.point.line, Line(-3));
+    }
+
+    #[test]
+    fn set_keyboard_flags_belong_to_the_stack() {
+        #[derive(Clone, Default)]
+        struct Replies(std::rc::Rc<std::cell::RefCell<String>>);
+        impl EventListener for Replies {
+            fn send_event(&self, event: Event) {
+                if let Event::PtyWrite(text) = event {
+                    self.0.borrow_mut().push_str(&text);
+                }
+            }
+        }
+
+        for (input, flags) in [
+            ("\x1b[=1u", 1),
+            ("\x1b[>1u\x1b[=5u", 5),
+            ("\x1b[>1u\x1b[=8;2u", 9),
+            ("\x1b[=7u\x1b[=2;3u", 5),
+            // Another program borrows the keyboard, on either screen.
+            ("\x1b[=5u\x1b[>1u\x1b[<u", 5),
+            ("\x1b[=5u\x1b[?1049h", 0),
+            ("\x1b[=5u\x1b[?1049h\x1b[=1u\x1b[?1049l", 5),
+            ("\x1b[>1u\x1b[=5u\x1b[<u", 0),
+            ("\x1b[=5u\x1b[<u", 0),
+            ("\x1b[=5u\x1bc", 0),
+        ] {
+            let replies = Replies::default();
+            let config = Config { kitty_keyboard: true, ..Config::default() };
+            let mut term = Term::new(config, &TermSize::new(4, 4), replies.clone());
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, format!("{input}\x1b[?u").as_bytes());
+            assert_eq!(*replies.0.borrow(), format!("\x1b[?{flags}u"), "{input:?}");
+            let mode = TermMode::from(KeyboardModes::from_bits_truncate(flags));
+            assert_eq!(term.mode & TermMode::KITTY_KEYBOARD_PROTOCOL, mode, "{input:?}");
+        }
     }
 }
