@@ -10,7 +10,7 @@ pub(super) struct Incoming {
 
 impl View {
     fn file_target(&self, x: f32, y: f32, desk: &Workspace) -> Option<Id> {
-        if self.menu.is_some() && !self.filtering() {
+        if self.input_paused(desk) || self.menu.is_some() && !self.filtering() {
             return None;
         }
         let id = match self.at(x, y)? {

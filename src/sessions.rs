@@ -32,9 +32,10 @@ pub(crate) struct Restored {
 }
 
 impl Workspace {
-    pub fn show_session(&self, name: String, create: bool, cx: &mut Context<Self>) {
+    /// Returns whether another window was asked to take over.
+    pub fn show_session(&self, name: String, create: bool, cx: &mut Context<Self>) -> bool {
         if name == self.name && !self.ephemeral {
-            return;
+            return false;
         }
         let executable = self.executable.clone();
         let cwd = self
@@ -54,6 +55,7 @@ impl Workspace {
             }
         })
         .detach();
+        true
     }
 
     /// Sample process directories at the keystroke. Do path lookups,

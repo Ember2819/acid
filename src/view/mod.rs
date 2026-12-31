@@ -52,6 +52,33 @@ enum Mode {
     Lift(Id, Rect),
 }
 
+/// Why the keyboard is kept from the visible terminal, until Escape or a click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    /// The active terminal ended before the user finished typing or copying.
+    Ended,
+    /// Another session was chosen, and its window does not have the focus yet.
+    Switching,
+    /// The requested new tab or split did not open.
+    Unavailable,
+}
+
+impl Hold {
+    fn message(self, error: Option<&str>) -> (&str, &'static str) {
+        match self {
+            Self::Ended => ("Terminal closed", "Esc or click to type here"),
+            Self::Switching => (
+                error.unwrap_or("Switching sessions"),
+                "Esc or click to stay here",
+            ),
+            Self::Unavailable => (
+                error.unwrap_or("Couldn’t open terminal"),
+                "Esc or click to resume",
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
     Commands,
@@ -226,6 +253,7 @@ struct View {
     max_offset: f32,
     reveal_tab: bool,
     menu: Option<Menu>,
+    hold: Option<Hold>,
     preferences: Option<preferences::Original>,
     recorder: Option<shortcuts::Recorder>,
     edit: menu::Editor,
@@ -268,6 +296,8 @@ impl View {
                 this.link_press = None;
                 this.link = None;
                 this.ime.clear();
+                // After focus moves elsewhere, returning here is an explicit choice.
+                this.hold = this.hold.filter(|h| *h != Hold::Switching);
                 if let Some(id) = this.pty_focus.take() {
                     this.workspace.update(cx, |desk, cx| {
                         if let Some(t) = desk.terms.get_mut(&id)
@@ -335,6 +365,7 @@ impl View {
             max_offset: 0.,
             reveal_tab: true,
             menu: None,
+            hold: None,
             preferences: None,
             recorder: None,
             edit: menu::Editor::default(),
@@ -361,6 +392,33 @@ impl View {
             Mode::Grid(id) | Mode::Lift(id, _) => id,
             Mode::Tabs => desk.layout.focused(),
         })
+    }
+
+    /// Whether the keyboard is held. The active window takes over a hold left by
+    /// a terminal that ended, unless it is the window that ends with it.
+    fn holding(&mut self, desk: &mut Workspace) -> bool {
+        if self.single.is_none_or(|id| desk.terms.contains_key(&id))
+            && std::mem::take(&mut desk.interrupted)
+        {
+            self.hold = Some(Hold::Ended);
+            self.drag = None;
+            self.link_press = None;
+            self.ime.clear();
+        }
+        self.hold.is_some()
+    }
+
+    fn input_paused(&self, desk: &Workspace) -> bool {
+        self.hold.is_some() || desk.interrupted
+    }
+
+    fn resume_input(&mut self, desk: &mut Workspace, cx: &mut Context<Workspace>) {
+        if matches!(self.hold, Some(Hold::Unavailable | Hold::Switching)) {
+            desk.alert = None;
+        }
+        self.hold = None;
+        desk.interrupted = false;
+        cx.notify();
     }
 
     fn hit(&mut self, target: Target, bounds: Rect) {

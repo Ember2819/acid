@@ -1103,6 +1103,26 @@ def drag_tile_into_split(desk):
 
 
 @test
+def resume_after_exit_by_click(desk):
+    """Middle-click and the click to resume must not reach a mouse-aware program."""
+    app, mouse, (one, two) = start(desk, "--tabs", "2")
+    program = Capture(app, r"\e[?1000h\e[?1006h", r"\e[?1000l\e[?1006l")
+    app.press("alt+2")
+    app.wait_selected(two)
+    app.press("ctrl+shift+m")
+    suite.end_shell(desk, two)
+    app.wait_selected(one)
+    mouse.click(*at(one, 4, 3), MIDDLE)
+    mouse.click(*at(one, 6, 3), RIGHT)
+    app.type("held")
+    equal(program.read(), "", "Mouse or keys leaked before resuming")
+    mouse.click(*at(one, 4, 3))
+    app.type("awake")
+    program.expect("awake", "First deliberate input")
+    program.stop()
+
+
+@test
 def select_copy_and_middle_click_paste(desk):
     """Dragging, double and triple clicks select text exactly. Nothing is typed by it."""
     app, mouse, [shell] = start(desk)

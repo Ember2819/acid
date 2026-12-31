@@ -311,6 +311,8 @@ pub struct Terminal {
     shell: Option<(u64, u64)>,
     cache: Option<Arc<Screen>>,
     copy: Option<CopyMode>,
+    /// Only the boundary matters. Never store the text typed into a PTY.
+    unfinished_input: bool,
     history_limit: usize,
     /// Input held back by a paste which is still being read.
     held: RefCell<Queue<gpui::Task<()>>>,
@@ -430,6 +432,7 @@ impl Terminal {
             shell: exe_id(pid),
             cache: None,
             copy: None,
+            unfinished_input: false,
             history_limit: 0,
             held: RefCell::default(),
             paste_error: None,
@@ -751,6 +754,8 @@ impl Terminal {
             return;
         }
         self.prepare_input();
+        // Return, Ctrl+C, Ctrl+D and Ctrl+U usually end or discard a line.
+        self.unfinished_input = !matches!(bytes.last(), Some(b'\r' | b'\n' | 3 | 4 | 21));
         self.send(Input::Typed(bytes));
     }
 
@@ -772,6 +777,7 @@ impl Terminal {
     ) {
         self.paste_error = None;
         self.prepare_input();
+        self.unfinished_input = true;
         let target = self.paste_target();
         self.held.get_mut().wait(selection, target, start);
     }
@@ -821,6 +827,16 @@ impl Terminal {
                 self.cache = None;
             }
         }
+    }
+
+    /// A copy command (especially Return) or the rest of an interrupted line
+    /// must not run in a neighbor. An ordinary successful exit stays seamless.
+    pub fn interrupted_input(&self) -> bool {
+        let interrupted = !self.custom_command
+            && self.exited.is_none_or(|status| {
+                status.code().is_none() || self.unfinished_input && !status.success()
+            });
+        (self.copy.is_some() || interrupted) && self.term.lock().is_focused
     }
 
     /// Return whether another view of this terminal needs to redraw its mark.

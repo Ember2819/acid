@@ -345,6 +345,28 @@ def switch_window_while_composing(desk):
 
 
 @test
+def commit_after_exit_in_copy_mode(desk):
+    """Composed text is held as keys are, until the notice is dismissed."""
+    app, ime, (one, two) = begin(desk, "--tabs", "2")
+    program = Capture(app)
+    app.press("alt+2")
+    app.wait_selected(two)
+    app.press("ctrl+shift+m")
+    ime.wait_active(False)
+    suite.end_shell(desk, two)
+    app.wait_selected(one)
+    time.sleep(0.2)
+    ime.commit("你好")
+    time.sleep(0.2)
+    equal(program.read(), "", "Input of the terminal that came to the front")
+    app.press("Escape")
+    ime.wait_active()
+    ime.commit("你")
+    program.expect("你", "Commit after dismissing the notice")
+    program.stop()
+
+
+@test
 def copy_mode_refuses_text(desk):
     """Copy mode ends the composition and turns the input method off until it ends."""
     app, ime, [shell] = begin(desk)

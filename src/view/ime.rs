@@ -192,6 +192,7 @@ impl View {
             || self.restoring.is_some()
             || !window.is_window_active()
             || desk.terms.is_empty()
+            || self.input_paused(desk)
         {
             return None;
         }

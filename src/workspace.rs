@@ -57,6 +57,9 @@ pub struct Workspace {
     pub sidebar: bool,
     pub overview_on_open: bool,
     pub alert: Option<String>,
+    /// Input for an interrupted terminal must not reach the next window to
+    /// receive focus, even if the old window closed with its last shell.
+    pub interrupted: bool,
     file_error: Option<String>,
     reload: async_channel::Sender<()>,
     /// A slow background read must never undo a more recent save.
@@ -146,6 +149,7 @@ impl Workspace {
             renamed: false,
             visible: HashSet::new(),
             alert: None,
+            interrupted: false,
             file_error: alert,
         };
         let workspace = cx.new(|cx: &mut Context<Self>| {
@@ -463,6 +467,7 @@ impl Workspace {
         };
         let changes = term.take_changes();
         let custom_command = term.custom_command;
+        let interrupted = changes.exit && term.interrupted_input();
         let command_status = term.exited.filter(|_| custom_command);
         let visible = self.visible.contains(&id) || self.detached.contains_key(&id);
         let mut repaint = changes.bell && term.activity.ring();
@@ -499,6 +504,7 @@ impl Workspace {
                 // A caller must never mistake a lost command for success.
                 self.command_result.set(ExitCode::FAILURE);
             }
+            self.interrupted |= interrupted;
             self.close(id, cx);
             return true;
         }

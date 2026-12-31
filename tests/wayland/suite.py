@@ -729,6 +729,30 @@ def session_picker_after_an_upgrade(desk):
 
 
 @test
+def type_ahead_never_reaches_the_previous_session(desk):
+    """What is typed after choosing another session is not for the shell left behind."""
+    other = desk.app()
+    [new] = other.launch()
+    # A detached session opens a new window, which gets the focus. A compositor
+    # may only mark an existing one as urgent, and then the notice stays.
+    other.press("ctrl+shift+b")
+    desk.until("the other session to detach", lambda: not other.windows())
+    app = desk.app()
+    [old] = app.launch()
+    desk.wtype(*app.chords("ctrl+shift+g"), other.name, "-k", "Return", "rec early", "-k", "Return")
+    other.wait_main()
+    other.wait_selected(new)
+    time.sleep(0.3)
+    check(app.file("rec-early") is None, "Typing for another session ran in the previous one")
+    other.press("ctrl+u")
+    other.expect_shell(new, where="in the chosen session")
+    # Coming back needs no dismissal.
+    desk.swaymsg(f"[con_id={app.main()['id']}] focus")
+    app.wait_selected(old)
+    app.expect_shell(old, where="after returning to the first session")
+
+
+@test
 def session_picker_reconnects_by_name(desk):
     """Type and confirm during discovery. Activation keeps both sets of shells intact."""
     first = desk.app()
@@ -1111,6 +1135,116 @@ def close_protects_shell_builtins(desk):
     app.expect_shell(first)
     app.press("ctrl+shift+w")
     equal(app.wait_shells(1), [second], "The idle shell closes directly")
+
+
+def end_shell(desk, shell):
+    """End a test's own shell from outside, like a lost connection."""
+    os.kill(shell.pid, signal.SIGKILL)
+    desk.until("the shell to end", lambda: not shell.alive())
+
+
+@test
+def copy_mode_keys_outlive_their_terminal(desk):
+    """Return copies in copy mode. If the terminal is gone, it must not run a neighbor's draft."""
+    for place in ("tab", "split", "window", "lift"):
+        app = desk.app("--tabs", "2")
+        one, two = app.launch()
+        if place == "split":
+            app.press("ctrl+shift+d")
+            two = app.wait_shells(3)[2]
+            app.wait_selected(two)
+            app.press("ctrl+alt+Left")
+            app.wait_selected(one)
+        app.type("rec draft")
+        app.press("ctrl+alt+Right" if place == "split" else "alt+2")
+        app.wait_selected(two)
+        if place == "window":
+            app.press("ctrl+alt+Return")
+            app.wait_floating()
+        elif place == "lift":
+            app.press("ctrl+shift+o", "space")
+        app.press("ctrl+shift+m", "k", "shift+v")
+        end_shell(desk, two)
+        app.wait_selected(one)
+        # Neither copy mode's keys nor a shortcut meant for the old terminal.
+        app.press("Return", "Return", "y", "ctrl+shift+w")
+        time.sleep(0.3)
+        check(app.file("rec-draft") is None, f"A copy mode key ran a draft in the next terminal ({place})")
+        check(one.alive(), f"A shortcut for the old terminal closed the next one ({place})")
+        app.press("Escape")
+        if place == "lift":
+            app.press("Return")
+        app.press("ctrl+u")
+        app.expect_shell(one, where=f"after dismissing the notice ({place})")
+        app.stop()
+
+
+@test
+def lost_shell_at_prompt(desk):
+    """An unexpected shell loss can turn a single Return into a command."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.type("rec unintended")
+    app.press("alt+2")
+    app.wait_selected(two)
+    end_shell(desk, two)
+    app.wait_selected(one)
+    app.press("Return")
+    time.sleep(0.2)
+    check(app.file("rec-unintended") is None, "A draft ran after a signal at the prompt")
+    app.press("Escape", "ctrl+u")
+    app.expect_shell(one)
+
+
+@test
+def lost_popout_above_quit(desk):
+    """Copy in a pop-out must not confirm a dialog behind it, even after exit."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.press("alt+2", "ctrl+alt+Return")
+    pop = app.wait_floating()
+    desk.swaymsg(f"[con_id={app.main()['id']}] focus")
+    app.wait_main()
+    app.press("alt+1", "ctrl+shift+q")
+    app.wait_selected(one)
+    desk.swaymsg(f"[con_id={pop['id']}] focus")
+    app.wait_floating()
+    app.press("ctrl+shift+m")
+    end_shell(desk, two)
+    app.wait_selected(one)
+    app.press("Return")
+    time.sleep(0.3)
+    check(one.alive(), "A copy command approved Quit in the main window")
+    app.press("Escape", "Escape")
+    app.expect_shell(one)
+
+
+@test
+def unfinished_line_outlives_its_terminal(desk):
+    """An exit in the middle of a line holds the rest. An exit the user asked for does not."""
+    app = desk.app("--tabs", "4")
+    one, two, three, four = app.launch()
+    app.press("alt+4")
+    app.wait_selected(four)
+    app.type("rec draft")
+    app.press("alt+3")
+    app.wait_selected(three)
+    app.type("echo unfinished")
+    end_shell(desk, three)
+    app.wait_selected(four)
+    app.type(" line", enter=True)
+    time.sleep(0.3)
+    check(app.file("rec-draft") is None, "The rest of a line ran a draft in the next terminal")
+    app.press("Escape", "ctrl+u")
+    app.expect_shell(four, where="after dismissing the notice")
+    app.run("exit")
+    app.wait_shells(2)
+    app.wait_selected(two)
+    app.expect_shell(two, where="right after typing exit")
+    app.press("ctrl+d")
+    app.wait_shells(1)
+    app.wait_selected(one)
+    app.expect_shell(one, where="right after Ctrl+D")
 
 
 @test
@@ -2366,9 +2500,13 @@ def recover_from_descriptor_pressure(desk):
     app.expect_shell(one, where="before restricting the active session")
     restrict_to_spare(40)
     try:
-        app.press("ctrl+shift+d")
-        app.expect_shell(one, where="after the refused split")
-        equal(app.shells(), [one, two], "Shells under pressure")
+        for action in ("ctrl+shift+d", "ctrl+shift+t"):
+            desk.wtype(*app.chords(action), "rec wrong", "-k", "Return")
+            time.sleep(0.15)
+            check(app.file("rec-wrong") is None, "The old shell received input for the refused pane")
+            app.press("Escape")
+            app.expect_shell(one, where=f"after the refused pane ({action})")
+            equal(app.shells(), [one, two], "Shells under pressure")
     finally:
         if app.identity.alive():
             resource.prlimit(pid, resource.RLIMIT_NOFILE, old)

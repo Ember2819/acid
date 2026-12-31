@@ -95,7 +95,9 @@ impl View {
             self.select_match(ids, desk);
         }
         let selected = self.selected(desk);
+        let held = p.window.is_window_active() && self.holding(desk);
         let focused = p.window.is_window_active()
+            && !held
             && self.menu.is_none()
             && !matches!(self.mode, Mode::Grid(_))
             && (self.single.is_some() || !desk.detached.contains_key(&selected));
@@ -165,7 +167,10 @@ impl View {
             self.draw_tooltip(desk, p);
         }
         self.draw_ime(desk, p);
-        if self.menu != Some(Menu::Preferences)
+        if held && let Some(hold) = self.hold {
+            self.toast = None;
+            self.draw_hold(area, p, hold, desk.alert.as_deref());
+        } else if self.menu != Some(Menu::Preferences)
             && let Some(message) = desk.message()
         {
             let r = area.center((area.w - 28.).min(540.), 40.);
@@ -196,6 +201,37 @@ impl View {
         if self.motion.running {
             p.window.request_animation_frame();
         }
+    }
+
+    /// Keep the way back to the keyboard visible, even in a narrow split.
+    fn draw_hold(&mut self, area: Rect, p: &mut Paint, hold: Hold, error: Option<&str>) {
+        let (title, hint) = hold.message(error);
+        let width = p.measure(title, 13., W::MEDIUM);
+        let keys = p.measure(hint, 13., W::NORMAL);
+        let max = (area.w - 28.).clamp(1., 620.);
+        let stack = width + keys + 52. > max;
+        let (w, h) = if stack {
+            ((width.max(keys) + 32.).min(max), 58.)
+        } else {
+            (width + keys + 52., 38.)
+        };
+        let r = Rect::new(area.cx() - w * 0.5, area.bottom() - h - 20., w, h);
+        p.shadow(r, 18., 10., 0.2);
+        p.panel(r, 10., p.theme.panel(), Some(p.theme.ink(0.18)));
+        let (title_box, hint_box) = if stack {
+            (
+                Rect::new(r.x + 12., r.y + 9., r.w - 24., 20.),
+                Rect::new(r.x + 12., r.y + 29., r.w - 24., 20.),
+            )
+        } else {
+            (
+                Rect::new(r.x + 16., r.y, width + 2., h),
+                Rect::new(r.right() - keys - 17., r.y, keys + 2., h),
+            )
+        };
+        p.centered(title_box, title, 13., W::MEDIUM, p.theme.text());
+        p.centered(hint_box, hint, 13., W::NORMAL, p.theme.secondary(0.86));
+        self.hit(Target::Alert, r);
     }
 
     fn draw_workspace(

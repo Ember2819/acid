@@ -121,7 +121,10 @@ impl View {
                 match desk.add(split, &[]) {
                     Ok(new) if grid => self.mode = Mode::Grid(new),
                     Ok(_) => {}
-                    Err(e) => desk.alert = Some(format!("{e:#}")),
+                    Err(e) => {
+                        self.hold = Some(Hold::Unavailable);
+                        desk.alert = Some(format!("{e:#}"));
+                    }
                 }
                 self.reveal_tab = true;
             }
@@ -236,11 +239,17 @@ impl View {
             Sessions => self.show_catalog(Menu::Sessions, desk, cx),
             Layouts => self.show_catalog(Menu::Layouts, desk, cx),
             Session(index) => {
-                if let Some(name) = catalog.names.get(index) {
-                    desk.show_session(name.clone(), false, cx);
+                if let Some(name) = catalog.names.get(index)
+                    && desk.show_session(name.clone(), false, cx)
+                {
+                    self.hold = Some(Hold::Switching);
                 }
             }
-            CreateSession => desk.show_session(self.edit.value().trim().to_owned(), true, cx),
+            CreateSession => {
+                if desk.show_session(self.edit.value().trim().to_owned(), true, cx) {
+                    self.hold = Some(Hold::Switching);
+                }
+            }
             ApplyLayout(index) => {
                 if let Some(name) = catalog.names.get(index).cloned() {
                     // Keep the selected row and its preview in place during startup.
@@ -362,6 +371,15 @@ impl View {
                 && let Some(original) = self.key_recipient
                 && (original != id || self.menu.is_some() || matches!(self.mode, Mode::Grid(_)))
             {
+                self.repeats.mute();
+                return;
+            }
+            // Return, shortcuts and dialog confirmations all belong to the
+            // old surface, even if its successor already has a dialog open.
+            if self.holding(desk) {
+                if key == "escape" && press == Press::New {
+                    self.resume_input(desk, cx);
+                }
                 self.repeats.mute();
                 return;
             }
@@ -589,6 +607,7 @@ impl View {
             return;
         };
         if self.pty_focus == Some(id)
+            && !self.input_paused(self.workspace.read(cx))
             && let Some(t) = self.workspace.read(cx).terms.get(&id)
         {
             t.write(key_event(k, t.mode(), false, true));
@@ -607,6 +626,7 @@ impl View {
             cx.notify();
         }
         if let Some(id) = self.pty_focus
+            && !self.input_paused(self.workspace.read(cx))
             && let Some(t) = self.workspace.read(cx).terms.get(&id)
         {
             t.write(modifiers_changed(old, event.modifiers, t.mode()));
@@ -636,6 +656,17 @@ impl View {
         // An extra button during a left drag must not paste, open a menu or
         // steal the gesture. Terminal mouse reports are tracked separately.
         if self.drag.is_some() && event.button != MouseButton::Left {
+            return;
+        }
+        // The first left click explicitly resumes typing. Middle-click
+        // paste and application mouse reports must not go to a new shell.
+        if self.input_paused(desk) {
+            if event.button == MouseButton::Left {
+                self.workspace
+                    .clone()
+                    .update(cx, |desk, cx| self.resume_input(desk, cx));
+                cx.notify();
+            }
             return;
         }
         let (x, y) = (event.position.x.into(), event.position.y.into());
@@ -956,6 +987,9 @@ impl View {
         _w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.input_paused(self.workspace.read(cx)) {
+            return;
+        }
         let (x, y) = (event.position.x.into(), event.position.y.into());
         if event.pressed_button == Some(MouseButton::Left)
             && links::reveals_links(event.modifiers)
@@ -1183,6 +1217,9 @@ impl View {
 
     pub(super) fn scroll(&mut self, event: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.link_press = None;
+        if self.input_paused(self.workspace.read(cx)) {
+            return;
+        }
         let (x, y) = (event.position.x.into(), event.position.y.into());
         let target = self.at(x, y);
         let line = match target {
