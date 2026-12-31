@@ -12,6 +12,11 @@ case "${1:-}" in
             cargo test --manifest-path "vendor/$crate/Cargo.toml" --all-features
         done
         ;;
+    --platform)
+        export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
+        export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
+        cargo test --manifest-path vendor/gpui_platform_linux/Cargo.toml --features test-support --lib
+        ;;
     --wayland)
         cargo test --locked --all-targets
         bin/build
@@ -20,5 +25,5 @@ case "${1:-}" in
         bin/test-pointer "$app"
         bin/test-ime "$app"
         ;;
-    *) echo "Usage: bin/test [--shell|--terminal|--wayland]" >&2; exit 2 ;;
+    *) echo "Usage: bin/test [--shell|--terminal|--platform|--wayland]" >&2; exit 2 ;;
 esac

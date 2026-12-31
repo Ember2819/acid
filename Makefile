@@ -4,7 +4,7 @@ DATADIR ?= $(PREFIX)/share
 CARGO_TARGET_DIR ?= target
 export CARGO_TARGET_DIR
 
-.PHONY: all build test test-wayland test-shell test-terminal install uninstall
+.PHONY: all build test test-wayland test-shell test-terminal test-platform install uninstall
 
 all: build
 
@@ -22,6 +22,9 @@ test-shell:
 
 test-terminal:
 	bin/test --terminal
+
+test-platform:
+	bin/test --platform
 
 # Replace the executable atomically so running sessions keep their own image.
 install: build
