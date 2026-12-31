@@ -366,6 +366,104 @@ pub fn ink(color: u32, alpha: f32) -> Hsla {
     c
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Elide {
+    Start,
+    Middle,
+    End,
+}
+
+impl Elide {
+    fn tab(title: &str) -> Self {
+        // Keep differentiating endings such as "-staging" or "west-2"
+        // on identifiers. Prose and unstructured titles read from the start.
+        if title.contains(['-', '_', '.', '/', ':'])
+            || title.ends_with(|c: char| c.is_ascii_digit())
+        {
+            Self::Middle
+        } else {
+            Self::End
+        }
+    }
+}
+
+/// Prefer a full component near the middle cut, especially when the
+/// final component is just a number (e.g. "west-1" beside "west-2").
+fn identifier_tail(text: &str, keep: usize) -> usize {
+    let half = keep / 2;
+    if keep < 6 || !text.is_ascii() {
+        return half;
+    }
+    let candidates = half.saturating_sub(2).max(2)..=(half + 2).min(keep - 3);
+    candidates
+        .rev()
+        .filter(|&n| {
+            matches!(
+                text.as_bytes()[text.len() - n - 1],
+                b'-' | b'_' | b'/' | b':' | b'.' | b' '
+            )
+        })
+        .min_by_key(|&n| n.abs_diff(half))
+        .unwrap_or(half)
+}
+
+/// Elide at a grapheme boundary. GPUI's visual x-to-byte lookup is a
+/// useful shortcut for plain ASCII, but can land at the opposite end of
+/// an RTL run. Always check the advance after shaping the ellipsis.
+fn ellipsize<T>(
+    text: &str,
+    side: Elide,
+    ascii_count: usize,
+    mut fit: impl FnMut(&str) -> Option<T>,
+) -> Option<T> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let boundaries = (!text.is_ascii()).then(|| {
+        text.grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect::<Vec<_>>()
+    });
+    let count = boundaries.as_ref().map_or(text.len(), |b| b.len() - 1);
+    let byte = |n: usize| boundaries.as_ref().map_or(n, |b| b[n]);
+    let mut label = String::new();
+    let mut probe = |keep: usize| {
+        let tail = match side {
+            Elide::End => 0,
+            Elide::Start => keep,
+            Elide::Middle => identifier_tail(text, keep),
+        };
+        label.clear();
+        let prefix = &text[..byte(keep - tail)];
+        label.push_str(if side == Elide::Middle {
+            prefix.trim_end_matches([' ', '-', '_', '.', '/', ':'])
+        } else {
+            prefix
+        });
+        label.push('…');
+        label.push_str(&text[byte(count - tail)..]);
+        fit(&label)
+    };
+    if boundaries.is_none()
+        && side != Elide::Middle
+        && count > 0
+        && let Some(result) = probe(ascii_count.min(count - 1))
+    {
+        return Some(result);
+    }
+    let mut best = None;
+    let (mut start, mut end) = (0, count);
+    while start < end {
+        let mid = start + (end - start) / 2;
+        if let Some(result) = probe(mid) {
+            best = Some(result);
+            start = mid + 1;
+        } else {
+            end = mid;
+        }
+    }
+    best
+}
+
 pub struct Paint<'a> {
     pub window: &'a mut Window,
     pub cx: &'a mut App,
@@ -539,8 +637,12 @@ impl Paint<'_> {
         }
         let cut = line.width - px(width - self.measure("…", size, weight));
         let index = line.index_for_x(cut).unwrap_or(text.len());
-        let start = text.ceil_char_boundary((index + 1).min(text.len()));
-        format!("…{}", &text[start..]).into()
+        let count = text.len().saturating_sub(index + 1);
+        ellipsize(text, Elide::Start, count, |s| {
+            (self.measure(s, size, weight) <= width).then(|| s.to_owned())
+        })
+        .unwrap_or_default()
+        .into()
     }
 
     /// Wrap a short note once, using the same shaped glyphs as the label.
@@ -563,18 +665,41 @@ impl Paint<'_> {
     /// Returns the actual advance so adjacent secondary labels don't need
     /// hard-coded offsets. Elide at the last whole glyph that fits.
     pub fn text(&mut self, r: Rect, text: &str, sz: f32, weight: FontWeight, color: u32) -> f32 {
+        self.label(r, text, sz, weight, color, Elide::End).0
+    }
+
+    /// Whether the tab needs a full title on hover.
+    pub fn tab_label(&mut self, r: Rect, text: &str, weight: FontWeight, color: u32) -> bool {
+        self.label(r, text, 13., weight, color, Elide::tab(text)).1
+    }
+
+    fn label(
+        &mut self,
+        r: Rect,
+        text: &str,
+        sz: f32,
+        weight: FontWeight,
+        color: u32,
+        side: Elide,
+    ) -> (f32, bool) {
         if r.w < 2. || r.h < 1. || text.is_empty() || self.alpha < 0.01 {
-            return 0.;
+            return (0., !text.is_empty());
         }
         let mut line = self.shape(text, sz, weight, color);
-        if line.width > px(r.w) {
+        let truncated = line.width > px(r.w);
+        if truncated {
             let space = r.w - self.measure("…", sz, weight);
             if space < 0. {
-                return 0.;
+                return (0., true);
             }
             let offset = line.index_for_x(px(space)).unwrap_or(text.len());
-            let truncated = format!("{}…", &text[..text.floor_char_boundary(offset)]);
-            line = self.shape(&truncated, sz, weight, color);
+            let Some(short) = ellipsize(text, side, offset, |s| {
+                let line = self.shape(s, sz, weight, color);
+                (line.width <= px(r.w)).then_some(line)
+            }) else {
+                return (0., true);
+            };
+            line = short;
         }
         let origin = point(
             self.window.pixel_snap(px(r.x)),
@@ -588,7 +713,7 @@ impl Paint<'_> {
             self.window,
             self.cx,
         );
-        f32::from(line.width).min(r.w)
+        (f32::from(line.width).min(r.w), truncated)
     }
 
     pub fn centered(&mut self, r: Rect, text: &str, sz: f32, weight: FontWeight, color: u32) {
@@ -1190,8 +1315,47 @@ fn visible(space: f32, cell: f32, count: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use alacritty_terminal::vte::ansi::Color;
     use gpui::{ShapedGlyph, ShapedRun};
+
+    #[test]
+    fn similar_tab_names_keep_their_distinguishing_endings() {
+        for last in ['1', '2'] {
+            let title = format!("production-api-gateway-eu-west-{last}");
+            let short = ellipsize(&title, Elide::tab(&title), 0, |s| {
+                (s.chars().count() <= 13).then(|| s.to_owned())
+            })
+            .unwrap();
+            assert_eq!(short, format!("produc…west-{last}"));
+            assert_eq!(identifier_tail(&title, 9), 6);
+            assert_eq!(identifier_tail(&title, 11), 6);
+            assert_eq!(identifier_tail(&title, 18), 9);
+        }
+        let fit = |s: &str| (s.chars().count() <= 8).then(|| s.to_owned());
+        assert_eq!(
+            ellipsize("controller", Elide::tab("controller"), 7, fit).unwrap(),
+            "control…"
+        );
+    }
+
+    #[test]
+    fn elision_preserves_complete_graphemes_and_respects_the_measured_width() {
+        use unicode_segmentation::UnicodeSegmentation;
+        let fit = |s: &str| (s.graphemes(true).count() <= 3).then(|| s.to_owned());
+        assert_eq!(ellipsize("مرحبا", Elide::End, 9, fit).unwrap(), "مر…");
+        assert_eq!(ellipsize("á👩‍🚀cd", Elide::End, 1, fit).unwrap(), "á👩‍🚀…");
+        assert_eq!(ellipsize("abcd🇧🇷ö", Elide::Start, 2, fit).unwrap(), "…🇧🇷ö");
+        assert_eq!(ellipsize("runner", Elide::End, 5, fit).unwrap(), "ru…");
+        assert_eq!(ellipsize("runner", Elide::Start, 5, fit).unwrap(), "…er");
+        assert_eq!(ellipsize("test", Elide::Start, 1, |_| None::<()>), None);
+        let mut probes = 0;
+        ellipsize(&"🇧🇷".repeat(4096), Elide::End, 0, |s| {
+            probes += 1;
+            (s.len() <= 800).then_some(())
+        });
+        assert!(probes <= 13);
+    }
 
     fn layout(glyphs: &[(u32, f32)]) -> Arc<LineLayout> {
         Arc::new(LineLayout {

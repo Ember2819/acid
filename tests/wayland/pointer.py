@@ -213,7 +213,7 @@ class Mouse:
         settle(self.desk)
 
 
-def start(desk, *args, settings=""):
+def start(desk, *args, settings="", trace=False):
     """The app, its mouse, and its first shells. Animations are off by default."""
     config = desk.dirs["config"] / "multi-term/config.toml"
     config.parent.mkdir(exist_ok=True)
@@ -222,7 +222,7 @@ def start(desk, *args, settings=""):
     if not hasattr(desk, "mouse"):
         desk.mouse = Mouse(desk)
     desk.mouse.reset()
-    app = desk.app(*args)
+    app = desk.app(*args, trace=trace)
     shells = app.launch()
     window = app.main()["rect"]
     equal((window["x"], window["y"], window["width"], window["height"]), (0, 0, W, H), "Main window")
@@ -1503,6 +1503,193 @@ def pointer_with_animations(desk):
     mouse.drag((W * 0.65, BAR + HEADER / 2), (W * 0.25, H - 45))
     desk.until("panes to be stacked", lambda: new.size()[0] >= full[0] - 1)
     app.expect_shell(new, where="after moving below")
+
+
+def tab_order(app, count):
+    """The shells in tab order, by pane. Leaves the last tab selected."""
+    found = []
+    for n in range(1, count + 1):
+        app.press(f"alt+{n}")
+        settle(app.desk)
+        found.append(int(app.main()["name"].split()[0].removeprefix("pane-")))
+    return found
+
+
+def strip_open(app, mouse, x):
+    """Click where a preview would be and see whether the tab changes."""
+    before = app.main()["name"]
+    mouse.click(x, BAR + 40)
+    return app.main()["name"] != before
+
+
+@test
+def drag_tab_below_the_bar(desk):
+    """A tab dragged along the bar keeps its place when the pointer drifts below it."""
+    for y in (50, 95):
+        app, mouse, shells = start(desk, "--tabs", "4")
+        mouse.drag((tab(1)[0], 22), (tab(4)[0], y), slowly=True)
+        check(len(app.windows()) == 1, "The tab was torn off")
+        equal(tab_order(app, 4), [2, 3, 4, 1], f"Order after a drop at y {y}")
+        app.stop()
+    app, mouse, shells = start(desk, "--tabs", "4")
+    app.press("ctrl+shift+s")
+    settle(desk)
+    mouse.drag((80, 70), (235, 181), slowly=True)
+    equal(tab_order(app, 4), [2, 3, 4, 1], "Order after drifting out of the sidebar")
+
+
+@test
+def flick_tab_past_the_last(desk):
+    """Empty space after the last tab means the last place, even in one motion event."""
+    app, mouse, shells = start(desk, "--tabs", "3")
+    x = tab(3)[0] + 260
+    with mouse.dragging(tab(1), tab(1)):
+        mouse.burst((x, 22), (x + 1, 22))
+    equal(tab_order(app, 3), [2, 3, 1], "Order after a flick past the last tab")
+
+
+@test
+def quick_clicks_where_the_bar_moves(desk):
+    """The second of two quick clicks never acts as a double click on something new."""
+    app, mouse, shells = start(desk, "--tabs", "2")
+    mouse.click(*new_tab_button(2), count=2)
+    three = app.wait_shells(3)[2]
+    app.expect_shell(three, where="after two clicks on +")  # Not a rename field.
+    mouse.click(*tab(2), count=2)  # On a tab a double click still renames.
+    app.type("renamed", enter=True)
+    app.expect_shell(shells[1], where="after renaming")
+    app.stop()
+
+    app, mouse, _ = start(desk, "--tabs", "10", trace=True)
+    left, visible, each = full_bar()
+    arrow = left + each * visible + 12, 22
+    for _ in range(10 - visible - 1):
+        mouse.click(*arrow)
+        time.sleep(DOUBLE_CLICK)
+    _, since = app.wayland_events()
+    mouse.click(*arrow, count=2)
+    mouse.click(*arrow)
+    time.sleep(0.2)
+    asked = [e for e in app.wayland_events(since)[0] if "set_maximized" in e or "toplevel#" in e and ".move(" in e]
+    equal(asked, [], "Window requests from clicks on an arrow at its end")
+
+
+@test
+def middle_click_a_background_tab(desk):
+    """Closing another tab keeps the current one, unless its command needs a question."""
+    app, mouse, shells = start(desk, "--tabs", "5")
+    app.run("MARK=here")
+    mouse.click(*tab(4), MIDDLE)
+    equal(app.wait_shells(4), shells[:3] + shells[4:], "Shells left")
+    app.expect_shell(shells[0], "here", "after closing tab 4")
+    app.press("alt+3")
+    app.wait_selected(shells[2])
+    mouse.click(*tab(1), MIDDLE)
+    app.wait_shells(3)
+    app.expect_shell(shells[2], where="after closing a tab before it")
+    app.press("alt+1")
+    app.wait_selected(shells[1])
+    app.run("sleep 60")
+    settle(desk)
+    time.sleep(0.4)
+    app.press("alt+2")
+    app.wait_selected(shells[2])
+    mouse.click(*tab(1), MIDDLE)
+    app.wait_selected(shells[1])
+    equal(len(app.shells()), 3, "Shells while asking")
+
+
+@test
+def previews_after_a_new_tab(desk):
+    """A tiny nudge after clicking + keeps the new terminal visible."""
+    app, mouse, _ = start(desk, "--tabs", "4", settings="# defaults\n")
+    x, y = new_tab_button(4)
+    mouse.click(x, y)
+    app.wait_selected(app.wait_shells(5)[4])
+    settle(desk)
+    mouse.move(x + 1, y)
+    time.sleep(0.9)
+    check(not strip_open(app, mouse, tab(2)[0]), "A small pointer tremor opened previews")
+    mouse.move(*tab(3))
+    time.sleep(0.9)
+    check(strip_open(app, mouse, tab(2)[0]), "Deliberate hover no longer opened previews")
+
+
+@test
+def previews_do_not_cover_typing(desk):
+    """Previews neither open after a click on a tab nor stay while typing or without a pointer."""
+    app, mouse, shells = start(desk, "--tabs", "4", settings="# defaults\n")
+    two = shells[1]
+    mouse.move(700, 500)
+    settle(desk)
+    mouse.move(*tab(2))
+    time.sleep(0.05)
+    mouse.press()
+    time.sleep(0.03)
+    mouse.release()
+    app.wait_selected(two)
+    time.sleep(0.9)
+    settle(desk)
+    check(not strip_open(app, mouse, tab(4)[0]), "Previews opened after the click")
+    # Hovering still opens them, and typing closes them.
+    mouse.move(*tab(2))
+    time.sleep(0.9)
+    settle(desk)
+    app.type("x")
+    time.sleep(0.5)
+    settle(desk)
+    check(not strip_open(app, mouse, tab(4)[0]), "Previews stayed while typing")
+    mouse.move(*tab(2))
+    time.sleep(0.9)
+    settle(desk)
+    check(strip_open(app, mouse, tab(4)[0]), "Previews never opened")
+    app.press("alt+2")
+    app.wait_selected(two)
+
+    desk.swaymsg(
+        f"[pid={app.process.pid}] floating enable, resize set 1000 px 600 px, "
+        "move absolute position 200 px 200 px"
+    )
+    desk.until("the window to float", lambda: (w := app.floating()) and w["rect"]["width"] == 1000)
+    settle(desk)
+    mouse.move(500, 500)
+    settle(desk)
+    mouse.move(500, 222)
+    time.sleep(0.05)
+    mouse.move(500, 100)
+    time.sleep(1)
+    settle(desk)
+    # A press without an earlier move into the bar.
+    each = min(194, (1000 - 165 - 123 - 46) / 4)
+    mouse.move(200 + 165 + each * 3.4, 200 + BAR + 40)
+    mouse.press()
+    mouse.release()
+    settle(desk)
+    app.wait_selected(two)
+
+
+@test
+def selected_tab_stays_in_a_full_bar(desk):
+    """An earlier shell that exits can't push the selected tab off the bar."""
+    app, mouse, shells = start(desk, "--tabs", "16")
+    app.press("alt+1")
+    app.wait_selected(shells[0])
+    app.run("while [ ! -e $MT_DIR/go ]; do sleep 0.05; done; exit")
+    app.press("alt+9")
+    app.wait_selected(shells[8])
+    settle(desk)
+    left, visible, each = full_bar()
+    for _ in range(6):  # Tab 9 becomes the first that is visible.
+        mouse.click(left + each * visible + 12, 22)
+        time.sleep(DOUBLE_CLICK)
+    (app.dir / "go").touch()
+    app.wait_shells(15)
+    time.sleep(0.2)
+    settle(desk)
+    mouse.click(*slot(2))
+    app.wait_selected(shells[9])  # So the first place still holds tab 9.
+    mouse.click(*slot(1))
+    app.wait_selected(shells[8])
 
 
 if __name__ == "__main__":

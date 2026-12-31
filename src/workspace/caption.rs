@@ -53,10 +53,15 @@ impl Caption {
         label: &str,
         path: String,
     ) -> Self {
+        let name = if crate::terminal::visible_label(name) {
+            name
+        } else {
+            ""
+        };
         let folder = path
             .rsplit('/')
             .next()
-            .filter(|s| !s.is_empty())
+            .filter(|s| crate::terminal::visible_label(s))
             .unwrap_or("/");
         let shell = matches!(
             process,

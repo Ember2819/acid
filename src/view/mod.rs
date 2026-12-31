@@ -138,6 +138,13 @@ enum Target {
 }
 
 impl Target {
+    fn tab(self) -> Option<Id> {
+        match self {
+            Self::Tab(id) | Self::TabMenu(id) | Self::Preview(id) => Some(id),
+            _ => None,
+        }
+    }
+
     fn cursor(self) -> CursorStyle {
         match self {
             Self::Pane(_) => CursorStyle::IBeam,
@@ -241,12 +248,17 @@ struct View {
     reports: Vec<Report>,
     incoming: Option<drop_files::Incoming>,
     hover: Option<Target>,
-    hover_since: Instant,
+    hover_ready: bool,
+    tab_hint: Option<(Rect, String)>,
     hover_timer: Option<gpui::Task<()>>,
     strip: bool,
     tab_slots: Vec<(usize, Rect)>,
+    /// The selected tab, its place, and whether the rail showed it when last drawn.
+    tab_place: Option<(Id, usize, bool)>,
     glide: Option<glide::Glide>,
     last_lifted_click: Option<Id>,
+    /// Suppress previews in the click area even if a new tab moves under it.
+    last_press: Option<(Target, (f32, f32))>,
     tab_offset: f32,
     tab_step: f32,
     wheel: f32,
@@ -289,8 +301,9 @@ impl View {
                 this.pressed.clear();
                 this.repeats.mute();
                 this.modifiers = Default::default();
-                this.strip = false;
+                this.dismiss_hover();
                 this.hover = None;
+                this.last_press = None;
                 this.drag = None;
                 this.release_reports(this.workspace.read(cx));
                 this.link_press = None;
@@ -353,12 +366,15 @@ impl View {
             reports: Vec::new(),
             incoming: None,
             hover: None,
-            hover_since: Instant::now(),
+            hover_ready: false,
+            tab_hint: None,
             hover_timer: None,
             strip: false,
             tab_slots: Vec::new(),
+            tab_place: None,
             glide: None,
             last_lifted_click: None,
+            last_press: None,
             tab_offset: 0.,
             tab_step: 0.,
             wheel: 0.,
@@ -481,13 +497,14 @@ impl View {
         }
     }
 
-    // Tiles move without the pointer when a terminal ends, a filter changes or a
-    // pane returns. Once they rest, highlight the one that is under the pointer.
+    // Tabs and tiles can move without the pointer. Re-evaluate them once
+    // motion settles, but never start a fresh preview timer after a click.
     fn settled_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.hover.is_none()
-            || self.motion.running
+        let Some(hover) = self.hover else { return };
+        let rail = self.mode == Mode::Tabs && hover.tab().is_some();
+        if self.motion.running
             || self.drag.is_some()
-            || !matches!(self.mode, Mode::Grid(_))
+            || !rail && !matches!(self.mode, Mode::Grid(_))
             || self.menu.is_some() && !self.filtering()
             || !window.is_window_hovered()
         {
@@ -496,52 +513,69 @@ impl View {
         let point = window.mouse_position();
         let target = self.at(point.x.into(), point.y.into());
         if target != self.hover {
-            self.hover_changed(target, cx);
+            if rail && !self.hover_ready && self.hover_timer.is_none() {
+                self.hover = target;
+            } else {
+                self.hover_changed(target, cx);
+            }
             window.request_animation_frame();
         }
+    }
+
+    fn dismiss_hover(&mut self) {
+        self.strip = false;
+        self.hover_ready = false;
+        self.hover_timer = None;
     }
 
     fn hover_changed(&mut self, target: Option<Target>, cx: &mut Context<Self>) {
         if self.hover == target {
             return;
         }
+        let old = self.hover.and_then(Target::tab);
+        let tab = target.and_then(Target::tab);
         self.hover = target;
-        self.hover_since = Instant::now();
+        cx.notify();
+        // The menu affordance and preview are part of the same tab.
+        if tab.is_some() && tab == old {
+            return;
+        }
         self.hover_timer = None;
-        if !matches!(
-            target,
-            Some(Target::Tab(_) | Target::Preview(_) | Target::TabMenu(_) | Target::Strip)
-        ) {
+        self.hover_ready = false;
+        if tab.is_none() && target != Some(Target::Strip) {
             self.strip = false;
         }
-        if matches!(
-            target,
-            Some(Target::Tab(_) | Target::TabMenu(_) | Target::Action(_) | Target::PaneAction(..))
-        ) {
-            let delay = if matches!(target, Some(Target::Tab(_) | Target::TabMenu(_))) {
-                self.workspace.read(cx).settings.preview_delay
-            } else {
-                400
-            };
-            self.hover_timer = Some(cx.spawn(async move |weak, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay))
-                    .await;
-                let _ = weak.update(cx, |this, cx| {
-                    if matches!(this.hover, Some(Target::Tab(_) | Target::TabMenu(_)))
-                        && this.menu.is_none()
-                        && this.drag.is_none()
-                        && this.mode == Mode::Tabs
-                        && this.workspace.read(cx).settings.previews
-                        && !this.workspace.read(cx).sidebar
-                    {
-                        this.strip = true;
-                    }
-                    cx.notify();
-                });
-            }));
+        if self.drag.is_some()
+            || self.menu.is_some()
+            || tab.is_some() && self.last_press.is_some()
+            || tab.is_none() && !matches!(target, Some(Target::Action(_) | Target::PaneAction(..)))
+        {
+            return;
         }
-        cx.notify();
+        let settings = &self.workspace.read(cx).settings;
+        let delay = if tab.is_some() && settings.previews && !self.workspace.read(cx).sidebar {
+            settings.preview_delay
+        } else {
+            400
+        };
+        self.hover_timer = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.menu.is_some() || this.drag.is_some() {
+                    return;
+                }
+                this.hover_ready = true;
+                if tab.is_some() && this.mode == Mode::Tabs {
+                    let desk = this.workspace.read(cx);
+                    this.strip = desk.settings.previews
+                        && desk.layout.tabs.len() > 1
+                        && (!desk.sidebar || this.size.w < 620.);
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn flash(&mut self, text: impl Into<String>, cx: &mut Context<Workspace>) {
@@ -606,6 +640,16 @@ impl Render for View {
                                 }
                             },
                         );
+                        // Leaving for a desktop bar need not send a final motion.
+                        let left = view.clone();
+                        window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture {
+                                left.update(cx, |this, cx| {
+                                    this.last_press = None;
+                                    this.hover_changed(None, cx);
+                                });
+                            }
+                        });
                         let dragged = view.clone();
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                             if phase == DispatchPhase::Capture && !bounds.contains(&event.position)

@@ -27,9 +27,13 @@ pub(super) struct TabDrag {
     pub moved: bool,
 }
 
+pub(super) fn moved(start: (f32, f32), x: f32, y: f32) -> bool {
+    (x - start.0).hypot(y - start.1) > 5.
+}
+
 impl TabDrag {
     pub(super) fn past_threshold(&self, x: f32, y: f32) -> bool {
-        (x - self.start.0).hypot(y - self.start.1) > 5.
+        moved(self.start, x, y)
     }
 
     pub(super) fn detached(&self, x: f32, y: f32) -> bool {
@@ -38,6 +42,41 @@ impl TabDrag {
         } else {
             y - self.start.1 > 80.
         }
+    }
+
+    /// The place under the pointer. Until the tab tears off, it follows the pointer only
+    /// along the rail, so drifting sideways must not lose the drop. Beyond the ends, a
+    /// rail that scrolls does so instead, and otherwise the nearest end is meant.
+    pub(super) fn place(
+        &self,
+        slots: &[(usize, Rect)],
+        scrolls: bool,
+        x: f32,
+        y: f32,
+    ) -> Option<usize> {
+        if self.detached(x, y) {
+            return None;
+        }
+        let at = if self.vertical { y } else { x };
+        let span = |r: &Rect| {
+            if self.vertical {
+                (r.y, r.bottom())
+            } else {
+                (r.x, r.right())
+            }
+        };
+        let shown = || slots.iter().filter(|(_, r)| r.w >= 1. && r.h >= 1.);
+        let (first, last) = (shown().next()?, shown().next_back()?);
+        if scrolls && !(span(&first.1).0..span(&last.1).1).contains(&at) {
+            return None;
+        }
+        let distance = |r: &Rect| {
+            let (start, end) = span(r);
+            (start - at).max(at - end).max(0.)
+        };
+        shown()
+            .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
+            .map(|&(i, _)| i)
     }
 }
 
@@ -145,6 +184,18 @@ impl Track {
 }
 
 impl View {
+    /// Another tab closing can push the selected one off the rail, or select a different
+    /// one. Keep it in view, unless the user had scrolled away from it.
+    fn follow_selected(&mut self, desk: &Workspace) {
+        let (id, index) = (desk.layout.current().id, desk.layout.index);
+        if let Some((old, place, shown)) = self.tab_place
+            && self.drag.is_none()
+            && (old != id || (place != index && shown))
+        {
+            self.reveal_tab = true;
+        }
+    }
+
     /// Scroll the rail in use while a dragged tab is held at one of its ends, moving
     /// that tab along. Returns a tab to bring into view, if any.
     fn auto_scroll(
@@ -276,6 +327,9 @@ impl View {
         let track = Rect::new(start + shift, bar.y, w * layout.visible as f32, bar.h);
         let max = (count - layout.visible) as f32 * w;
         let in_use = !desk.sidebar || bar.w < 620.;
+        if in_use {
+            self.follow_selected(desk);
+        }
         let reveal = if in_use {
             self.auto_scroll(Key::Scroll, track, w, max, desk)
         } else {
@@ -291,6 +345,9 @@ impl View {
             self.max_offset = max;
             self.tab_offset = offset;
             self.tab_step = w;
+            let at = index as f32 * w - offset;
+            let shown = at > -1. && at + w < track.w + 1.;
+            self.tab_place = Some((desk.layout.current().id, index, shown));
         }
         let scroll = self.motion.follow(Key::Scroll, offset, 170.);
         let left = track.x - scroll;
@@ -303,9 +360,9 @@ impl View {
                 let a = Rect::new(x, bar.y, ARROW, bar.h);
                 let target = Target::ScrollTabs(forward);
                 let hot = enabled && self.hover == Some(target);
-                if enabled {
-                    self.hit(target, a);
-                }
+                // At its end an arrow does nothing. It must not turn into the title bar,
+                // where a second click would maximize the window.
+                self.hit(if enabled { target } else { Target::Strip }, a);
                 p.icon(
                     icon,
                     a,
@@ -408,6 +465,9 @@ impl View {
         // The whole overlay intercepts clicks, including the margins between
         // thumbnails and the unused portion of a short row.
         self.hit(Target::Strip, backdrop);
+        if let Some((anchor, _)) = self.tab_hint.as_mut() {
+            anchor.h = anchor.h.max(backdrop.bottom() - anchor.y);
+        }
         p.clip(Rect::new(0., backdrop.y, backdrop.w, expanded + 26.), |p| {
             p.shadow(backdrop, 0., 12., 0.20 * progress);
         });
@@ -504,6 +564,9 @@ impl View {
         let item_h = 37.;
         let max = (desk.layout.tabs.len() as f32 * item_h - items.h).max(0.);
         let in_use = desk.sidebar && self.size.w >= 620.;
+        if in_use {
+            self.follow_selected(desk);
+        }
         let reveal = if in_use {
             self.auto_scroll(Key::SideScroll, items, item_h, max, desk)
         } else {
@@ -520,6 +583,9 @@ impl View {
             self.tab_offset = offset;
             self.max_offset = max;
             self.tab_step = 0.;
+            let at = desk.layout.index as f32 * item_h - offset;
+            let shown = at > -1. && at + item_h < items.h + 1.;
+            self.tab_place = Some((desk.layout.current().id, desk.layout.index, shown));
         }
         let off = self.motion.follow(Key::SideScroll, offset, 140.);
         let enter = if self.motion.has(Key::SideHighlight) {
@@ -590,7 +656,7 @@ impl View {
         desk: &Workspace,
         p: &mut Paint,
     ) {
-        let over = matches!(self.hover,Some(Target::Tab(id)|Target::TabMenu(id)|Target::Preview(id)) if id==tab.id);
+        let over = self.hover.and_then(Target::tab) == Some(tab.id);
         self.hit(Target::Tab(tab.id), visible);
         let hover = self
             .motion
@@ -634,7 +700,12 @@ impl View {
             if self.hover == Some(Target::TabMenu(tab.id)) {
                 p.round(b, 5., p.theme.ink(0.16));
             }
-            p.icon(Icon::More, b, 15., p.theme.ink(0.84));
+            // Leave a single ellipsis on a shortened title. The same
+            // chevron as the session name opens the tab's menu.
+            let alpha = p.alpha;
+            p.alpha *= hover;
+            p.icon(Icon::Down, b, 14., p.theme.ink(0.78));
+            p.alpha = alpha;
             self.hit(Target::TabMenu(tab.id), visible.intersect(b));
             end = b.x - 3.;
         } else if desk.detached.contains_key(&tab.active) {
@@ -673,19 +744,73 @@ impl View {
         } else {
             p.theme.ink(0.84)
         };
-        p.text(
-            title,
-            &info.title,
-            13.,
-            if active { W::SEMIBOLD } else { W::MEDIUM },
-            c,
-        );
+        let weight = if active { W::SEMIBOLD } else { W::MEDIUM };
+        let shortened = p.tab_label(title, &info.title, weight, c);
+        if shortened && over && self.hover_ready {
+            self.tab_hint = Some((visible, info.title));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn drag(vertical: bool, start: (f32, f32)) -> TabDrag {
+        TabDrag {
+            id: 1,
+            original: 0,
+            start,
+            current: start,
+            frame: Rect::default(),
+            vertical,
+            moved: true,
+        }
+    }
+
+    #[test]
+    fn a_dragged_tab_keeps_its_place_while_the_pointer_drifts_off_the_rail() {
+        let bar: Vec<_> = (0..4)
+            .map(|i| (i, Rect::new(165. + 194. * i as f32, 0., 194., 44.)))
+            .collect();
+        let d = drag(false, (240., 22.));
+        for y in [-30., 0., 22., 44., 60., 102.] {
+            assert_eq!(d.place(&bar, false, 830., y), Some(3), "at y {y}");
+        }
+        assert_eq!(d.place(&bar, false, 830., 103.), None, "torn off");
+
+        // The sidebar, including the gaps between its rows.
+        let side: Vec<_> = (0..4)
+            .map(|i| (i, Rect::new(8., 53. + 37. * i as f32, 202., 34.)))
+            .collect();
+        let d = drag(true, (80., 70.));
+        for x in [0., 80., 215., 250.] {
+            assert_eq!(d.place(&side, false, x, 170.), Some(3), "at x {x}");
+            assert_eq!(d.place(&side, false, x, 88.), Some(0), "gap at x {x}");
+        }
+        assert_eq!(d.place(&side, false, 251., 170.), None, "torn off");
+    }
+
+    #[test]
+    fn past_the_ends_a_full_rail_scrolls_and_a_short_one_takes_the_nearest_place() {
+        // As in a full bar: places scrolled out of view are empty.
+        let slots: Vec<_> = (0..6)
+            .map(|i| {
+                let w = if (1..5).contains(&i) { 130. } else { 0. };
+                (
+                    i,
+                    Rect::new(189. + 130. * (i as f32 - 1.).clamp(0., 4.), 0., w, 44.),
+                )
+            })
+            .collect();
+        let d = drag(false, (240., 22.));
+        assert_eq!(d.place(&slots, false, 1200., 22.), Some(4));
+        assert_eq!(d.place(&slots, false, 20., 22.), Some(1));
+        assert_eq!(d.place(&slots, true, 1200., 22.), None);
+        assert_eq!(d.place(&slots, true, 20., 22.), None);
+        assert_eq!(d.place(&slots, true, 460., 60.), Some(3));
+        assert_eq!(d.place(&[], false, 460., 22.), None);
+    }
 
     #[test]
     fn widening_keeps_visible_tabs_even_as_tools_and_session_name_appear() {

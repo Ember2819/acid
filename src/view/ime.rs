@@ -395,6 +395,7 @@ impl EntityInputHandler for View {
     ) {
         let owner = self.ime_owner(window, cx);
         if let Some((owner, text)) = self.ime.commit(owner, text) {
+            self.dismiss_hover();
             let workspace = self.workspace.clone();
             workspace.update(cx, |desk, cx| match owner {
                 Owner::Terminal(id) => {
@@ -433,6 +434,7 @@ impl EntityInputHandler for View {
             ..
         }) = self.ime.marked
         {
+            self.dismiss_hover();
             // As typing does, return to the prompt.
             self.workspace.update(cx, |desk, _| {
                 if let Some(t) = desk.terms.get_mut(&id)

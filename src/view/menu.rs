@@ -249,7 +249,7 @@ impl View {
         self.catalog = Default::default();
         self.menu = Some(menu);
         self.filter_origin = self.filtering().then(|| self.selected(desk));
-        self.strip = false;
+        self.dismiss_hover();
         self.menu_scroll = Default::default();
         self.choice = if menu == Menu::Switch {
             desk.layout

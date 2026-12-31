@@ -69,6 +69,7 @@ impl View {
         self.reveal_tab |= changed_size;
         self.size = area;
         self.hits.clear();
+        self.tab_hint = None;
         self.tab_slots.clear();
         self.dividers.clear();
         self.surfaces.clear();
@@ -1128,7 +1129,13 @@ impl View {
 
     fn draw_tooltip(&mut self, desk: &Workspace, p: &mut Paint) {
         let Some(target) = self.hover else { return };
-        if self.drag.is_some() || self.hover_since.elapsed() < Duration::from_millis(375) {
+        if self.drag.is_some() || !self.hover_ready {
+            return;
+        }
+        if target.tab().is_some() {
+            if let Some((anchor, label)) = self.tab_hint.take() {
+                self.tooltip(p, anchor, &label, desk.sidebar && self.size.w >= 620.);
+            }
             return;
         }
         let Some(hit) = self.hits.iter().rev().find(|h| h.target == target) else {
@@ -1167,19 +1174,31 @@ impl View {
         } else {
             format!("{label}   {key}")
         };
+        self.tooltip(p, hit.bounds, &label, false);
+    }
+
+    fn tooltip(&mut self, p: &mut Paint, anchor: Rect, label: &str, beside: bool) {
         let a = self.motion.value(Key::Tooltip, 1., 115.);
-        let width = p.measure(&label, 12., W::MEDIUM).ceil() + 18.;
-        let y = if hit.bounds.bottom() + 36. > self.size.bottom() {
-            hit.bounds.y - 33.
+        let inset = self.size.inset(5.);
+        let budget = if beside {
+            inset.right() - anchor.right() - 14.
         } else {
-            hit.bounds.bottom() + 6.
+            inset.w
         };
-        let rect = Rect::new(hit.bounds.cx() - width / 2., y + (1. - a) * 3., width, 27.)
-            .clamp_inside(self.size.inset(5.));
+        let width = p.measure(label, 12., W::MEDIUM).ceil() + 18.;
+        let (x, y) = if beside && width <= budget {
+            (anchor.right() + 14., anchor.cy() - 13.5)
+        } else if anchor.bottom() + 36. > self.size.bottom() {
+            (anchor.cx() - width / 2., anchor.y - 33.)
+        } else {
+            (anchor.cx() - width / 2., anchor.bottom() + 6.)
+        };
+        let rect = Rect::new(x, y + (1. - a) * 3., width, 27.).clamp_inside(inset);
         p.alpha = a;
         p.shadow(rect, 7., 8., 0.28);
         p.panel(rect, 7., p.theme.panel(), Some(p.theme.ink(0.18)));
-        p.centered(rect, &label, 12., W::MEDIUM, p.theme.text());
+        let body = rect.center((rect.w - 18.).max(0.), rect.h);
+        p.centered(body, label, 12., W::MEDIUM, p.theme.text());
         p.alpha = 1.;
     }
 }

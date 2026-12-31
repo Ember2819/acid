@@ -26,7 +26,7 @@ impl View {
         }
         self.pause_filter(id);
         self.mode = Mode::Tabs;
-        self.strip = false;
+        self.dismiss_hover();
         self.reveal_tab = true;
         desk.focus(id);
     }
@@ -43,7 +43,7 @@ impl View {
             None
         };
         self.mode = Mode::Lift(id, crate::layout::lift_bounds(self.size, tile));
-        self.strip = false;
+        self.dismiss_hover();
     }
 
     pub(super) fn invoke(
@@ -92,14 +92,13 @@ impl View {
             return;
         }
         self.cancel_field_paste();
-        self.strip = false;
+        self.dismiss_hover();
         self.drag = None;
         if matches!(action, Focus(_) | Float | Zoom | PopOut) {
             self.pause_filter(id);
         }
         let catalog = std::mem::take(&mut self.catalog);
         self.menu = None;
-        self.hover_timer = None;
         if self.single.is_none()
             && matches!(
                 action,
@@ -356,6 +355,12 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         self.link_press = None;
+        self.last_press = None;
+        let was_previewing = self.strip;
+        if was_previewing || self.hover_ready {
+            cx.notify();
+        }
+        self.dismiss_hover();
         let press = self.repeats.down(&event.keystroke.key, event.is_held);
         if press == Press::New {
             self.key_recipient = None;
@@ -473,8 +478,7 @@ impl View {
                     cx.notify();
                     return;
                 }
-                if self.strip {
-                    self.strip = false;
+                if was_previewing {
                     return;
                 }
                 match self.mode {
@@ -655,6 +659,8 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         self.link_press = None;
+        self.dismiss_hover();
+        let previous = self.last_press.take().map(|(hit, _)| hit);
         if self.can_receive_dock() && self.workspace.read(cx).docking.is_some() {
             self.workspace
                 .clone()
@@ -700,6 +706,7 @@ impl View {
             return;
         }
         let Some(target) = self.at(x, y) else { return };
+        self.last_press = Some((target, (x, y)));
         if self.restoring.is_some() && !matches!(target, Target::Dismiss | Target::Cancel) {
             return;
         }
@@ -795,13 +802,22 @@ impl View {
                 }
                 return;
             }
-            let double = event.click_count == 2;
+            // After + or an arrow, the second click can land on what took its place.
+            let double = event.click_count == 2 && previous == Some(target);
             if let Target::Tab(tab_id) | Target::TabMenu(tab_id) | Target::Preview(tab_id) = target
             {
                 let Some(tab) = desk.layout.tabs.iter().find(|t| t.id == tab_id) else {
                     return;
                 };
                 let id = tab.active;
+                // Closing a tab in the background is no reason to leave this one.
+                if button == MouseButton::Middle
+                    && id != desk.layout.focused()
+                    && !desk.terms[&id].busy()
+                {
+                    desk.close(id, cx);
+                    return;
+                }
                 self.change_tab(id, desk);
                 if button == MouseButton::Right || matches!(target, Target::TabMenu(_)) {
                     self.menu_anchor = (x, y);
@@ -1016,6 +1032,12 @@ impl View {
         if cx.has_active_drag() {
             return;
         }
+        if self
+            .last_press
+            .is_some_and(|(_, origin)| tabs::moved(origin, x, y))
+        {
+            self.last_press = None;
+        }
         let target = self.at(x, y);
         let changed = self.hover != target;
         self.hover_changed(target, cx);
@@ -1101,8 +1123,8 @@ impl View {
                 d.moved |= d.past_threshold(x, y);
                 d.current = (x, y);
                 if d.moved {
-                    self.strip = false;
-                    if let Some(&(to, _)) = self.tab_slots.iter().find(|(_, r)| r.contains(x, y))
+                    self.dismiss_hover();
+                    if let Some(to) = d.place(&self.tab_slots, self.max_offset > 0., x, y)
                         && let Some(from) = desk.layout.tabs.iter().position(|t| t.id == d.id)
                     {
                         desk.layout.move_tab(from, to);

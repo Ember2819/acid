@@ -751,7 +751,7 @@ impl Terminal {
     }
 
     pub fn label(&self) -> &str {
-        if !self.title.is_empty() && self.title.len() <= 48 && !self.title.contains('/') {
+        if short_title(&self.title) {
             &self.title
         } else if self.process.is_empty() {
             "Terminal"
@@ -1078,6 +1078,20 @@ fn replaced(pid: u32, shell: Option<(u64, u64)>) -> bool {
     shell.is_some() && exe_id(pid).is_some_and(|now| Some(now) != shell)
 }
 
+/// Ignore blank names while preserving joiners and variation selectors
+/// inside visible text (including emoji and complex scripts).
+pub fn visible_label(text: &str) -> bool {
+    use icu_properties::{CodePointSetData, props::DefaultIgnorableCodePoint};
+    let hidden = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    text.chars()
+        .any(|c| !c.is_whitespace() && !hidden.contains(c))
+}
+
+// Count characters so an OSC title gets the same budget in any script.
+fn short_title(title: &str) -> bool {
+    visible_label(title) && title.chars().nth(48).is_none() && !title.contains('/')
+}
+
 pub fn clean_label(value: &str) -> String {
     value
         .chars()
@@ -1103,6 +1117,29 @@ pub fn short_path(path: &Path) -> String {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn titles_are_limited_by_characters_not_bytes() {
+        assert!(!short_title(" \u{200b}\u{feff}\u{200d}\u{fe0f}"));
+        assert!(short_title("👩‍🔬"));
+        for title in [
+            "build",
+            &"a".repeat(48),
+            &"\u{65e5}".repeat(48),
+            "\u{645}\u{631}\u{62d}\u{628}\u{627}",
+        ] {
+            assert!(short_title(title), "{title}");
+        }
+        for title in [
+            "",
+            "  ",
+            &"a".repeat(49),
+            &"\u{65e5}".repeat(49),
+            "me@host: ~/src",
+        ] {
+            assert!(!short_title(title), "{title}");
+        }
+    }
 
     #[test]
     fn distinguish_deleted_worktrees_from_literal_directory_names() {
