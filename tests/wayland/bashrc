@@ -20,14 +20,20 @@ rec() {
     mv "$MT_DIR/.rec.$$" "$MT_DIR/rec-$1"
 }
 
-# count NAME: a job whose progress can be watched from outside.
+# One foreground process throughout. A Bash loop alternating between mv and
+# sleep has a gap when Ctrl+C can miss both jobs, leaving the test stuck.
 count() {
-    local i=0
-    while :; do
-        printf '%s\n' "$((i += 1))" > "$MT_DIR/.count.$$"
-        mv "$MT_DIR/.count.$$" "$MT_DIR/count-$1"
-        sleep 0.05
-    done
+    python3 -I -S -c '
+import itertools, os, signal, sys, time
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+path = sys.argv[1]
+tmp = path + ".tmp"
+for n in itertools.count(1):
+    with open(tmp, "w") as f:
+        print(n, file=f)
+    os.replace(tmp, path)
+    time.sleep(0.05)
+' "$MT_DIR/count-$1"
 }
 
 # Announce the shell once it is at a prompt and ready for input.

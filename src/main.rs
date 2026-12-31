@@ -12,6 +12,7 @@ mod motion;
 mod paint;
 mod previews;
 mod prompts;
+mod resources;
 mod sessions;
 mod settings;
 mod terminal;
@@ -35,6 +36,10 @@ fn main() -> Result<()> {
     ensure!(
         std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some(),
         "Multi Term needs a Wayland or X11 display"
+    );
+    ensure!(
+        resources::window(),
+        "Too few file descriptors for a display"
     );
     if matches!(instance, Instance::Owner(_)) {
         // Closing the terminal that launched a session must not end it. Shells

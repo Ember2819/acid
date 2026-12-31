@@ -179,6 +179,7 @@ impl Terminal {
         theme: Theme,
         sender: Sender<Notice>,
     ) -> Result<Self> {
+        crate::resources::terminal()?;
         let pending = Arc::new(AtomicBool::new(false));
         let (replies, requests) = async_channel::unbounded();
         let proxy = Proxy {

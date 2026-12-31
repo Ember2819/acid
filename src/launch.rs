@@ -4,9 +4,9 @@
 //!
 //! The session name is held by a listening abstract socket, so the kernel frees
 //! it when the owner exits and no stale file can remain. Connecting is the whole
-//! request: a client sends nothing, and the owner answers with one byte after its
-//! UI has taken the request. A launch that loses its owner before that answer can
-//! therefore start the session itself instead of silently doing nothing.
+//! request. A client sends nothing and the owner returns one byte once the UI
+//! has taken the request or the session has reported resource pressure. If
+//! the owner exits before answering, a launch can start the session itself.
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
@@ -315,6 +315,9 @@ fn notify(socket: &str, deadline: Instant) -> Result<bool> {
         }
         match reply(stream, deadline)? {
             Reply::Taken => return Ok(true),
+            Reply::NoCapacity => bail!(
+                "The session reached its open file limit. Try again when more descriptors are available."
+            ),
             // An owner that is exiting cannot do this twice, but a session started
             // by a version that never answers closes every connection it accepts.
             Reply::Closed if closed => return Ok(true),
@@ -368,6 +371,8 @@ fn connect(name: &[u8]) -> io::Result<UnixStream> {
 enum Reply {
     /// The UI took the request.
     Taken,
+    /// The owner kept the session alive but could not open a display.
+    NoCapacity,
     /// The connection was accepted, then closed without an answer.
     Closed,
     /// The listener closed before accepting the connection.
@@ -379,8 +384,10 @@ fn reply(mut stream: UnixStream, deadline: Instant) -> Result<Reply> {
         let left = deadline.saturating_duration_since(Instant::now());
         // A zero timeout would mean waiting forever.
         stream.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
-        match stream.read(&mut [0]) {
+        let mut byte = [0];
+        match stream.read(&mut byte) {
             Ok(0) => return Ok(Reply::Closed),
+            Ok(_) if byte[0] == 0 => return Ok(Reply::NoCapacity),
             Ok(_) => return Ok(Reply::Taken),
             Err(e) => match e.kind() {
                 io::ErrorKind::ConnectionReset => return Ok(Reply::Reset),
@@ -422,6 +429,10 @@ fn serve(listener: UnixListener, tx: async_channel::Sender<()>) {
         };
         failing = false;
         if !same_user(&stream) {
+            continue;
+        }
+        if !crate::resources::window() {
+            let _ = stream.write_all(&[0]);
             continue;
         }
         // If the channel is full, the message already in it covers this request.

@@ -159,10 +159,9 @@ impl View {
             }
             PopOut | Dock => {
                 if self.single.is_some() {
-                    if desk.main.is_none() {
-                        open_later(desk, cx, None);
+                    if desk.main.is_some() || open_later(desk, cx, None) {
+                        w.remove_window();
                     }
-                    w.remove_window();
                 } else if let Some(win) = desk.detached.get(&id).copied() {
                     cx.defer(move |cx| {
                         let _ = win.update(cx, |_, w, _| w.remove_window());
@@ -1178,12 +1177,20 @@ impl View {
     }
 }
 
-fn open_later(desk: &mut Workspace, cx: &mut Context<Workspace>, id: Option<Id>) {
+fn open_later(desk: &mut Workspace, cx: &mut Context<Workspace>, id: Option<Id>) -> bool {
     // Reserve it now. This window may close, or the key repeat, before it opens.
-    if desk.opening.insert(id) {
-        let desk = cx.entity();
-        cx.defer(move |cx| open_reserved(desk, id, cx));
+    if desk.opening.contains(&id) {
+        return true;
     }
+    if !crate::resources::window() {
+        desk.alert =
+            Some("Open file limit reached. Close a terminal before opening a window.".into());
+        return false;
+    }
+    desk.opening.insert(id);
+    let desk = cx.entity();
+    cx.defer(move |cx| open_reserved(desk, id, cx));
+    true
 }
 
 fn button_code(button: MouseButton) -> u8 {

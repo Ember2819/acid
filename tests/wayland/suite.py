@@ -7,6 +7,7 @@ identity, and the compositor's window tree.
 """
 import argparse
 import os
+import resource
 import signal
 import sys
 import tempfile
@@ -701,6 +702,64 @@ def stale_display(desk):
 
 
 @test
+def recover_from_descriptor_pressure(desk):
+    """A failed split or reconnect under a low file limit preserves the running PTYs."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    pid = app.process.pid
+    old = resource.prlimit(pid, resource.RLIMIT_NOFILE)
+
+    def restrict_to_spare(spare):
+        # Only change the soft limit on this test's child. A sparse file table
+        # can contain high-numbered descriptors that do not use lower slots.
+        check(app.identity.alive(), "Test child exited before changing the limit")
+        used = {int(f) for f in os.listdir(f"/proc/{pid}/fd")}
+        ceiling = 0
+        while spare:
+            if ceiling not in used:
+                spare -= 1
+            ceiling += 1
+        resource.prlimit(pid, resource.RLIMIT_NOFILE, (ceiling, old[1]))
+
+    # Initial drawing and font loading temporarily open many descriptors.
+    app.expect_shell(one, where="before restricting the active session")
+    restrict_to_spare(40)
+    try:
+        app.press("ctrl+shift+d")
+        app.expect_shell(one, where="after the refused split")
+        equal(app.shells(), [one, two], "Shells under pressure")
+    finally:
+        if app.identity.alive():
+            resource.prlimit(pid, resource.RLIMIT_NOFILE, old)
+
+    app.run("MARK=kept; count job")
+    app.wait_progress("job")
+    app.press("ctrl+shift+b")
+    desk.until("the window to close", lambda: not app.windows())
+    app.wait_progress("job", by=36)
+    restrict_to_spare(1)
+    try:
+        # accept() now takes the last available descriptor.
+        client = desk.spawn(app.args, log="pressure.log", env=app.env)
+        desk.until("a refused request", lambda: client.poll() is not None)
+        equal(client.returncode, 1, "Exit code at the file limit")
+        check("open file limit" in desk.log("pressure.log"), "Missing the resource error")
+        check(not app.windows(), "The display should still be detached")
+        app.wait_progress("job", by=6)
+    finally:
+        if app.identity.alive():
+            resource.prlimit(pid, resource.RLIMIT_NOFILE, old)
+
+    client = desk.spawn(app.args, log=app.log, env=app.env)
+    desk.until("a successful launch", lambda: client.poll() is not None)
+    equal(client.returncode, 0, "Exit code after restoring the limit")
+    app.wait_main()
+    app.press("ctrl+c")
+    app.expect_shell(one, "kept", "after recovering from descriptor pressure")
+    equal(app.shells(), [one, two], "Shells after recovering")
+
+
+@test
 def detached_compositor_restart(desk):
     """After detachment, the same shell reconnects to a fresh display on the same socket path."""
     app = desk.app()
@@ -733,6 +792,36 @@ def detached_compositor_restart(desk):
     app.wait_main()
     app.press("ctrl+c")
     app.expect_shell(one, "kept", "after the compositor restarted")
+
+
+def many_terminals(desk):
+    """Start 128 shells, jump to the last by number, detach and recover every PTY."""
+    old = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        # The owner inherits a typical Linux descriptor limit, even on hosts
+        # with a much higher soft limit. Leave the caller's limits alone.
+        resource.setrlimit(resource.RLIMIT_NOFILE, (min(old[0], 1024), old[1]))
+        app = desk.app("--tabs", "128")
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, old)
+    shells = app.launch()
+    app.expect_shell(shells[0], where="at startup")
+    app.press("ctrl+shift+o")
+    app.type("#128", enter=True)
+    app.wait_selected(shells[-1])
+    app.expect_shell(shells[-1], where="in the 128th tab")
+    app.run("MARK=kept; count job")
+    app.wait_progress("job")
+    app.press("ctrl+shift+b")
+    desk.until("the window to close", lambda: not app.windows())
+    app.wait_progress("job", by=33)
+    client = desk.spawn(app.args, log=app.log, env=app.env)
+    desk.until("the second launch to return", lambda: client.poll() is not None)
+    equal(client.returncode, 0, "Exit code of the second launch")
+    app.wait_main()
+    app.press("ctrl+c")
+    app.expect_shell(shells[-1], "kept", "after restoring all tabs")
+    equal(app.shells(), shells, "All 128 original shells")
 
 
 # Running ---------------------------------------------------------------------
@@ -794,8 +883,10 @@ def main():
     parser.add_argument("-t", "--timeout", type=float, default=15, help="seconds to wait for each condition")
     parser.add_argument("-l", "--list", action="store_true", help="list the tests")
     parser.add_argument("--keep", action="store_true", help="keep the temporary directory")
+    parser.add_argument("--large", action="store_true", help="include the 128-shell stress test")
     options = parser.parse_args()
-    tests = [t for t in TESTS if not options.k or any(k in t.__name__ for k in options.k)]
+    available = TESTS + ([many_terminals] if options.large else [])
+    tests = [t for t in available if not options.k or any(k in t.__name__ for k in options.k)]
     if options.list:
         for t in tests:
             print(f"{t.__name__}: {t.__doc__}")
