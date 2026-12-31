@@ -140,6 +140,38 @@ def overview_filter(desk):
     app.type("#1")
     app.press("ctrl+shift+space")
     app.expect_shell(one, where="after enlarging a filtered preview")
+    # A lift owns its own input and can open another editor. Returning to the
+    # grid restores the old query. Tab in this one-result grid must stay put.
+    app.press("ctrl+shift+f")
+    app.type("some search")
+    app.press("Escape", "Escape", "Tab", "Return")
+    app.expect_shell(one, where="after inspecting the only filtered match")
+
+
+@test
+def filter_rechecks_after_inspecting_a_terminal(desk):
+    """A title can change while the terminal is lifted above its matches."""
+    app = desk.app("--tabs", "3")
+    one, two, three = app.launch()
+    for tab, shell in ((1, one), (3, three)):
+        app.press(f"alt+{tab}")
+        app.wait_selected(shell)
+        app.run(f"printf '\\033]2;Workroom {tab}\\007'")
+        desk.until("a workroom title", lambda: app.main()["name"].startswith(f"Workroom {tab} "))
+    app.press("alt+2")
+    app.wait_selected(two)
+    app.press("ctrl+shift+o")
+    app.type("workroom")
+    desk.until("first result", lambda: app.main()["name"].startswith("Workroom 1 "))
+    app.press("ctrl+shift+space")
+    app.run("printf '\\033]2;Closed\\007'; MARK=finished")
+    desk.until("updated title in the lift", lambda: app.main()["name"].startswith("Closed "))
+    app.press("Escape")
+    desk.until("only remaining result", lambda: app.main()["name"].startswith("Workroom 3 "))
+    app.press("Return")
+    app.expect_shell(three, where="after a lifted pane stopped matching")
+    app.press("alt+1")
+    app.expect_shell(one, "finished", "the previous result is still running")
 
 
 @test

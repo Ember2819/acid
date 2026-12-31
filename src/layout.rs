@@ -668,6 +668,32 @@ impl Layout {
     }
 }
 
+/// A lifted terminal should be larger than its card, even on an ultrawide
+/// monitor, while leaving a way to click the overview behind it.
+pub fn lift_bounds(window: Rect, tile: Option<Rect>) -> Rect {
+    let tile = tile.unwrap_or_default();
+    let width = (window.w * 0.76)
+        .clamp(580., 1240.)
+        .max(tile.w * 1.18)
+        .min(window.w - 28.);
+    let height = (window.h * 0.76)
+        .clamp(360., 860.)
+        .max(tile.h * 1.18)
+        .min(window.h - 36.);
+    window.center(width, height).rounded()
+}
+
+/// One result has room to breathe, and space left to grow when lifted.
+pub fn overview_grid(window: Rect, area: Rect, count: usize) -> Vec<Rect> {
+    let area = if count == 1 {
+        let limit = lift_bounds(window, None).scaled(0.82);
+        area.center(area.w.min(limit.w), area.h.min(limit.h))
+    } else {
+        area
+    };
+    grid(area, count)
+}
+
 /// Keep columns aligned so a short final row follows the same cursor path.
 pub fn grid(area: Rect, count: usize) -> Vec<Rect> {
     if count == 0 {
@@ -763,6 +789,27 @@ mod tests {
         }
         assert_eq!(l.index, 0);
         assert!(l.tabs.is_empty());
+    }
+
+    #[test]
+    fn a_lift_expands_the_card_and_exposes_a_backdrop() {
+        for (w, h) in [
+            (480., 300.),
+            (640., 920.),
+            (1440., 900.),
+            (3456., 1800.),
+            (5120., 1440.),
+        ] {
+            let window = Rect::new(0., 0., w, h);
+            let available = Rect::new(16., 76., w - 32., h - 130.);
+            for n in [1, 2, 3, 5, 12, 64] {
+                let tile = overview_grid(window, available, n)[0];
+                let pane = lift_bounds(window, Some(tile));
+                assert!(pane.w > tile.w && pane.h > tile.h, "{tile:?} -> {pane:?}");
+                assert!(pane.x >= 14. && pane.y >= 18.);
+                assert!(pane.right() <= w - 14. && pane.bottom() <= h - 18.);
+            }
+        }
     }
 
     #[test]

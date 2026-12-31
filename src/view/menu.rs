@@ -136,13 +136,23 @@ impl Editor {
     }
 
     pub(super) fn draw(&self, p: &mut Paint, r: Rect, placeholder: &str) -> ime::Field {
+        self.paint_field(p, r, placeholder, true)
+    }
+
+    pub(super) fn paint_field(
+        &self,
+        p: &mut Paint,
+        r: Rect,
+        placeholder: &str,
+        active: bool,
+    ) -> ime::Field {
         let t = p.theme;
         let text = &self.text;
         let before = p.measure(&text[..self.at], 14., W::NORMAL);
         let offset = (before - r.w + 3.).max(0.);
         let x = r.x - offset;
         p.clip(r, |p| {
-            if self.all && !text.is_empty() {
+            if active && self.all && !text.is_empty() {
                 let w = p.measure(text, 14., W::NORMAL);
                 p.round(Rect::new(x, r.cy() - 10., w, 20.), 3., t.ink(0.2));
             }
@@ -163,7 +173,7 @@ impl Editor {
                     t.text(),
                 );
             }
-            if !self.all || text.is_empty() {
+            if active && (!self.all || text.is_empty()) {
                 p.round(Rect::new(x + before, r.cy() - 9., 1.5, 18.), 0.75, t.accent);
             }
         });

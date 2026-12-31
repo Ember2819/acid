@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     icons::Icon,
-    layout::{HEADER, grid},
+    layout::{HEADER, overview_grid},
     motion::Pose,
     theme::{dark, mix, rgb24},
 };
@@ -65,12 +65,12 @@ impl View {
         self.dividers.clear();
         self.positions.clear();
         self.surfaces.clear();
-        if matches!(self.mode, Mode::Grid(i) | Mode::Lift(i,_) if !desk.terms.contains_key(&i)) {
-            self.mode = Mode::Grid(desk.layout.focused());
-        }
         if matches!(self.menu, Some(Menu::Rename(i) | Menu::Find(i) | Menu::Tab(i) | Menu::Context(i) | Menu::Confirm(i)) if !desk.terms.contains_key(&i))
         {
             self.menu = None;
+        }
+        if matches!(self.mode, Mode::Grid(i) | Mode::Lift(i,_) if !desk.terms.contains_key(&i)) {
+            self.return_to_grid(desk.layout.focused(), desk);
         }
         // A title or status change can add or remove matches even when no
         // key is pressed. Select the first visible result if the old one left.
@@ -203,6 +203,7 @@ impl View {
         };
         self.hit(Target::Move, toolbar_rect);
         if grid_progress < 0.999 {
+            let hit_count = self.hits.len();
             p.alpha = 1. - grid_progress;
             if side_progress < 0.999 {
                 p.alpha *= 1. - side_progress;
@@ -219,6 +220,9 @@ impl View {
                     p,
                     Rect::new((side_progress - 1.) * side_w, 0., side_w, area.h),
                 );
+            }
+            if overview {
+                self.hits.truncate(hit_count);
             }
             p.alpha = 1.;
         }
@@ -257,7 +261,12 @@ impl View {
         };
         let draw_grid = overview || grid_progress > 0.;
         if draw_grid {
-            let ids = filtered.unwrap_or_else(|| desk.layout.all());
+            let ids = if let Some(filter) = &mut self.paused_filter {
+                filter.visible.retain(|id| desk.terms.contains_key(id));
+                filter.visible.clone()
+            } else {
+                filtered.unwrap_or_else(|| desk.layout.all())
+            };
             let top = BAR + (area.h * 0.034).clamp(6., 32.);
             let available = Rect::new(
                 gutter,
@@ -265,16 +274,26 @@ impl View {
                 area.w - gutter * 2.,
                 area.h - top - if area.h >= 560. { 66. } else { 12. },
             );
-            let cells = grid(available, ids.len());
+            let cells = overview_grid(area, available, ids.len());
             overview_cells = ids.into_iter().zip(cells).collect();
             if overview {
                 self.positions.clone_from(&overview_cells);
+            } else if self.paused_filter.is_some() {
+                // Open all halves of a split, even if the query matched only one.
+                for &(id, rect) in &panes {
+                    if !overview_cells.iter().any(|&(i, _)| i == id) {
+                        overview_cells.push((id, rect));
+                    }
+                }
             }
+        } else {
+            self.paused_filter = None;
         }
         let lifted = matches!(self.mode, Mode::Lift(..));
         let shade = self.motion.value(Key::Shade, lifted as u8 as f32, 250.);
         let mut shared_folder = None;
         if grid_progress > 0.001 {
+            let hit_count = self.hits.len();
             p.alpha = grid_progress;
             shared_folder = self.grid_toolbar(
                 toolbar.offset(0., (grid_progress - 1.) * BAR),
@@ -283,9 +302,15 @@ impl View {
                 desk,
                 p,
             );
+            if !overview {
+                self.hits.truncate(hit_count);
+            }
             p.alpha = 1.;
         }
-        if self.filtering() && self.positions.len() != desk.terms.len() {
+        if overview
+            && (self.filtering() || self.paused_filter.is_some())
+            && self.positions.len() != desk.terms.len()
+        {
             // Outgoing previews are decorative and cannot catch clicks.
             let hit_count = self.hits.len();
             for id in desk.layout.all() {
@@ -459,7 +484,8 @@ impl View {
             18.,
         );
         let end = bar.right() - offset;
-        if self.filtering() {
+        let filtered = self.filtering() || self.paused_filter.is_some();
+        if filtered {
             self.draw_filter(Rect::new(x + 38., y, end - x - 79., 32.), desk, p);
         } else {
             let nav = Rect::new(x + 38., y, (bar.w - 2. * x - 205.).clamp(46., 230.), 32.);
@@ -513,7 +539,7 @@ impl View {
         );
         if hints > 0.001 && self.size.h >= 560. && self.size.w > 610. {
             p.alpha *= hints;
-            let shortcut = self.filtering().then(|| desk.bindings.label(Action::Float));
+            let shortcut = filtered.then(|| desk.bindings.label(Action::Float));
             let enlarge = match shortcut.as_deref() {
                 Some("") => "Click",
                 Some(key) => key,
@@ -523,14 +549,7 @@ impl View {
                 (enlarge, "Enlarge"),
                 ("Enter", "Open tab"),
                 ("Shift + click", "Pop out"),
-                (
-                    "Esc",
-                    if self.filtering() {
-                        "Clear filter"
-                    } else {
-                        "Go back"
-                    },
-                ),
+                ("Esc", if filtered { "Clear filter" } else { "Go back" }),
             ];
             let width: f32 = entries
                 .iter()

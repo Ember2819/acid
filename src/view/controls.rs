@@ -23,9 +23,7 @@ impl View {
         if self.mode != Mode::Tabs || desk.layout.tab_for(id) != Some(desk.layout.index) {
             self.zoomed = false;
         }
-        if self.filtering() {
-            self.menu = None;
-        }
+        self.pause_filter(id);
         self.mode = Mode::Tabs;
         self.strip = false;
         self.reveal_tab = true;
@@ -33,16 +31,16 @@ impl View {
     }
 
     pub(super) fn lift(&mut self, id: Id) {
-        if self.filtering() {
-            self.menu = None;
-        }
-        let w = (self.size.w * 0.76)
-            .clamp(580., 1240.)
-            .min(self.size.w - 28.);
-        let h = (self.size.h * 0.76)
-            .clamp(360., 860.)
-            .min(self.size.h - 36.);
-        self.mode = Mode::Lift(id, self.size.center(w, h).rounded());
+        self.pause_filter(id);
+        let tile = if matches!(self.mode, Mode::Grid(_)) {
+            self.positions
+                .iter()
+                .find(|&&(key, _)| key == id)
+                .map(|&(_, r)| r)
+        } else {
+            None
+        };
+        self.mode = Mode::Lift(id, crate::layout::lift_bounds(self.size, tile));
         self.strip = false;
     }
 
@@ -89,6 +87,9 @@ impl View {
         }
         self.strip = false;
         self.drag = None;
+        if matches!(action, Focus(_) | Float | Zoom | PopOut) {
+            self.pause_filter(id);
+        }
         self.menu = None;
         self.hover_timer = None;
         match action {
@@ -109,11 +110,14 @@ impl View {
                 self.reveal_tab = true;
             }
             Overview => match self.mode {
-                Mode::Tabs => self.mode = Mode::Grid(id),
+                Mode::Tabs => {
+                    self.paused_filter = None;
+                    self.mode = Mode::Grid(id);
+                }
                 _ => self.change_tab(desk.layout.focused(), desk),
             },
             Float => match self.mode {
-                Mode::Lift(..) => self.mode = Mode::Grid(id),
+                Mode::Lift(..) => self.return_to_grid(id, desk),
                 _ => self.lift(id),
             },
             BreakOut | JoinNext | Balance | Resize(_) => {
@@ -173,6 +177,9 @@ impl View {
                 }
             }
             PopOut | Dock => {
+                if self.single.is_none() && self.mode != Mode::Tabs {
+                    self.return_to_grid(id, desk);
+                }
                 if self.single.is_some() {
                     if desk.main.is_some() || open_later(desk, cx, None) {
                         w.remove_window();
@@ -182,9 +189,6 @@ impl View {
                         let _ = win.update(cx, |_, w, _| w.remove_window());
                     });
                 } else if action == PopOut {
-                    if self.mode != Mode::Tabs {
-                        self.mode = Mode::Grid(id);
-                    }
                     open_later(desk, cx, Some(id));
                 }
             }
@@ -444,7 +448,7 @@ impl View {
                         return;
                     }
                     Mode::Lift(i, _) if !desk.terms[&i].mode().contains(TermMode::ALT_SCREEN) => {
-                        self.mode = Mode::Grid(i);
+                        self.return_to_grid(i, desk);
                         return;
                     }
                     _ => {}
@@ -840,7 +844,7 @@ impl View {
                 }
                 Target::Backdrop => {
                     if let Mode::Lift(id, _) = self.mode {
-                        self.mode = Mode::Grid(id);
+                        self.return_to_grid(id, desk);
                     }
                 }
                 Target::Dismiss | Target::Cancel if self.menu == Some(Menu::Preferences) => {

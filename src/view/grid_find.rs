@@ -49,7 +49,48 @@ fn rank(query: &str, title: &str, group: &str, process: &str, path: &str) -> Opt
     (fuzzy(&title) || fuzzy(&group) || fuzzy(&detail)).then_some(4)
 }
 
+/// Keep the result set still under an interactive preview. Typing in the shell
+/// can change its title, folder or status. Recheck the query on the way back.
+pub(super) struct PausedFilter {
+    edit: menu::Editor,
+    origin: Option<Id>,
+    pub visible: Vec<Id>,
+}
+
 impl View {
+    pub(super) fn pause_filter(&mut self, id: Id) {
+        if !self.filtering() {
+            return;
+        }
+        let mut visible: Vec<_> = self.positions.iter().map(|&(id, _)| id).collect();
+        // Input can arrive before the next frame has laid out the results.
+        if !visible.contains(&id) {
+            visible.push(id);
+        }
+        self.paused_filter = Some(PausedFilter {
+            edit: std::mem::take(&mut self.edit),
+            origin: self.filter_origin.take(),
+            visible,
+        });
+        self.menu = None;
+        self.hover = None;
+    }
+
+    pub(super) fn return_to_grid(&mut self, id: Id, desk: &Workspace) {
+        self.mode = Mode::Grid(id);
+        if let Some(previous) = self.paused_filter.take()
+            && self.menu.is_none()
+        {
+            self.menu = Some(Menu::Switch);
+            self.edit = previous.edit;
+            self.filter_origin = previous.origin;
+            let ids = self.matching_terminals(desk);
+            if !ids.contains(&id) {
+                self.select_match(&ids, desk);
+            }
+        }
+    }
+
     pub(super) fn filtering(&self) -> bool {
         self.menu == Some(Menu::Switch) && matches!(self.mode, Mode::Grid(_))
     }
@@ -145,7 +186,10 @@ impl View {
         let i = ids.iter().position(|i| *i == selected).unwrap_or(0);
         let id = ids[i];
         if action == Some(Action::PopOut) || key == "enter" || action == Some(Action::Float) {
-            self.hide_menu(desk);
+            self.pause_filter(id);
+            if let Some(filter) = &mut self.paused_filter {
+                filter.visible = ids;
+            }
             self.mode = Mode::Grid(id);
             if action == Some(Action::PopOut) {
                 self.invoke(Action::PopOut, w, desk, cx);
@@ -171,7 +215,10 @@ impl View {
 
     pub(super) fn draw_filter(&mut self, bar: Rect, desk: &Workspace, p: &mut Paint) {
         let t = p.theme;
-        let count = self.positions.len();
+        let count = self
+            .paused_filter
+            .as_ref()
+            .map_or_else(|| self.positions.len(), |filter| filter.visible.len());
         let label = format!("{count} / {}", desk.terms.len());
         let label_w = p.measure(&label, 12., W::MEDIUM);
         let progress = self.motion.value(Key::GridFilter, 1., 190.);
@@ -210,7 +257,12 @@ impl View {
         } else {
             "Filter"
         };
-        self.ime.field = Some(self.edit.draw(p, input, hint));
+        if let Some(filter) = &self.paused_filter {
+            filter.edit.paint_field(p, input, hint, false);
+        } else {
+            self.ime.field = Some(self.edit.draw(p, input, hint));
+            self.hit(Target::Menu, area);
+        }
         p.text(
             Rect::new(area.right() - label_w - 2., bar.y, label_w + 2., bar.h),
             &label,
@@ -218,7 +270,6 @@ impl View {
             W::MEDIUM,
             t.secondary(0.74),
         );
-        self.hit(Target::Menu, area);
         if count == 0 {
             p.centered(
                 self.size.center((self.size.w - 24.).min(400.), 40.),

@@ -743,6 +743,25 @@ def selection_survives_display_scale_changes(desk):
 
 
 @test
+def click_filtered_card_and_return(desk):
+    """A selection that temporarily owns the keyboard preserves the grid query."""
+    app, mouse, (one, two, three) = start(desk, "--tabs", "3")
+    full = one.size()
+    mouse.click(*OVERVIEW_BUTTON)
+    app.type("#2")
+    app.wait_selected(two)
+    mouse.click(W / 2, H / 2)
+    app.run("MARK=inspected")
+    app.expect_shell(two, "inspected", "in the selected result")
+    check(two.size() < full, "Single click opened the tab instead of lifting")
+    mouse.click(W / 2, H - 30)
+    app.press("Tab", "Return")
+    app.expect_shell(two, "inspected", "back in the same filtered result")
+    desk.until("the clicked terminal filling its tab", lambda: two.size() == full)
+    equal(app.shells(), [one, two, three], "Shells after a filtered click")
+
+
+@test
 def double_click_opens_from_overview(desk):
     """Double-clicking a terminal in the overview opens its tab."""
     app, mouse, shells = start(desk, "--tabs", "4")
