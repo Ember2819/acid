@@ -58,6 +58,14 @@ impl View {
         };
         self.motion
             .begin(changed_size || desk.reduced_motion || resizing);
+        if matches!(
+            self.drag,
+            Some(Drag::Divider(_) | Drag::Lift(_, _, _, _, true))
+        ) {
+            self.reflows.get_or_insert_default().begin_frame();
+        } else {
+            self.reflows = None;
+        }
         self.reveal_tab |= changed_size;
         self.size = area;
         self.hits.clear();
@@ -676,7 +684,7 @@ impl View {
         let head = Rect::new(r.x, r.y, r.w, head_h);
         let pad = blend(7., chrome.rect.x).min(r.w * 0.1).round();
         let top_pad = blend(7., chrome.rect.y).round();
-        let body = Rect::new(
+        let mut body = Rect::new(
             r.x + pad,
             head.bottom() + top_pad,
             r.w - 2. * pad,
@@ -694,12 +702,34 @@ impl View {
         let t = desk.terms.get_mut(&id).unwrap();
         let live = full && !detached;
         if live && dest.w >= 1. && dest.h >= 1. {
-            let size = metrics.fit(dest, scale);
+            let mut size = metrics.fit(dest, scale);
+            let mut measure = None;
+            if let Some(reflows) = &mut self.reflows
+                && size.columns != t.size.columns
+            {
+                let now = Instant::now();
+                if reflows.ready(id, now) {
+                    measure = Some(now);
+                } else {
+                    // Draw the current cells clipped to the new body. Retry
+                    // even if the pointer has stopped moving over the divider.
+                    if size.columns < t.size.columns {
+                        // Clip the waiting grid at a cell boundary so the moving
+                        // divider never cuts the last letter in half.
+                        body.w = body.w.min(size.columns as f32 * metrics.width);
+                    }
+                    size.columns = t.size.columns;
+                    p.window.request_animation_frame();
+                }
+            }
             if t.size != size && self.menu == Some(Menu::Find(id)) {
                 self.history.reflow();
                 p.window.request_animation_frame();
             }
             t.resize(size);
+            if let (Some(start), Some(reflows)) = (measure, &mut self.reflows) {
+                reflows.record(id, start, Instant::now());
+            }
         }
         let screen = t.screen();
         let copy = t.copy_status();

@@ -11,6 +11,7 @@ mod layout_preview;
 mod links;
 mod menu;
 mod preferences;
+mod reflow;
 mod restore;
 mod save;
 mod shortcuts;
@@ -277,6 +278,7 @@ struct View {
     surfaces: Vec<Surface>,
     dividers: Vec<Divider>,
     positions: Vec<(Id, Rect)>,
+    reflows: Option<reflow::Reflows>,
     motion: Motion,
     trace: Option<trace::Frames>,
     drag: Option<Drag>,
@@ -379,6 +381,7 @@ impl View {
             surfaces: vec![],
             dividers: vec![],
             positions: vec![],
+            reflows: None,
             motion: Motion::default(),
             trace: trace::Frames::from_env(),
             drag: None,

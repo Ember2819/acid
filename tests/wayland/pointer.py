@@ -773,6 +773,33 @@ def click_panes_and_drag_divider(desk):
 
 
 @test
+def reflow_during_a_divider_drag(desk):
+    """Both PTYs catch up if the mouse stops, and again on release."""
+    app, mouse, [left] = start(desk)
+    app.press("ctrl+shift+d")
+    right = app.wait_shells(2)[1]
+    for name, x in (("left", W / 4), ("right", 3 * W / 4)):
+        mouse.click(x, H / 2)
+        app.run(f"printf '%0240d\\n' {{1..1700}}; echo yes > $MT_DIR/printed-{name}")
+        app.wait_file(f"printed-{name}")
+    settle(desk)
+    original = [s.size() for s in (left, right)]
+    width, _ = cell(left)
+    offset = int(width * 18)
+    middle = W / 2
+    with mouse.dragging((middle, H / 2), (middle - offset, H / 2)):
+        for s, (cols, _), delta in zip((left, right), original, (-18, 18)):
+            desk.until("waiting pane to fit while the button is held",
+                       lambda: abs(s.size()[0] - cols - delta) <= 1)
+        for x in range(int(middle - offset), int(middle), 12):
+            mouse.move(x, H / 2)
+            time.sleep(.007)
+        mouse.move(middle, H / 2)
+    desk.until("all pending reflows to finish", lambda: [left.size(), right.size()] == original)
+    app.expect_shell(right, where="after reflowing both panes")
+
+
+@test
 def drag_pane_to_a_new_split(desk):
     """A pane's header can be dragged to another side, a tab, or +. Escape cancels."""
     app, mouse, [one] = start(desk)

@@ -784,6 +784,12 @@ impl Paint<'_> {
                     span_bg = bg;
                 }
 
+                if x + 1 == cols
+                    && cols < screen.size.columns
+                    && cell.flags.contains(Flags::WIDE_CHAR)
+                {
+                    fg = NO_INK;
+                }
                 if !simple {
                     inks.push(fg);
                     continue;
@@ -1192,7 +1198,9 @@ fn draw_underline(window: &mut Window, shape: underlines::Shape, scale: f32, col
 /// The number of cells, at least partly inside of a pane that may be smaller
 /// than its grid while it changes size.
 fn visible(space: f32, cell: f32, count: usize) -> usize {
-    ((space / cell).ceil() as usize).clamp(1, count.max(1))
+    // Fractional display scales can put an integer column boundary just
+    // above the nearest float, even after snapping it to physical pixels.
+    ((space / cell - 0.001).ceil() as usize).clamp(1, count.max(1))
 }
 
 #[cfg(test)]
@@ -1338,6 +1346,11 @@ mod tests {
     #[test]
     fn only_cells_inside_the_pane_are_visited() {
         assert_eq!(visible(80., 8., 10), 10);
+        assert_eq!(visible(80.00001, 8., 20), 10);
+        for n in 2..=2048 {
+            let width = 11. / 1.75;
+            assert_eq!(visible(n as f32 * width, width, 4096), n);
+        }
         assert_eq!(visible(81., 8., 20), 11);
         assert_eq!(visible(400., 8., 20), 20);
         assert_eq!(visible(0., 8., 20), 1);
