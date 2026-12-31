@@ -93,6 +93,7 @@ impl View {
         if matches!(action, Focus(_) | Float | Zoom | PopOut) {
             self.pause_filter(id);
         }
+        let catalog = std::mem::take(&mut self.catalog);
         self.menu = None;
         self.hover_timer = None;
         match action {
@@ -228,35 +229,16 @@ impl View {
             }
             Preferences => self.start_preferences(desk, w),
             SaveLayout => self.show_menu(Menu::SaveLayout, desk),
-            Sessions | Layouts => {
-                let source = if action == Sessions {
-                    crate::launch::sessions().map_err(anyhow::Error::from)
-                } else {
-                    crate::blueprint::Blueprint::names()
-                };
-                match source {
-                    Ok(names) => {
-                        self.names = names;
-                        self.show_menu(
-                            if action == Sessions {
-                                Menu::Sessions
-                            } else {
-                                Menu::Layouts
-                            },
-                            desk,
-                        );
-                    }
-                    Err(e) => desk.alert = Some(e.to_string()),
-                }
-            }
+            Sessions => self.show_catalog(Menu::Sessions, desk, cx),
+            Layouts => self.show_catalog(Menu::Layouts, desk, cx),
             Session(index) => {
-                if let Some(name) = self.names.get(index) {
+                if let Some(name) = catalog.names.get(index) {
                     desk.show_session(name.clone(), false, cx);
                 }
             }
             CreateSession => desk.show_session(self.edit.value().trim().to_owned(), true, cx),
             ApplyLayout(index) => {
-                if let Some(name) = self.names.get(index) {
+                if let Some(name) = catalog.names.get(index) {
                     self.open_layout(name.clone(), cx);
                 }
             }

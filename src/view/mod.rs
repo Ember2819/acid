@@ -1,4 +1,5 @@
 mod arrange;
+mod catalog;
 mod controls;
 mod draw;
 mod drop_files;
@@ -301,7 +302,7 @@ struct View {
     link_press: Option<(f32, f32)>,
     menu_anchor: (f32, f32),
     menu_scroll: menu::ListScroll,
-    names: Vec<String>,
+    catalog: catalog::Catalog,
     toast: Option<(String, Instant)>,
     last_title: String,
     pinch: f32,
@@ -403,7 +404,7 @@ impl View {
             link_press: None,
             menu_anchor: (0., 0.),
             menu_scroll: Default::default(),
-            names: Vec::new(),
+            catalog: Default::default(),
             toast: None,
             last_title: String::new(),
             pinch: 0.,

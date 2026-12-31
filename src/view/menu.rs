@@ -7,6 +7,7 @@ use crate::{
     terminal::clean_label,
 };
 use gpui::{ClipboardItem, FontWeight as W, Keystroke};
+use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 mod paste;
 
@@ -58,6 +59,37 @@ impl ListScroll {
         *choice = choice
             .saturating_add_signed(steps)
             .min(self.total.saturating_sub(1));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Step {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+}
+
+impl Step {
+    fn from_key(k: &Keystroke) -> Option<Self> {
+        Some(match k.key.as_str() {
+            "up" => Self::Up,
+            "tab" if k.modifiers.shift => Self::Up,
+            "down" | "tab" => Self::Down,
+            "pageup" => Self::PageUp,
+            "pagedown" => Self::PageDown,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn apply(self, choice: &mut usize, count: usize) {
+        let n = count.max(1);
+        *choice = match self {
+            Self::Up => (*choice + n - 1) % n,
+            Self::Down => (*choice + 1) % n,
+            Self::PageUp => choice.saturating_sub(7),
+            Self::PageDown => (*choice + 7).min(n - 1),
+        };
     }
 }
 
@@ -204,6 +236,7 @@ impl View {
         self.save_error = None;
         self.restoring = None;
         self.recorder = None;
+        self.catalog = Default::default();
         self.menu = Some(menu);
         self.filter_origin = self.filtering().then(|| self.selected(desk));
         self.strip = false;
@@ -256,12 +289,22 @@ impl View {
         {
             t.clear_selection();
         }
+        self.catalog = Default::default();
         self.menu = None;
         self.history = history::Search::default();
         self.hover = None;
     }
 
-    pub(super) fn items(&self, desk: &Workspace) -> Vec<Command> {
+    pub(super) fn items(&mut self, desk: &Workspace) -> Rc<Vec<Command>> {
+        if let Some(menu @ (Menu::Sessions | Menu::Layouts)) = self.menu {
+            return self
+                .catalog
+                .items(menu == Menu::Sessions, self.edit.value(), desk);
+        }
+        Rc::new(self.commands(desk))
+    }
+
+    fn commands(&self, desk: &Workspace) -> Vec<Command> {
         if self.menu == Some(Menu::Shortcuts) {
             let mut items = crate::commands::shortcut_commands();
             desk.bindings.relabel(&mut items);
@@ -277,42 +320,6 @@ impl View {
         );
         match self.menu {
             Some(Menu::Switch) => items.clear(),
-            Some(Menu::Sessions | Menu::Layouts) => {
-                let sessions = self.menu == Some(Menu::Sessions);
-                let names = self
-                    .names
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| {
-                        if sessions {
-                            let current = !desk.ephemeral && name == &desk.name;
-                            Command::new(
-                                Session(i),
-                                name,
-                                if current { "Current" } else { "" },
-                                if current { Icon::Check } else { Icon::Sessions },
-                            )
-                        } else {
-                            Command::new(ApplyLayout(i), name, "", Icon::Layout)
-                        }
-                    })
-                    .collect();
-                let query = self.edit.value().trim();
-                let mut matches = filter(names, query);
-                if sessions
-                    && !query.is_empty()
-                    && crate::launch::validate_name(query).is_ok()
-                    && !self.names.iter().any(|n| n == query)
-                {
-                    matches.push(Command::new(
-                        CreateSession,
-                        format!("New session “{query}”"),
-                        "",
-                        Icon::Plus,
-                    ));
-                }
-                return matches;
-            }
             Some(Menu::Context(_)) => {
                 let order = [
                     Copy,
@@ -386,6 +393,11 @@ impl View {
         desk: &mut Workspace,
         cx: &mut Context<Workspace>,
     ) {
+        if let Some(pending) = &mut self.catalog.pending {
+            pending.submit = true;
+            self.repeats.mute();
+            return;
+        }
         match self.menu {
             Some(Menu::Preferences) => self.finish_preferences(true, desk, cx),
             Some(Menu::Shortcuts) => self.record_shortcut(self.choice, desk),
@@ -515,20 +527,21 @@ impl View {
             self.edit.edit(k, cx);
             return;
         }
-        let n = self.items(desk).len().max(1);
-        match key {
-            "up" => self.choice = (self.choice + n - 1) % n,
-            "down" => self.choice = (self.choice + 1) % n,
-            "tab" => self.choice = (self.choice + if k.modifiers.shift { n - 1 } else { 1 }) % n,
-            "pageup" => self.choice = self.choice.saturating_sub(7),
-            "pagedown" => self.choice = (self.choice + 7).min(n - 1),
-            _ => {
-                if matches!(menu, Menu::Tab(_) | Menu::Context(_)) {
-                    return;
+        if let Some(step) = Step::from_key(k) {
+            if let Some(pending) = &mut self.catalog.pending {
+                if pending.moves.len() < 512 {
+                    pending.moves.push(step);
                 }
-                self.edit.edit(k, cx);
-                self.choice = 0;
+            } else {
+                let count = self.items(desk).len();
+                step.apply(&mut self.choice, count);
             }
+        } else if !matches!(menu, Menu::Tab(_) | Menu::Context(_)) {
+            if let Some(pending) = &mut self.catalog.pending {
+                pending.moves.clear();
+            }
+            self.edit.edit(k, cx);
+            self.choice = 0;
         }
     }
 
@@ -787,7 +800,10 @@ impl View {
                     let hi = self.motion.rect(Key::Choice, highlight, highlight, 115.);
                     if items.is_empty() {
                         let empty = match menu {
-                            Menu::Layouts if self.names.is_empty() => "No saved layouts yet",
+                            _ if self.catalog.pending.is_some() => "Loading…",
+                            Menu::Layouts if self.catalog.names.is_empty() => {
+                                "No saved layouts yet"
+                            }
                             Menu::Sessions if self.edit.text.is_empty() => {
                                 "Type a name to start a session"
                             }

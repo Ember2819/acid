@@ -39,7 +39,7 @@ impl Editor {
 
 impl View {
     fn field(&mut self) -> Option<&mut Editor> {
-        if self.saving.is_some() || self.restoring.is_some() {
+        if self.saving.is_some() || self.restoring.is_some() || self.catalog.submitting() {
             return None;
         }
         match self.menu? {
@@ -71,7 +71,7 @@ impl View {
         desk: &mut Workspace,
         cx: &mut Context<Workspace>,
     ) {
-        if self.restoring.is_some() {
+        if self.restoring.is_some() || self.catalog.submitting() {
             if k.key == "escape" || k.key == "g" && k.modifiers.control {
                 self.hide_menu(desk);
             }

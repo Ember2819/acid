@@ -39,8 +39,7 @@ impl Workspace {
         let cwd = self
             .terms
             .get(&self.layout.focused())
-            .map(|t| t.cwd.clone())
-            .filter(|p| p.is_dir());
+            .map(|t| t.cwd.clone());
         cx.spawn(async move |weak, cx| {
             let request = cx
                 .background_executor()
@@ -168,7 +167,7 @@ fn open(name: &str, create: bool, cwd: Option<PathBuf>) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    if let Some(cwd) = cwd {
+    if let Some(cwd) = cwd.filter(|p| p.is_dir()) {
         cmd.current_dir(cwd);
     }
     let mut child = cmd.spawn().context("Unable to start the new session")?;

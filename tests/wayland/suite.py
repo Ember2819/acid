@@ -411,6 +411,48 @@ def launch_layout_fails_cleanly(desk):
 
 
 @test
+def session_picker_reconnects_by_name(desk):
+    """Type and confirm during discovery. Activation keeps both sets of shells intact."""
+    first = desk.app()
+    original, = first.launch()
+    first.run("MARK=kept")
+    first.expect_shell(original, "kept")
+    first.press("ctrl+shift+b")
+    desk.until("first session to detach", lambda: not first.windows())
+    second = desk.app()
+    current, = second.launch()
+    desk.wtype(*second.chords("ctrl+shift+g"), first.name, "-k", "Return")
+    first.wait_main()
+    first.wait_selected(original)
+    first.expect_shell(original, "kept")
+    equal(first.shells(), [original], "Session picker opened extra shells")
+    equal(second.shells(), [current], "Session picker replaced the current shell")
+    equal(set(desk.run([desk.binary, "--list-sessions"]).decode().splitlines()),
+          {first.name, second.name}, "Unexpected session created by the picker")
+
+
+@test
+def layout_picker_tracks_filtered_choice(desk):
+    """One burst of keys filters, moves, and opens. Escape discards the first picker."""
+    app = desk.app()
+    original, = app.launch()
+    for suffix in ("Alpha", "Beta", "Museum"):
+        folder = app.dir / suffix
+        folder.mkdir()
+        path = layout_file(desk, app.name + suffix)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'schema = 1\nactive = 0\n[[tabs]]\nactive = 0\nnodes = [{{pane = "{folder}"}}]\n')
+    picker = ["-k", "F1", "open saved layout", "-k", "Return"]
+    desk.wtype(*picker, app.name + "M", "-k", "Escape",
+               *picker, app.name, "-k", "Down", "-k", "Return")
+    first, second = app.wait_shells(2)
+    equal(original, first, "Original shell")
+    app.wait_selected(second)
+    equal(app.expect_shell(second)["cwd"], str(app.dir / "Beta"), "Filtered layout")
+    equal(app.shells(), [first, second], "Unexpected extra layout")
+
+
+@test
 def layouts_keep_their_directories(desk):
     """Rebuilt folders and short-lived foreground jobs restore as fresh, correctly focused panes."""
     app = desk.app()
@@ -429,7 +471,10 @@ def layouts_keep_their_directories(desk):
     app.wait_file("job/started")
     (app.dir / "job/started").unlink()
     (app.dir / "job").rmdir()
+    start = sizes([left, right])
     app.press("ctrl+alt+h")
+    desk.until("both PTYs to resize before saving", lambda:
+               left.size()[0] < start[0][0] and right.size()[0] > start[1][0])
     original = sizes([left, right])
     layout_sheet(app, save=True)
     app.type(app.name, enter=True)
