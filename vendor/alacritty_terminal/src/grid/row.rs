@@ -129,6 +129,9 @@ impl<T: Default> Row<T> {
             return;
         }
 
+        // The existing cells may have a different background than the new ones, so the last cell no
+        // longer tells `reset` anything about them.
+        self.occ = self.inner.len();
         self.inner.resize_with(columns, T::default);
     }
 

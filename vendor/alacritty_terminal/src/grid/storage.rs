@@ -1,4 +1,4 @@
-use std::cmp::max;
+use std::cmp::{max, min};
 use std::mem;
 use std::mem::MaybeUninit;
 use std::ops::{Index, IndexMut};
@@ -47,8 +47,7 @@ pub struct Storage<T> {
     ///
     /// Shrinking this length allows reducing the number of lines in the scrollback buffer without
     /// having to truncate the raw `inner` buffer.
-    /// As long as `len` is bigger than `inner`, it is also possible to grow the scrollback buffer
-    /// without any additional insertions.
+    /// While `len` is smaller than `inner.len()`, a new line can reuse a spare row.
     len: usize,
 }
 
@@ -85,7 +84,7 @@ impl<T> Storage<T> {
         let additional_lines = next - self.visible_lines;
 
         let columns = self[Line(0)].len();
-        self.initialize(additional_lines, columns);
+        self.initialize(additional_lines, columns, next);
 
         // Update visible lines.
         self.visible_lines = next;
@@ -122,19 +121,24 @@ impl<T> Storage<T> {
     }
 
     /// Dynamically grow the storage buffer at runtime.
+    ///
+    /// Spare rows are allocated ahead of time, but no more than there are already, and none beyond
+    /// a total of `max_rows`. A terminal with little output stays small that way.
     #[inline]
-    pub fn initialize(&mut self, additional_rows: usize, columns: usize)
+    pub fn initialize(&mut self, additional_rows: usize, columns: usize, max_rows: usize)
     where
         T: Default,
     {
-        if self.len + additional_rows > self.inner.len() {
+        let len = self.len + additional_rows;
+        if len > self.inner.len() {
             self.rezero();
 
-            let realloc_size = self.inner.len() + max(additional_rows, MAX_CACHE_SIZE);
+            let spare = min(self.inner.len(), MAX_CACHE_SIZE);
+            let realloc_size = max(len, min(self.inner.len() + spare, max_rows));
             self.inner.resize_with(realloc_size, || Row::new(columns));
         }
 
-        self.len += additional_rows;
+        self.len = len;
     }
 
     #[inline]
@@ -267,7 +271,7 @@ impl<T> IndexMut<Line> for Storage<T> {
 mod tests {
     use crate::grid::GridCell;
     use crate::grid::row::Row;
-    use crate::grid::storage::{MAX_CACHE_SIZE, Storage};
+    use crate::grid::storage::Storage;
     use crate::index::{Column, Line};
     use crate::term::cell::Flags;
 
@@ -344,8 +348,6 @@ mod tests {
     ///   1: 1
     ///   2: -
     ///   3: \0
-    ///   ...
-    ///   MAX_CACHE_SIZE: \0
     #[test]
     fn grow_after_zero() {
         // Setup storage area.
@@ -366,7 +368,7 @@ mod tests {
             visible_lines: 4,
             len: 4,
         };
-        expected.inner.append(&mut vec![filled_row('\0'); MAX_CACHE_SIZE]);
+        expected.inner.push(filled_row('\0'));
 
         assert_eq!(storage.visible_lines, expected.visible_lines);
         assert_eq!(storage.inner, expected.inner);
@@ -385,8 +387,6 @@ mod tests {
     ///   1: 1
     ///   2: -
     ///   3: \0
-    ///   ...
-    ///   MAX_CACHE_SIZE: \0
     #[test]
     fn grow_before_zero() {
         // Setup storage area.
@@ -407,7 +407,7 @@ mod tests {
             visible_lines: 4,
             len: 4,
         };
-        expected.inner.append(&mut vec![filled_row('\0'); MAX_CACHE_SIZE]);
+        expected.inner.push(filled_row('\0'));
 
         assert_eq!(storage.visible_lines, expected.visible_lines);
         assert_eq!(storage.inner, expected.inner);
@@ -686,7 +686,7 @@ mod tests {
         assert_eq!(storage.len, shrinking_expected.len);
 
         // Grow buffer.
-        storage.initialize(1, 1);
+        storage.initialize(1, 1, 6);
 
         // Make sure the previously freed elements are reused.
         let growing_expected = Storage {
@@ -727,7 +727,7 @@ mod tests {
 
         // Initialize additional lines.
         let init_size = 3;
-        storage.initialize(init_size, 1);
+        storage.initialize(init_size, 1, usize::MAX);
 
         // Generate expected grid.
         let mut expected_inner = vec![
@@ -738,13 +738,25 @@ mod tests {
             filled_row('4'),
             filled_row('5'),
         ];
-        let expected_init_size = std::cmp::max(init_size, MAX_CACHE_SIZE);
-        expected_inner.append(&mut vec![filled_row('\0'); expected_init_size]);
+        expected_inner.append(&mut vec![filled_row('\0'); 6]);
         let expected_storage = Storage { inner: expected_inner, zero: 0, visible_lines: 0, len: 9 };
 
         assert_eq!(storage.len, expected_storage.len);
         assert_eq!(storage.zero, expected_storage.zero);
         assert_eq!(storage.inner, expected_storage.inner);
+    }
+
+    #[test]
+    fn spare_rows_grow_gradually_and_stop_at_the_limit() {
+        let mut storage = Storage::<char>::with_capacity(4, 1);
+        let mut sizes = vec![storage.inner.len()];
+        while storage.len < 3_000 {
+            storage.initialize(1, 1, 3_000);
+            if sizes.last() != Some(&storage.inner.len()) {
+                sizes.push(storage.inner.len());
+            }
+        }
+        assert_eq!(sizes, [4, 8, 16, 32, 64, 128, 256, 512, 1024, 2024, 3000]);
     }
 
     #[test]

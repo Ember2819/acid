@@ -175,7 +175,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     fn increase_scroll_limit(&mut self, count: usize) {
         let count = min(count, self.max_scroll_limit - self.history_size());
         if count != 0 {
-            self.raw.initialize(count, self.columns);
+            let max_rows = self.lines.saturating_add(self.max_scroll_limit);
+            self.raw.initialize(count, self.columns, max_rows);
         }
     }
 
@@ -398,7 +399,8 @@ impl<T> Grid<T> {
         self.truncate();
 
         // Initialize everything with empty new lines.
-        self.raw.initialize(self.max_scroll_limit - self.history_size(), self.columns);
+        let max_rows = self.lines + self.max_scroll_limit;
+        self.raw.initialize(self.max_scroll_limit - self.history_size(), self.columns, max_rows);
     }
 
     /// This is used only for truncating before saving ref-tests.

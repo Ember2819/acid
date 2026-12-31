@@ -3,6 +3,7 @@
 use super::*;
 
 use crate::term::cell::Cell;
+use crate::vte::ansi::{Color, NamedColor};
 
 impl GridCell for usize {
     fn is_empty(&self) -> bool {
@@ -386,6 +387,20 @@ fn size_hint_matches_count<T>(iter: impl Iterator<Item = T>) {
     let count = iterator.count();
     assert_eq!(lower, count);
     assert_eq!(upper, Some(count));
+}
+
+#[test]
+fn reset_clears_colors_from_before_growing() {
+    let mut grid = Grid::<Cell>::new(1, 2, 0);
+    grid.cursor.template = Cell::from(Color::Named(NamedColor::Red));
+    grid.reset_region(..);
+    grid.resize(false, 1, 4);
+
+    grid.cursor.template = Cell::default();
+    grid.reset_region(..);
+    for column in (0..4).map(Column) {
+        assert_eq!(grid[Line(0)][column], Cell::default());
+    }
 }
 
 // https://github.com/rust-lang/rust-clippy/pull/6375
