@@ -22,8 +22,8 @@ use crate::term::color::Colors;
 use crate::vi_mode::{ViModeCursor, ViMotion};
 use crate::vte::ansi::{
     self, Attr, CharsetIndex, Color, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
-    KeyboardModesApplyBehavior, NamedColor, NamedMode, NamedPrivateMode, PrivateMode, Rgb,
-    SemanticPrompt, StandardCharset,
+    KeyboardModesApplyBehavior, ModifyOtherKeys, NamedColor, NamedMode, NamedPrivateMode,
+    PrivateMode, Rgb, SemanticPrompt, StandardCharset,
 };
 
 pub mod cell;
@@ -78,6 +78,8 @@ bitflags! {
         const REPORT_ALTERNATE_KEYS   = 1 << 20;
         const REPORT_ALL_KEYS_AS_ESC  = 1 << 21;
         const REPORT_ASSOCIATED_TEXT  = 1 << 22;
+        const MODIFY_OTHER_KEYS_1     = 1 << 23;
+        const MODIFY_OTHER_KEYS_2     = 1 << 24;
         const REPORT_COLOR_SCHEME     = 1 << 25;
         const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
@@ -1439,6 +1441,27 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn report_color_scheme(&mut self) {
         self.event_proxy.send_event(Event::ColorSchemeRequest);
+    }
+
+    /// Unlike the kitty flags, xterm keeps one level for both screens.
+    #[inline]
+    fn set_modify_other_keys(&mut self, mode: ModifyOtherKeys) {
+        trace!("Setting modifyOtherKeys to {mode:?}");
+        self.mode.set(
+            TermMode::MODIFY_OTHER_KEYS_1,
+            mode == ModifyOtherKeys::EnableExceptWellDefined,
+        );
+        self.mode.set(TermMode::MODIFY_OTHER_KEYS_2, mode == ModifyOtherKeys::EnableAll);
+    }
+
+    #[inline]
+    fn report_modify_other_keys(&mut self) {
+        let level = if self.mode.contains(TermMode::MODIFY_OTHER_KEYS_2) {
+            2
+        } else {
+            u8::from(self.mode.contains(TermMode::MODIFY_OTHER_KEYS_1))
+        };
+        self.event_proxy.send_event(Event::PtyWrite(format!("\x1b[>4;{level}m")));
     }
 
     #[inline]
@@ -3853,6 +3876,50 @@ mod tests {
             assert_eq!(*replies.0.borrow(), format!("\x1b[?{flags}u"), "{input:?}");
             let mode = TermMode::from(KeyboardModes::from_bits_truncate(flags));
             assert_eq!(term.mode & TermMode::KITTY_KEYBOARD_PROTOCOL, mode, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn modify_other_keys_level() {
+        #[derive(Clone, Default)]
+        struct Replies(std::rc::Rc<std::cell::RefCell<String>>);
+        impl EventListener for Replies {
+            fn send_event(&self, event: Event) {
+                if let Event::PtyWrite(text) = event {
+                    self.0.borrow_mut().push_str(&text);
+                }
+            }
+        }
+
+        for (input, level) in [
+            ("", 0),
+            ("\x1b[>4;1m", 1),
+            ("\x1b[>4;2m", 2),
+            ("\x1b[>4;2m\x1b[>4;1m", 1),
+            // The ways tmux, Neovim and Vim turn it off.
+            ("\x1b[>4;2m\x1b[>4m", 0),
+            ("\x1b[>4;2m\x1b[>4n", 0),
+            ("\x1b[>4;2m\x1b[>4;0m", 0),
+            ("\x1b[>4;2m\x1b[>4;m", 0),
+            ("\x1b[>4;2m\x1bc", 0),
+            // Neither another key resource, an unknown level nor a color changes it.
+            ("\x1b[>4;2m\x1b[>1;0m\x1b[>4;3m\x1b[4;0m", 2),
+            // It belongs to neither a screen nor the kitty flags.
+            ("\x1b[>4;2m\x1b[?1049h", 2),
+            ("\x1b[?1049h\x1b[>4;1m\x1b[?1049l", 1),
+            ("\x1b[>4;2m\x1b[>5u\x1b[<u", 2),
+        ] {
+            let replies = Replies::default();
+            let config = Config { kitty_keyboard: true, ..Config::default() };
+            let mut term = Term::new(config, &TermSize::new(4, 4), replies.clone());
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, format!("{input}\x1b[?4m").as_bytes());
+            assert_eq!(*replies.0.borrow(), format!("\x1b[>4;{level}m"), "{input:?}");
+            for (n, mode) in
+                [(1, TermMode::MODIFY_OTHER_KEYS_1), (2, TermMode::MODIFY_OTHER_KEYS_2)]
+            {
+                assert_eq!(term.mode.contains(mode), n == level, "{input:?}");
+            }
         }
     }
 }

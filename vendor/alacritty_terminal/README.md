@@ -42,6 +42,9 @@ Multi Term carries the following compatibility and grid fixes.
   the master. Release the PTY even for a stopped or unresponsive child and
   reap survivors without blocking the UI. Never signal a reaped PID.
 - Keep a failed resize local to the affected terminal.
+- Track [xterm's keyboard modifier levels](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
+  for ordinary keys, answer queries and clear stranded input modes after an
+  interrupted full-screen program. The app encodes the keys.
 - Grow history storage gradually and report physical cell dimensions for
   terminal queries.
 

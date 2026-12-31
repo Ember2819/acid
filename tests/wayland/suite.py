@@ -1719,7 +1719,7 @@ def recover_after_interrupted_editor(desk):
             app.wait_file("hooked")
         # Emulate a TUI on the other side of a dropped connection. Let its
         # process group own the terminal until its output has been read.
-        app.run(r"(printf '\e[?1049h\e[?25l\e[?1004h\e[?1000;1006h\e[=3;1u\e[?2031h'; "
+        app.run(r"(printf '\e[?1049h\e[?25l\e[?1004h\e[?1000;1006h\e[>4;2m\e[=3;1u\e[?2031h'; "
                 f"sleep 0.2; echo done > $MT_DIR/{name}; exit 255)")
         app.wait_file(name)
         time.sleep(0.2)
@@ -1739,7 +1739,7 @@ def reset_terminal_input(desk):
         app.press("ctrl+shift+v", "Return")
         # Deliberately no foreground transition. Only an explicit reset can
         # return from this screen.
-        one.emit("\x1b[?1049h\x1b[=3;1u\x1b[?25l\x1b[?1000hSTRANDED")
+        one.emit("\x1b[?1049h\x1b[>4;2m\x1b[=3;1u\x1b[?25l\x1b[?1000hSTRANDED")
         time.sleep(0.15)
         app.press("F1")
         app.type("reset terminal input", enter=True)
@@ -2915,6 +2915,33 @@ def keyboard_layout_and_keypad(desk):
     exercise(desk, "\x1b[>1u", [("LCTL+LFSH+AE02", "\x1b[233;6u")], "fr")
     exercise(desk, "\x1b[>5u", [("LCTL+AB03", "\x1b[1089::99;5u")], "ru,us")
     exercise(desk, "", [("LCTL+AD11", "ü"), ("LCTL+RALT+AE08", "\x1b")], "de")
+
+
+@test
+def keyboard_modify_other_keys(desk):
+    """Keep editor shortcuts distinct through tmux and respect the requested keyboard protocol."""
+    from keyboard import exercise
+
+    exercise(desk, "\x1b[>4;1m\x1b[?4m", [
+        ("LCTL+AC01", "\x01"),
+        ("LFSH+AC01", "A"),
+        ("LFSH+RTRN", "\x1b[27;2;13~"),
+        ("LALT+AC01", "\x1b[27;3;97~"),
+        ("LCTL+AE01", "\x1b[27;5;49~"),
+    ], reply="\x1b[>4;1m")
+    exercise(desk, "\x1b[>4;2m\x1b[?4m", [
+        ("LCTL+AD08", "\x1b[27;5;105~"),
+        ("TAB", "\t"),
+        ("LFSH+TAB", "\x1b[27;2;9~"),
+        ("LFSH+AC01", "\x1b[27;2;65~"),
+        ("LCTL+LFSH+AE01", "\x1b[27;6;33~"),
+        ("LCTL+UP", "\x1b[1;5A"),
+    ], reply="\x1b[>4;2m")
+    exercise(desk, "\x1b[>4;2m\x1b[>1u", [("LFSH+RTRN", "\x1b[13;2u")])
+    exercise(desk, "\x1b[>4;2m\x1b[>4m\x1b[?4m", [
+        ("LCTL+AB03", "\x03"),
+        ("LFSH+RTRN", "\r"),
+    ], reply="\x1b[>4;0m")
 
 
 @test

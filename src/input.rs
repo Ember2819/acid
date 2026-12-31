@@ -1,7 +1,8 @@
 //! Convert GPUI's logical key events into the byte sequences consumed by PTYs.
 //!
-//! Two encodings are produced: xterm's legacy one, and the progressively enhanced one described at
-//! <https://sw.kovidgoyal.net/kitty/keyboard-protocol/>, chosen by the flags in [`TermMode`].
+//! The program selects legacy xterm keys, modifyOtherKeys or the progressive
+//! enhancements described at <https://sw.kovidgoyal.net/kitty/keyboard-protocol/>.
+//! Keyboard modes belong to the PTY and can change while a key is held.
 use alacritty_terminal::term::TermMode;
 use gpui::{Keystroke, Modifiers};
 use gpui_platform_linux::PhysicalKey;
@@ -38,7 +39,7 @@ pub fn key_event(
         return vec![];
     }
     if !mode.intersects(ENHANCED) {
-        return legacy(k, mode);
+        return other_key(k, physical, mode).unwrap_or_else(|| legacy(k, mode));
     }
 
     let name = name(k);
@@ -491,6 +492,63 @@ fn legacy(k: &Keystroke, mode: TermMode) -> Vec<u8> {
         }
     }
     bytes
+}
+
+/// xterm's modifyOtherKeys levels 1 and 2. Special keys such as arrows
+/// retain their existing encodings. Preserve familiar control bytes at
+/// level 1, then distinguish Ctrl+I from Tab and Ctrl+[ from Escape at 2.
+fn other_key(k: &Keystroke, physical: Option<PhysicalKey>, mode: TermMode) -> Option<Vec<u8>> {
+    let all = mode.contains(TermMode::MODIFY_OTHER_KEYS_2);
+    if !all && !mode.contains(TermMode::MODIFY_OTHER_KEYS_1) {
+        return None;
+    }
+    let mut m = k.modifiers;
+    // Restore shift for symbols such as Ctrl+Shift+1.
+    m.shift |= physical.is_some_and(|p| p.shift);
+    if m.platform || !(m.shift || m.control || m.alt) {
+        return None;
+    }
+    let code = match name(k) {
+        "enter" => '\r',
+        "tab" if all || m.alt || m.control => '\t',
+        "escape" if all || m.alt => '\x1b',
+        "backspace" if all && (m.alt || m.shift) => {
+            if m.control {
+                '\x08'
+            } else {
+                '\x7f'
+            }
+        }
+        name => {
+            if functional(name).is_some() {
+                return None;
+            }
+            let key = key_character(name);
+            let control = m.control && !stands_in(k) && key.and_then(control_byte).is_some();
+            if !all && !m.alt && (!m.control || control) {
+                return None;
+            }
+            let typed = k
+                .key_char
+                .as_deref()
+                .and_then(only_char)
+                .filter(|c| !c.is_control());
+            if is_plain(m) {
+                // Shifted punctuation already names its symbol. A dead key
+                // or a composed string must stay with the text input path.
+                let c = typed?;
+                if key.is_none() || !(c.is_alphabetic() || c == ' ') {
+                    return None;
+                }
+                c
+            } else {
+                typed
+                    .filter(|_| !control)
+                    .or_else(|| key.map(|c| if m.shift { upper(c) } else { c }))?
+            }
+        }
+    };
+    Some(format!("\x1b[27;{};{}~", modifier_value(m), u32::from(code)).into_bytes())
 }
 
 /// Remove control characters which could act as keys rather than text: ending bracketed paste
@@ -963,6 +1021,162 @@ mod tests {
                 ("super-a", "a", "\x1b[97;9u"),
                 ("ctrl-c", "с", "\x1b[1089;5u"),
                 ("ctrl-add", "+", "\x1b[57413;5u"),
+            ],
+        );
+    }
+
+    const OTHER: TermMode = TermMode::MODIFY_OTHER_KEYS_1;
+    const OTHER_ALL: TermMode = TermMode::MODIFY_OTHER_KEYS_2;
+
+    #[test]
+    fn modify_other_keys() {
+        check(
+            OTHER,
+            &[
+                ("shift-enter", "", "\x1b[27;2;13~"),
+                ("ctrl-enter", "", "\x1b[27;5;13~"),
+                ("alt-a", "a", "\x1b[27;3;97~"),
+                ("alt-enter", "", "\x1b[27;3;13~"),
+                ("alt-tab", "", "\x1b[27;3;9~"),
+                ("ctrl-alt-a", "", "\x1b[27;7;97~"),
+                ("alt-shift-enter", "", "\x1b[27;4;13~"),
+                ("ctrl-tab", "", "\x1b[27;5;9~"),
+                ("alt-shift-tab", "", "\x1b[27;4;9~"),
+                ("ctrl-1", "1", "\x1b[27;5;49~"),
+                ("ctrl-;", ";", "\x1b[27;5;59~"),
+                ("ctrl-alt-;", ";", "\x1b[27;7;59~"),
+                ("ctrl-'", "ä", "\x1b[27;5;228~"),
+            ],
+        );
+        check(
+            OTHER_ALL,
+            &[
+                ("shift-enter", "", "\x1b[27;2;13~"),
+                ("ctrl-enter", "", "\x1b[27;5;13~"),
+                ("alt-enter", "", "\x1b[27;3;13~"),
+                ("alt-tab", "", "\x1b[27;3;9~"),
+                ("alt-escape", "", "\x1b[27;3;27~"),
+                ("shift-a", "A", "\x1b[27;2;65~"),
+                ("shift-space", " ", "\x1b[27;2;32~"),
+                ("shift-tab", "", "\x1b[27;2;9~"),
+                ("shift-backspace", "", "\x1b[27;2;127~"),
+                ("alt-backspace", "", "\x1b[27;3;127~"),
+                ("ctrl-a", "", "\x1b[27;5;97~"),
+                ("ctrl-i", "", "\x1b[27;5;105~"),
+                ("ctrl-[", "", "\x1b[27;5;91~"),
+                ("ctrl-space", "", "\x1b[27;5;32~"),
+                ("ctrl-shift-a", "", "\x1b[27;6;65~"),
+                ("alt-a", "a", "\x1b[27;3;97~"),
+                ("alt-shift-a", "A", "\x1b[27;4;65~"),
+                // Shortcuts work on layouts without Latin letters, as they do in legacy mode.
+                ("ctrl-c", "с", "\x1b[27;5;99~"),
+                ("alt-c", "с", "\x1b[27;3;1089~"),
+                ("alt-eacute", "é", "\x1b[27;3;233~"),
+            ],
+        );
+        // Autorepeat sends the same again, and there are no release events.
+        check_event(OTHER_ALL, "ctrl-a", "", "\x1b[27;5;97~", "");
+    }
+
+    #[test]
+    fn modify_other_keys_leaves_the_rest_alone() {
+        let same = |mode, keys: &[(&str, &str)]| {
+            for (spec, typed) in keys {
+                let expected = String::from_utf8(legacy(&stroke(spec, typed), NONE)).unwrap();
+                check(mode, &[(*spec, *typed, expected.as_str())]);
+            }
+        };
+        for mode in [OTHER, OTHER_ALL] {
+            same(
+                mode,
+                &[
+                    ("a", "a"),
+                    ("@", "@"),
+                    ("c", "с"),
+                    ("e", "👩‍🚀"),
+                    ("enter", ""),
+                    ("tab", ""),
+                    ("escape", ""),
+                    ("backspace", ""),
+                    ("ctrl-backspace", ""),
+                    ("ctrl-up", ""),
+                    ("shift-f5", ""),
+                    ("ctrl-delete", ""),
+                    ("ctrl-add", "+"),
+                    ("super-enter", ""),
+                    ("super-a", "a"),
+                    ("dead_acute", ""),
+                ],
+            );
+        }
+        same(
+            OTHER,
+            &[
+                ("shift-a", "A"),
+                ("shift-space", " "),
+                ("shift-tab", ""),
+                ("ctrl-c", ""),
+                ("ctrl-i", ""),
+                ("ctrl-[", ""),
+                ("ctrl-space", ""),
+                ("ctrl-_", ""),
+                ("ctrl-shift-a", ""),
+                ("shift-backspace", ""),
+            ],
+        );
+    }
+
+    #[test]
+    fn kitty_flags_override_modify_other_keys() {
+        for mode in [OTHER, OTHER_ALL] {
+            check(
+                mode | DISAMBIGUATE,
+                &[
+                    ("shift-enter", "", "\x1b[13;2u"),
+                    ("ctrl-i", "", "\x1b[105;5u"),
+                    ("ctrl-1", "1", "\x1b[49;5u"),
+                    ("alt-a", "a", "\x1b[97;3u"),
+                    ("escape", "", "\x1b[27u"),
+                ],
+            );
+            check_event(
+                mode | EVENTS,
+                "ctrl-i",
+                "",
+                "\x1b[105;5:2u",
+                "\x1b[105;5:3u",
+            );
+            // This flag alone leaves presses legacy.
+            let events = mode | TermMode::REPORT_EVENT_TYPES;
+            check(events, &[("ctrl-i", "", "\t"), ("shift-enter", "", "\r")]);
+        }
+        // These only add detail to other flags.
+        check(
+            OTHER_ALL | TermMode::REPORT_ALTERNATE_KEYS,
+            &[("ctrl-i", "", "\x1b[27;5;105~")],
+        );
+    }
+
+    #[test]
+    fn modify_other_keys_reports_shift_with_symbols() {
+        let one = physical("shift", '1');
+        let two = physical("shift", '2');
+        check_physical(
+            OTHER,
+            &[
+                ("ctrl-!", "!", one, "\x1b[27;6;33~"),
+                ("ctrl-@", "", two, "\0"),
+                ("alt-@", "@", two, "\x1b[27;4;64~"),
+                ("!", "!", one, "!"),
+            ],
+        );
+        check_physical(
+            OTHER_ALL,
+            &[
+                ("ctrl-@", "", two, "\x1b[27;6;64~"),
+                ("alt-@", "@", two, "\x1b[27;4;64~"),
+                ("@", "@", two, "@"),
+                ("ctrl-enter", "", physical("keypad", '\0'), "\x1b[27;5;13~"),
             ],
         );
     }

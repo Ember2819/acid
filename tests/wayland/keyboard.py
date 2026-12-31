@@ -162,7 +162,7 @@ with open(os.environ['MT_DIR'] + '/input', 'wb', buffering=0) as out:
 """
 
 
-def exercise(desk, setup, cases, layout="us", variant=""):
+def exercise(desk, setup, cases, layout="us", variant="", reply=""):
     """Compare the entire PTY stream, including unexpected releases."""
     with keyboard(desk, layout, variant) as device:
         program = ["--", "/usr/bin/python3", "-I", "-S", "-c", RECORDER, setup]
@@ -170,8 +170,8 @@ def exercise(desk, setup, cases, layout="us", variant=""):
         try:
             app.wait_main()
             path = app.dir / "input"
-            expected = b"\x1b[0n"
-            desk.until("the status response", lambda: path.exists() and path.stat().st_size >= 4)
+            expected = reply.encode() + b"\x1b[0n"
+            desk.until("the status response", lambda: path.exists() and path.stat().st_size >= len(expected))
             equal(path.read_bytes(), expected, "Ready for keyboard input")
             for chord, result in cases:
                 device.chord(chord)

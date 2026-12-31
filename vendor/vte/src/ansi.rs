@@ -1809,6 +1809,9 @@ where
                 };
                 handler.set_modify_other_keys(mode);
             },
+            ('n', [b'>']) if params.iter().next() == Some(&[4]) => {
+                handler.set_modify_other_keys(ModifyOtherKeys::Reset);
+            },
             ('m', [b'?']) => {
                 if params_iter.next() == Some(&[4]) {
                     handler.report_modify_other_keys();

@@ -124,6 +124,8 @@ impl<T: EventListener> Term<T> {
     fn is_stranded(&mut self) -> bool {
         let reports = TermMode::MOUSE_MODE
             | TermMode::KITTY_KEYBOARD_PROTOCOL
+            | TermMode::MODIFY_OTHER_KEYS_1
+            | TermMode::MODIFY_OTHER_KEYS_2
             | TermMode::FOCUS_IN_OUT
             | TermMode::REPORT_COLOR_SCHEME;
         let recovery = &self.recovery;
