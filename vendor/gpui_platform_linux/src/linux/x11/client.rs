@@ -227,6 +227,10 @@ pub struct X11ClientState {
     pub(crate) pre_edit_text: Option<String>,
     pub(crate) composing: bool,
     pub(crate) pre_key_char_down: Option<Keystroke>,
+    /// The last key pressed, until it is released. Another press of it is a repeat.
+    held_keycode: Option<xproto::Keycode>,
+    /// Whether the server leaves out the releases of a repeating key.
+    detectable_auto_repeat: bool,
     pub(crate) cursor_handle: cursor::Handle,
     pub(crate) cursor_styles: FxHashMap<xproto::Window, CursorStyle>,
     pub(crate) cursor_cache: FxHashMap<CursorStyle, Option<xproto::Cursor>>,
@@ -458,6 +462,26 @@ impl X11Connection {
             ),
         )?;
 
+        // Report a held key as presses alone. By default each repeat is a release and a press, which
+        // are hard to tell from typing, as they can arrive in separate reads.
+        let detectable_auto_repeat = get_reply(
+            || "Failed to enable detectable auto-repeat",
+            xcb_connection.xkb_per_client_flags(
+                xkb::ID::USE_CORE_KBD.into(),
+                xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+                xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+                0u8.into(),
+                0u8.into(),
+                0u8.into(),
+            ),
+        )
+        .log_err()
+        .is_some_and(|reply| {
+            reply
+                .value
+                .contains(xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT)
+        });
+
         let xkb_context = new_xkb_context()?;
         let xkb_device_id = xkbc::x11::get_core_keyboard_device_id(&xcb_connection);
         let xkb_state = {
@@ -541,6 +565,8 @@ impl X11Connection {
                 compose_state,
                 pre_edit_text: None,
                 pre_key_char_down: None,
+                held_keycode: None,
+                detectable_auto_repeat,
                 composing: false,
 
                 cursor_handle,
@@ -659,6 +685,7 @@ impl X11Client {
         &self,
         xcb_connection: &XCBConnection,
     ) -> Result<(), EventHandlerError> {
+        let detectable_auto_repeat = self.0.borrow().detectable_auto_repeat;
         loop {
             let mut events = Vec::new();
             let mut windows_to_refresh = FxHashSet::default();
@@ -686,7 +713,12 @@ impl X11Client {
                                     events.push(last_keymap_change_event);
                                 }
 
-                                last_key_release = Some(event);
+                                if detectable_auto_repeat {
+                                    events.push(event);
+                                } else if let Some(previous) = last_key_release.replace(event) {
+                                    // Two keys released together. Only the last can be a repeat.
+                                    events.push(previous);
+                                }
                             }
                             Event::KeyPress(key_press) => {
                                 if let Some(last_keymap_change_event) =
@@ -1070,6 +1102,21 @@ impl X11Client {
                 window.set_active(true);
                 let mut state = self.0.borrow_mut();
                 state.keyboard_focused_window = Some(event.event);
+                // A key can stay down while the focus moves between our windows, or be released
+                // while another application has it.
+                if let Some(code) = state.held_keycode {
+                    let is_down = get_reply(
+                        || "X11 QueryKeymap failed.",
+                        state.xcb_connection.query_keymap(),
+                    )
+                    .log_err()
+                    .is_some_and(|reply| {
+                        reply.keys[usize::from(code / 8)] & (1 << (code % 8)) != 0
+                    });
+                    if !is_down {
+                        state.held_keycode = None;
+                    }
+                }
                 if let Some(handler) = state.xim_handler.as_mut() {
                     handler.window = event.event;
                 }
@@ -1207,16 +1254,20 @@ impl X11Client {
                     }
                     keystroke
                 };
+                let is_held = state.held_keycode.replace(event.detail) == Some(event.detail);
                 drop(state);
                 window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
                     keystroke,
-                    is_held: false,
+                    is_held,
                     prefer_character_input: false,
                 }));
             }
             Event::KeyRelease(event) => {
                 let window = self.get_window(event.event)?;
                 let mut state = self.0.borrow_mut();
+                if state.held_keycode == Some(event.detail) {
+                    state.held_keycode = None;
+                }
 
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;

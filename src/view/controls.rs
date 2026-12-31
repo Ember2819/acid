@@ -351,8 +351,13 @@ impl View {
             if !desk.terms.contains_key(&id) {
                 return;
             }
-            if self.menu.is_some() {
+            if let Some(before) = self.menu {
                 self.menu_key(k, w, desk, cx);
+                // A held Return that selected a command cannot confirm a
+                // subsequent dialog or send blank commands into the shell.
+                if self.menu != Some(before) {
+                    self.repeats.mute();
+                }
                 return;
             }
             if key == "escape" && matches!(self.drag, Some(Drag::Arrange { .. } | Drag::Tab(..))) {
@@ -419,17 +424,7 @@ impl View {
                 }
             }
             if let Some(action) = action {
-                if event.is_held
-                    && matches!(
-                        action,
-                        Action::New
-                            | Action::Split(_)
-                            | Action::Close
-                            | Action::Quit
-                            | Action::PopOut
-                            | Action::CopyMode
-                    )
-                {
+                if event.is_held && !action.repeatable() {
                     return;
                 }
                 self.invoke(action, w, desk, cx);
@@ -449,8 +444,14 @@ impl View {
             }
             if matches!(self.mode, Mode::Grid(_)) {
                 match key {
-                    "enter" => self.invoke(Action::Focus(id), w, desk, cx),
-                    "space" => self.lift(id),
+                    "enter" => {
+                        self.repeats.mute();
+                        self.invoke(Action::Focus(id), w, desk, cx);
+                    }
+                    "space" => {
+                        self.repeats.mute();
+                        self.lift(id);
+                    }
                     "tab" => {
                         let ids = desk.layout.all();
                         let i = ids.iter().position(|i| *i == id).unwrap_or(0);
@@ -502,6 +503,9 @@ impl View {
                     "home" => return t.scroll(Scroll::Top),
                     "end" => return t.scroll(Scroll::Bottom),
                     "insert" => {
+                        if event.is_held {
+                            return;
+                        }
                         if let Some(text) = cx.read_from_primary().and_then(|c| c.text()) {
                             t.input(pasted(&text, t.mode()));
                             return;

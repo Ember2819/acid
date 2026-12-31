@@ -440,7 +440,7 @@ pub enum Press {
     Muted,
 }
 
-/// Tells new key presses from repeats, which GPUI only does on Wayland.
+/// Also recognize synthetic release/press pairs on older X servers.
 ///
 /// Unlike [`CopyMode`] this belongs to a window. It needs to see every key, in any mode.
 #[derive(Debug, Default)]
@@ -472,7 +472,7 @@ impl Repeats {
         }
     }
 
-    /// Ignore the current key until it is pressed anew. Call this on [`Outcome::Exit`].
+    /// Ignore the current key until it is pressed anew, including across modes.
     pub fn mute(&mut self) {
         self.muted = true;
     }

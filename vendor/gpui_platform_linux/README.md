@@ -4,7 +4,7 @@ This directory contains the source, manifests and Apache 2.0 license of
 [gpui_platform_linux 0.3.0](https://crates.io/crates/gpui_platform_linux/0.3.0).
 The upstream revision is recorded in `.cargo_vcs_info.json`.
 
-Multi Term changes only `src/linux/wayland/client.rs`.
+## Wayland
 
 - The Wayland keymap state backports Benjamin Houx’s
   [GPUI #494](https://github.com/zed-industries/gpui/pull/494) to the published
@@ -19,5 +19,13 @@ Multi Term changes only `src/linux/wayland/client.rs`.
 - Treat one ASCII character that ends a composition as committed text. This
   keeps a late commit from acting as a shortcut in a different pane.
 
-When updating GPUI, repeat the keyboard, pointer and IME tests on Wayland and remove the local package
-once the published version covers them.
+## X11
+
+- Request detectable key repeat from XKB and track held keys across focus
+  changes. This protects one-shot shortcuts and reports repeats to terminal
+  programs. Preserve consecutive key releases on older servers.
+- Request a floating window type for pop-outs. Keep them non-modal so that the
+  main workspace stays interactive on X11 and Xwayland.
+
+Repeat the keyboard, pointer and input method tests when updating GPUI.
+Remove the local package once the published version covers these cases.

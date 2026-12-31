@@ -225,7 +225,9 @@ fn scope() -> String {
     if let Some(name) = set("WAYLAND_DISPLAY") {
         scope_for(&name)
     } else {
-        let display = format!("x11:{}", set("DISPLAY").unwrap_or_default());
+        let display = set("DISPLAY").unwrap_or_default();
+        // ":0" and ":0.0" are the same screen.
+        let display = format!("x11:{}", display.strip_suffix(".0").unwrap_or(&display));
         format!("multi-term.{}.{:x}.", uid(), hash(&display))
     }
 }

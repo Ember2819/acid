@@ -659,8 +659,9 @@ impl X11WindowState {
                 None
             };
 
-            if params.kind == WindowKind::Dialog {
-                // _NET_WM_WINDOW_TYPE_DIALOG indicates that this is a dialog (floating) window
+            if params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog {
+                // _NET_WM_WINDOW_TYPE_DIALOG indicates that this is a dialog (floating) window.
+                // Sway tiles a window that is only transient.
                 // https://specifications.freedesktop.org/wm-spec/1.4/ar01s05.html
                 check_reply(
                     || "X11 ChangeProperty32 setting window type for dialog window failed.",
@@ -672,7 +673,9 @@ impl X11WindowState {
                         &[atoms._NET_WM_WINDOW_TYPE_DIALOG],
                     ),
                 )?;
+            }
 
+            if params.kind == WindowKind::Dialog {
                 // We set the modal state for dialog windows, so that the window manager
                 // can handle it appropriately (e.g., prevent interaction with the parent window
                 // while the dialog is open).

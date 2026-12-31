@@ -52,6 +52,25 @@ pub enum Action {
     Motion,
 }
 
+impl Action {
+    /// Repeating navigation or a continuous adjustment is useful. Commands
+    /// that change the workspace or paste text require a fresh press.
+    pub fn repeatable(self) -> bool {
+        matches!(
+            self,
+            Self::Next
+                | Self::Previous
+                | Self::MoveLeft
+                | Self::MoveRight
+                | Self::Resize(_)
+                | Self::Bigger
+                | Self::Smaller
+                | Self::PreviousPrompt
+                | Self::NextPrompt
+        )
+    }
+}
+
 #[derive(Clone)]
 pub struct Command {
     pub action: Action,

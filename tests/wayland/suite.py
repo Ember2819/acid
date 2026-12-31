@@ -264,6 +264,52 @@ def panes_move_between_tabs(desk):
 
 
 @test
+def held_shortcuts_are_single_actions(desk):
+    """Holding a shortcut never creates or closes a stream of terminals."""
+    app = desk.app("--tabs", "4")
+    one, two, three, four = app.launch()
+
+    def hold(*chord, duration=950):
+        *mods, key = chord
+        keys = [arg for m in mods for arg in ("-M", m)]
+        keys += ["-P", key, "-s", str(duration), "-p", key]
+        keys += [arg for m in reversed(mods) for arg in ("-m", m)]
+        desk.wtype(*keys)
+
+    # Verify repeat is actually happening and still reaches terminal programs.
+    app.type("printf '%s' ")
+    hold("a")
+    app.run(" > \"$MT_DIR/repeated\"")
+    repeated = app.wait_file("repeated")
+    check(len(repeated) > 3 and set(repeated) == {"a"}, "A held letter should repeat")
+
+    hold("ctrl", "shift", "w")
+    equal(app.wait_shells(3), [two, three, four], "Only the first terminal closed")
+    hold("ctrl", "shift", "t")
+    shells = app.wait_shells(4)
+    app.expect_shell(shells[-1], where="after holding New Tab")
+    hold("ctrl", "shift", "d")
+    app.wait_shells(5)
+    hold("ctrl", "alt", "Return", duration=1250)
+    app.wait_floating()
+    equal(len(app.windows()), 2, "Only one pop-out")
+    app.press("ctrl+alt+Return")
+    app.wait_main()
+    desk.until("the pane to dock", lambda: len(app.windows()) == 1)
+    app.run("DRAWS=0; PROMPT_COMMAND='((++DRAWS))'")
+    app.press("ctrl+shift+r")
+    app.type("renamed")
+    hold("Return")
+    app.run("printf '%s' \"$DRAWS\" > \"$MT_DIR/draws\"")
+    equal(app.wait_file("draws"), "1", "Holding Return typed into the shell after renaming")
+
+    hold("F11")
+    check(app.main()["fullscreen_mode"] != 0, "Holding F11 toggled fullscreen more than once")
+    app.press("F11")
+    desk.until("fullscreen to end", lambda: app.main()["fullscreen_mode"] == 0)
+
+
+@test
 def detach_and_reopen(desk):
     """With no window left, jobs continue and a second launch shows the same session."""
     app = desk.app("--tabs", "2")
