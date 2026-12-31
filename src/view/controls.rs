@@ -131,7 +131,8 @@ impl View {
                 let grid = matches!(self.mode, Mode::Grid(_)) && action == New;
                 self.change_tab(id, desk);
                 self.zoomed = false;
-                match desk.add(split, &[]) {
+                let size = draw::initial_size(desk, w, split);
+                match desk.add(split, size) {
                     Ok(new) if grid => self.mode = Mode::Grid(new),
                     Ok(_) => {}
                     Err(e) => {
@@ -362,6 +363,10 @@ impl View {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Don't drop a key arriving between the first buffer and placement.
+        if self.starting.is_some() {
+            self.start(w, cx);
+        }
         self.link_press = None;
         self.last_press = None;
         let was_previewing = self.strip;

@@ -1,7 +1,15 @@
 //! Native windows share one workspace and move a live PTY between surfaces.
 use super::*;
 
-/// Returns after GPUI has drawn the first frame, or the existing window
+pub(super) struct Launch {
+    request: Startup,
+    result: async_channel::Sender<Result<()>>,
+    fallback: Task<()>,
+}
+
+const PLACEMENT_FRAMES: u8 = 3;
+
+/// Returns after GPUI has drawn the first frame and started the terminals, or the existing window
 /// has received the activation request.
 pub fn open(
     workspace: Entity<Workspace>,
@@ -75,27 +83,15 @@ fn open_reserved(
         },
         ..Default::default()
     };
+    let (result, ready) = async_channel::bounded(1);
     let first_launch = startup.is_some();
     let owner = workspace.clone();
-    let launch_error = Rc::new(Cell::new(None));
-    let failed = launch_error.clone();
     let task = cx.open_window(options, move |window, cx| {
         workspace.update(cx, |desk, cx| {
             desk.opening.remove(&pane);
-            if let Some(startup) = startup
-                && let Err(error) = desk.start(startup)
-            {
-                // GPUI needs a root view even for a window that will close
-                // immediately. Skip the overview when no tabs were created.
-                desk.overview_on_open = false;
-                failed.set(Some(error));
-                window.remove_window();
-                return;
-            }
             if desk.opened && desk.main.is_none() && desk.detached.is_empty() {
                 desk.attach_ui();
             }
-            desk.opened = true;
             if let Some(id) = pane {
                 desk.detached.insert(id, window.window_handle());
             } else {
@@ -103,10 +99,13 @@ fn open_reserved(
             }
             cx.notify();
         });
-        let view = cx.new(|cx| View::new(workspace, pane, first_launch, window, cx));
-        if !first_launch {
-            settle(view.downgrade(), window, 3);
-        }
+        let launch = startup.map(|request| Launch {
+            request,
+            result,
+            fallback: fallback(window, cx, 1200),
+        });
+        let view = cx.new(|cx| View::new(workspace, pane, launch, window, cx));
+        settle(view.downgrade(), window, PLACEMENT_FRAMES);
         view
     });
     cx.activate(true);
@@ -129,7 +128,26 @@ fn open_reserved(
             });
             return Err(error).context("Could not open the window");
         }
-        launch_error.take().map_or(Ok(()), Err)
+        if first_launch {
+            ready
+                .recv()
+                .await
+                .context("Window closed before the terminal could start")??;
+        }
+        Ok(())
+    })
+}
+
+/// Even a command launched on an invisible workspace should run. Allow
+/// for the first graphics setup, then time from the first display callback.
+/// Starting the terminal normally drops this task before it can fire.
+fn fallback(window: &Window, cx: &App, ms: u64) -> Task<()> {
+    let handle = gpui::WindowHandle::<View>::new(window.window_handle().window_id());
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(ms))
+            .await;
+        let _ = handle.update(cx, |view, window, cx| view.start(window, cx));
     })
 }
 
@@ -143,7 +161,15 @@ fn open_reserved(
 fn settle(view: gpui::WeakEntity<View>, window: &Window, frames: u8) {
     window.on_next_frame(move |window, cx| {
         let open = view.update(cx, |this, cx| {
-            this.settled = frames == 1;
+            if frames == PLACEMENT_FRAMES
+                && let Some(launch) = this.starting.as_mut()
+            {
+                launch.fallback = fallback(window, cx, 180);
+            }
+            if frames == 1 {
+                this.settled = true;
+                this.start(window, cx);
+            }
             cx.notify();
         });
         if frames > 1 && open.is_ok() {
@@ -181,6 +207,28 @@ pub(super) fn open_later(
 }
 
 impl View {
+    /// Use the latest placement exactly once, whether picked up by a frame,
+    /// early input, or the fallback for an invisible window.
+    pub(super) fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(launch) = self.starting.take() else {
+            return;
+        };
+        let result = self.workspace.update(cx, |desk, cx| {
+            let size = draw::initial_size(desk, window, None);
+            desk.start(launch.request, size)?;
+            desk.opened = true;
+            if std::mem::take(&mut desk.overview_on_open) {
+                self.mode = Mode::Grid(desk.layout.focused());
+            }
+            cx.notify();
+            Ok(())
+        });
+        if result.is_err() {
+            window.remove_window();
+        }
+        let _ = launch.result.try_send(result);
+    }
+
     pub(super) fn dock_focus(&mut self, active: bool, cx: &mut Context<Self>) {
         if active {
             self.workspace.clone().update(cx, |desk, cx| {

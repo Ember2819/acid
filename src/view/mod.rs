@@ -20,9 +20,7 @@ mod trace;
 mod windows;
 
 use std::{
-    cell::Cell,
     io::Write,
-    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -238,6 +236,7 @@ struct View {
     modifiers: gpui::Modifiers,
     mouse_cell: Option<(Id, usize, usize)>,
     size: Rect,
+    starting: Option<windows::Launch>,
     /// May this window send its geometry to live terminals? See windows::settle.
     settled: bool,
     hits: Vec<Hit>,
@@ -292,7 +291,7 @@ impl View {
     fn new(
         workspace: Entity<Workspace>,
         single: Option<Id>,
-        settled: bool,
+        starting: Option<windows::Launch>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -329,13 +328,6 @@ impl View {
             cx.notify();
         })
         .detach();
-        let mode = workspace.update(cx, |desk, _| {
-            if single.is_none() && std::mem::take(&mut desk.overview_on_open) {
-                Mode::Grid(desk.layout.focused())
-            } else {
-                Mode::Tabs
-            }
-        });
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |this, cx| this.can_close(cx))
@@ -351,7 +343,7 @@ impl View {
             single,
             from_main: false,
             dock_close: None,
-            mode,
+            mode: Mode::Tabs,
             zoomed: false,
             pty_focus: None,
             repeats: Default::default(),
@@ -360,7 +352,8 @@ impl View {
             modifiers: Default::default(),
             mouse_cell: None,
             size: Rect::default(),
-            settled,
+            starting,
+            settled: false,
             hits: vec![],
             surfaces: vec![],
             dividers: vec![],
@@ -601,6 +594,15 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.workspace.read(cx);
+        let root = div()
+            .size_full()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down));
+        if self.starting.is_some() || desk.terms.is_empty() {
+            return root.bg(gpui::rgb(desk.theme.background));
+        }
         let view = cx.entity();
         if !cx.has_active_drag() {
             self.incoming = None;
@@ -613,13 +615,8 @@ impl Render for View {
         let size = window.viewport_size();
         let area = Rect::new(0., 0., size.width.into(), size.height.into());
         self.schedule_diagram(area, cx);
-        div()
-            .size_full()
-            .overflow_hidden()
-            .bg(gpui::rgb(bg))
+        root.bg(gpui::rgb(bg))
             .cursor(cursor)
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_any_mouse_down(cx.listener(Self::mouse_down))

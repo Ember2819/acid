@@ -2493,6 +2493,42 @@ def independent_command(desk):
 
 
 @test
+def command_beside_new_tabs(desk):
+    """The first tab owns the command even though its siblings are created first."""
+    work = desk.dirs["home"] / "tab-root"
+    (work / "child").mkdir(parents=True)
+    script = 'cd child; echo "$MULTI_TERM_PANE" >> "$MT_DIR/ran"; read -r text; echo "$text" > "$MT_DIR/text"; exit 38'
+    app = desk.app("-d", work, "--tabs", "3", command=["--", "sh", "-c", script])
+    app.wait_main()
+    two, three = app.wait_shells(2)
+    equal((two.pane, three.pane), (2, 3), "Sibling pane IDs")
+    equal(app.wait_file("ran"), "1\n", "Command pane ID")
+    app.type("entered")
+    app.press("alt+2")
+    equal(app.expect_shell(two)["cwd"], str(work), "Second tab directory")
+    app.press("alt+3")
+    equal(app.expect_shell(three)["cwd"], str(work), "Third tab directory")
+    app.press("alt+1", "Return")
+    equal(app.wait_file("text"), "entered\n", "Input to the first tab")
+    desk.until("the command to exit", lambda: "pane-2" in app.main()["name"])
+    app.press("ctrl+shift+q", "Return")
+    equal(app.wait_exit(), 38, "Original command's exit status")
+
+
+@test
+def independent_command_initial_size(desk):
+    """A one-shot program can query the tile size before it writes anything."""
+    measure = 'stty size > "$MT_DIR/first"; read -r line; stty size > "$MT_DIR/last"'
+    app = desk.app(command=["--", "sh", "-c", measure])
+    app.wait_main()
+    first = app.wait_file("first")
+    app.press("Return")
+    equal(app.wait_exit(), 0, "Command status")
+    final = app.wait_file("last")
+    equal(first, final, "Terminal dimensions before the first line of output")
+
+
+@test
 def independent_command_requires_its_directory(desk):
     """A failed chdir must not run a command elsewhere, even in the launcher's cwd."""
     touch = ["--", "sh", "-c", 'pwd > "$MT_DIR/ran"']
@@ -2631,6 +2667,20 @@ def failed_reconnect(desk):
     check("session is still running" in desk.log(log), "Missing information about the detached session")
     relaunch(desk, app)
     app.expect_shell(one, "kept", "after a failed reconnect")
+
+
+@test
+def command_waits_for_requested_tabs(desk):
+    """Running out of file handles while creating other tabs must not run a command."""
+    marker = desk.root / "command-ran"
+    args = [
+        "sh", "-c", 'ulimit -Sn 160 && exec "$@"', "sh", desk.binary, "--tabs", "24",
+        "--", "sh", "-c", ': > "$1"', "sh", marker,
+    ]
+    process = desk.spawn(args, log="tab-limit.log")
+    check(process.wait(desk.timeout) != 0, "Low file limit unexpectedly created all terminals")
+    check("file limit" in desk.log("tab-limit.log").lower(), "Expected a file-limit diagnostic")
+    check(not marker.exists(), "A failed launch ran the command")
 
 
 @test

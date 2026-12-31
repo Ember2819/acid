@@ -108,6 +108,7 @@ impl Workspace {
         let mut next = self.next_id;
         self.next_id += count as Id;
         move || {
+            crate::resources::batch(count)?;
             let mut layout = Layout::default();
             let mut terms = Vec::with_capacity(count);
             saved.append(&mut layout, |directory| {

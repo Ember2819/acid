@@ -197,15 +197,36 @@ impl Workspace {
         Ok((workspace, startup))
     }
 
-    pub fn start(&mut self, startup: Startup) -> Result<()> {
+    pub fn start(&mut self, startup: Startup, size: Size) -> Result<()> {
         match startup {
             Startup::Layout(saved) => {
                 let stage = self.stage_layout(saved, Default::default());
                 self.append_layout(stage()?);
             }
             Startup::Tabs { count, command } => {
-                for i in 0..count {
-                    self.add(None, if i == 0 { &command } else { &[] })?;
+                crate::resources::batch(count)?;
+                let first = self.next_id;
+                self.next_id += count as Id;
+
+                // An explicit command can have side effects. Launch it last
+                // so failing to create any other tab cannot run it. Reserve
+                // the first pane ID for it regardless of spawn order.
+                let mut staged = Vec::with_capacity(count);
+                let skip = usize::from(!command.is_empty());
+                for i in (skip..count).chain(0..skip) {
+                    let (args, size) = if i == 0 {
+                        (command.as_slice(), size)
+                    } else {
+                        // Hidden tabs don't need a full monitor's worth of cells.
+                        (&[][..], Size::default())
+                    };
+                    let id = first + i as Id;
+                    let term = self.spawn(id, self.directory.clone(), args, size)?;
+                    staged.push((id, term));
+                }
+                self.terms.extend(staged);
+                for id in first..self.next_id {
+                    self.layout.new_tab(id);
                 }
                 self.layout.index = 0;
             }
@@ -339,30 +360,33 @@ impl Workspace {
         .detach();
     }
 
-    pub fn add(&mut self, split: Option<Axis>, command: &[String]) -> Result<Id> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let mut size = Size::default();
+    pub fn add(&mut self, split: Option<Axis>, size: Size) -> Result<Id> {
         let mut cwd = self.directory.clone();
-        if !self.layout.tabs.is_empty() {
+        if self.settings.inherit_directory {
             let parent = self.terms.get_mut(&self.layout.focused()).unwrap();
             parent.refresh_process();
-            if self.settings.inherit_directory && parent.cwd.is_dir() {
+            if parent.cwd.is_dir() {
                 cwd = parent.cwd.clone();
             }
-            size = parent.size;
         }
-        if !self.layout.tabs.is_empty() && !cwd.is_dir() {
+        if !cwd.is_dir() {
             cwd = std::env::home_dir().unwrap_or_else(|| "/".into());
         }
-        let mut term = Terminal::spawn(id, cwd, command, size, self.theme, self.sender.clone())?;
-        term.configure(self.settings.terminal_options());
+        let id = self.next_id;
+        self.next_id += 1;
+        let term = self.spawn(id, cwd, &[], size)?;
         self.terms.insert(id, term);
         match split {
             Some(axis) => self.layout.split(id, axis),
             None => self.layout.new_tab(id),
         }
         Ok(id)
+    }
+
+    fn spawn(&self, id: Id, cwd: PathBuf, command: &[String], size: Size) -> Result<Terminal> {
+        let mut term = Terminal::spawn(id, cwd, command, size, self.theme, self.sender.clone())?;
+        term.configure(self.settings.terminal_options());
+        Ok(term)
     }
 
     pub fn focus(&mut self, id: Id) {

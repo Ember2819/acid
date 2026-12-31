@@ -4,15 +4,28 @@
 use anyhow::{Result, ensure};
 use gpui_platform_linux::has_window_capacity;
 
-// A PTY needs two master handles, a child notification pipe and the event
-// loop's poller and wakeups. Allow room for temporary handles during spawn.
-const TERMINAL: u64 = 8;
+// The PTY master and its duplicate, child notification and Linux event
+// loop use six handles here. Opening the next PTY needs extra temporary
+// handles. Recheck each spawn since other threads can allocate in between.
+const LIVE_TERMINAL: u64 = 6;
+const SPAWNING: u64 = 8;
 
 pub fn terminal() -> Result<()> {
     ensure!(
-        has_window_capacity(TERMINAL),
+        has_window_capacity(SPAWNING),
         "Open file limit reached. Close a terminal before creating another."
     );
+    Ok(())
+}
+
+pub fn batch(count: usize) -> Result<()> {
+    if count > 1 {
+        let live = (count - 1) as u64;
+        ensure!(
+            has_window_capacity(live * LIVE_TERMINAL + SPAWNING),
+            "Open file limit too low to create {count} terminals. Close some terminals or request fewer."
+        );
+    }
     Ok(())
 }
 

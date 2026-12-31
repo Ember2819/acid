@@ -98,6 +98,9 @@ impl View {
     }
 
     pub(super) fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.starting.take().is_some() {
+            return true;
+        }
         if let Some(pending) = self.saving.as_mut() {
             pending.close_after = true;
             return false;

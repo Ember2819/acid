@@ -27,6 +27,51 @@ struct Frame<'a> {
     shared_folder: Option<&'a str>,
 }
 
+fn tab_bounds(area: Rect, side: bool) -> Rect {
+    let left = if side { sidebar_width(area) } else { 0. };
+    let top = if side { 0. } else { BAR };
+    Rect::new(left, top, area.w - left, area.h - top)
+}
+
+fn content(r: Rect, inset: f32, header: f32, footer: f32) -> Rect {
+    let vertical = if header == 0. { 18. } else { 10. };
+    Rect::new(0., 0., r.w - 2. * inset, r.h - header - footer - vertical)
+}
+
+fn split_padding(padding: f32) -> f32 {
+    (padding * 0.75).clamp(4., 24.)
+}
+
+/// A new program can ask for its size before GPUI draws its first frame.
+/// Use the same geometry as painting, including minimum sizes of siblings.
+pub(super) fn initial_size(
+    desk: &Workspace,
+    window: &Window,
+    split: Option<Axis>,
+) -> crate::terminal::Size {
+    // A pending platform resize can precede the viewport's next paint.
+    let size = window.bounds().size;
+    let scale = window.scale_factor();
+    let area = Rect::new(0., 0., size.width.into(), size.height.into());
+    let bounds = tab_bounds(area, desk.sidebar && area.w >= SIDEBAR_AT);
+    let padding = desk.settings.padding as f32;
+    let dest = if let Some(axis) = split {
+        let mut tree = desk.layout.current().tree.clone();
+        tree.split(desk.layout.focused(), desk.next_id, axis);
+        let mut leaves = Vec::new();
+        tree.layout(bounds, &mut leaves, &mut vec![]);
+        let rect = leaves
+            .into_iter()
+            .find(|(id, _)| *id == desk.next_id)
+            .unwrap()
+            .1;
+        content(rect, split_padding(padding), HEADER, 0.)
+    } else {
+        content(bounds, padding, 0., 0.)
+    };
+    desk.metrics(scale).fit(dest, scale)
+}
+
 /// One terminal in the workspace, from the back to the front.
 struct Layer {
     id: Id,
@@ -300,9 +345,7 @@ impl View {
         {
             self.reveal_tab = false;
         }
-        let left = if side { side_w } else { 0. };
-        let top = if side { 0. } else { BAR };
-        let body = Rect::new(left, top, area.w - left, area.h - top);
+        let body = tab_bounds(area, side);
         let mut panes = Vec::new();
         if self.zoomed {
             panes.push((desk.layout.focused(), body));
@@ -696,7 +739,7 @@ impl View {
         let inset = if native || lift {
             (desk.settings.padding as f32).clamp(7., 24.)
         } else if split {
-            (desk.settings.padding as f32 * 0.75).clamp(4., 24.)
+            split_padding(desk.settings.padding as f32)
         } else {
             desk.settings.padding as f32
         };
@@ -738,12 +781,7 @@ impl View {
             r.h - head_h - top_pad - 6. - chrome.rect.h * detail,
         )
         .snapped(p.window.scale_factor());
-        let dest = Rect::new(
-            0.,
-            0.,
-            target.w - 2. * inset,
-            target.h - header - footer - if regular { 18. } else { 10. },
-        );
+        let dest = content(target, inset, header, footer);
         let scale = p.window.scale_factor();
         let metrics = desk.metrics(scale);
         let t = desk.terms.get_mut(&id).unwrap();
