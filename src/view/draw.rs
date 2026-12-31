@@ -116,6 +116,11 @@ impl View {
         if self.single.is_none() {
             desk.previews.prepare(p.window, self.mode != Mode::Tabs);
         }
+        // A theme picker preview is paint-only. Other windows and terminal
+        // color queries keep the chosen palette until the user accepts it.
+        if let Some(theme) = self.preview_palette() {
+            p.theme = theme;
+        }
         p.round(area, 0., p.theme.base());
         if let Some(id) = self.single {
             self.draw_pane(
@@ -137,6 +142,7 @@ impl View {
             self.draw_workspace(area, desk, p, filtered);
             self.draw_drag(desk, p);
         }
+        p.theme = desk.theme;
         self.draw_file_hint(p);
         self.draw_link(p);
         if self.menu.is_some() {
@@ -728,7 +734,7 @@ impl View {
         // the last part of an expansion is still in motion, and reverse the
         // blend on the way out. Keep the camera on cropped prompt previews.
         let image = if animate {
-            desk.miniature(id, &screen)
+            desk.miniature(id, &screen, p.theme)
         } else {
             None
         };

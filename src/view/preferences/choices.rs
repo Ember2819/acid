@@ -7,6 +7,15 @@ struct Entry {
     palette: Option<Theme>,
 }
 
+/// Wait for a short dwell so crossing the list doesn't flash a succession
+/// of light and dark terminal backgrounds. The drawer keeps its own colors.
+#[derive(Default)]
+struct Preview {
+    requested: Option<Theme>,
+    visible: Option<Theme>,
+    delay: Option<gpui::Task<()>>,
+}
+
 pub(super) struct Picker {
     field: Field,
     entries: Vec<Entry>,
@@ -14,6 +23,8 @@ pub(super) struct Picker {
     visible: Vec<usize>,
     index: usize,
     selected: usize,
+    scroll: menu::ListScroll,
+    preview: Preview,
 }
 
 impl Picker {
@@ -61,6 +72,8 @@ impl Picker {
             filter: menu::Editor::default(),
             index,
             selected: index,
+            scroll: menu::ListScroll::default(),
+            preview: Preview::default(),
         }
     }
 
@@ -79,12 +92,50 @@ impl Picker {
             .filter_map(|(i, e)| e.label.to_lowercase().contains(&query).then_some(i))
             .collect();
         self.index = 0;
+        self.scroll = menu::ListScroll::default();
     }
 }
 
 impl View {
     fn picker(&mut self) -> Option<&mut Picker> {
         self.preferences.as_mut()?.picker.as_mut()
+    }
+
+    pub(in crate::view) fn schedule_palette_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker() else { return };
+        if picker.field != Field::Theme {
+            return;
+        }
+        let palette = picker
+            .visible
+            .get(picker.index)
+            .and_then(|&i| picker.entries[i].palette);
+        if palette == picker.preview.requested {
+            return;
+        }
+        picker.preview.requested = palette;
+        picker.preview.delay = None;
+        let Some(palette) = palette else {
+            picker.preview.visible = None;
+            return;
+        };
+        picker.preview.delay = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(95))
+                .await;
+            let _ = weak.update(cx, |view, cx| {
+                if let Some(picker) = view.picker()
+                    && picker.preview.requested == Some(palette)
+                {
+                    picker.preview.visible = Some(palette);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(in crate::view) fn preview_palette(&self) -> Option<Theme> {
+        self.preferences.as_ref()?.picker.as_ref()?.preview.visible
     }
 
     pub(in crate::view) fn option_filter(&mut self) -> Option<&mut menu::Editor> {
@@ -155,9 +206,7 @@ impl View {
 
     pub(in crate::view) fn scroll_preferences(&mut self, delta: f32) {
         if let Some(picker) = self.picker() {
-            picker.index = (picker.index as isize + delta.signum() as isize)
-                .clamp(0, picker.visible.len().saturating_sub(1) as isize)
-                as usize;
+            picker.scroll.scroll(&mut picker.index, delta);
         } else if let Some(prefs) = self.preferences.as_mut() {
             prefs.offset = (prefs.offset + delta).max(0.);
             prefs.reveal = false;
@@ -165,7 +214,7 @@ impl View {
     }
 
     pub(super) fn draw_options(&mut self, area: Rect, below: f32, p: &mut Paint) {
-        let Some(picker) = self.preferences.as_ref().and_then(|s| s.picker.as_ref()) else {
+        let Some(picker) = self.preferences.as_mut().and_then(|s| s.picker.as_mut()) else {
             return;
         };
         let t = p.theme;
@@ -174,10 +223,7 @@ impl View {
         let n = picker.visible.len();
         let cap = (((area.h - head - 6.) / row).floor() as usize).clamp(1, 9);
         let rows = n.clamp(1, cap);
-        let start = picker
-            .index
-            .saturating_sub(rows.saturating_sub(1))
-            .min(n.saturating_sub(rows));
+        let start = picker.scroll.reveal(picker.index, n, rows);
         let end =
             Rect::new(area.x, below, area.w, head + rows as f32 * row + 6.).clamp_inside(area);
         let pose = self.motion.animate(

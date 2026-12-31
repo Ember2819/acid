@@ -519,6 +519,7 @@ impl Render for View {
             self.incoming = None;
         }
         self.schedule_search(cx);
+        self.schedule_palette_preview(cx);
         self.refresh_link(window, cx);
         let cursor = self.cursor();
         let bg = self.workspace.read(cx).theme.base();

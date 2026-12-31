@@ -1337,6 +1337,37 @@ def settings_keep_live_history(desk):
 
 
 @test
+def theme_picker_is_local_until_selected(desk):
+    """Hovering or filtering is visual. Selection changes OSC 11, Escape rolls back."""
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    config.parent.mkdir()
+    original = 'theme = "graphite"\n'
+    config.write_text(original)
+    app = desk.app()
+    [one] = app.launch()
+    app.run("s=$(stty -g); stty raw -echo; echo ready > $MT_DIR/ready; "
+            "for i in 1 2 3 4; do IFS= read -r -t 8 -d $'\\a' color; "
+            "printf '%s' \"${color#*rgb:}\" > $MT_DIR/color$i; done; stty $s")
+    app.wait_file("ready")
+
+    def ask(i):
+        one.emit("\x1b]11;?\a")
+        return app.wait_file(f"color{i}")
+
+    background = ask(1)
+    app.press("ctrl+comma", "space")
+    app.type("paper")
+    time.sleep(0.24)
+    equal(ask(2), background, "Preview changed a program's view of the palette")
+    app.press("Return")
+    equal(ask(3), "f5f5/f2f2/ebeb", "Chosen Paper background")
+    app.press("Escape")
+    equal(ask(4), background, "Cancel did not revert to the original palette")
+    equal(config.read_text(), original, "A preview touched the settings file")
+    app.expect_shell(one)
+
+
+@test
 def settings_theme_after_preview(desk):
     """An external theme adopted on closing Preferences stays under observation."""
     config = desk.dirs["config"] / "multi-term/config.toml"

@@ -101,7 +101,9 @@ struct Slot {
 pub struct Previews {
     sender: async_channel::Sender<Request>,
     slots: HashMap<Id, Slot>,
-    shown: HashSet<Id>,
+    // The theme picker can temporarily paint a different palette than the
+    // terminal reports. Keep output-driven refreshes on that same palette.
+    shown: HashMap<Id, Theme>,
     dirty: HashSet<Id>,
     pending_uploads: VecDeque<Id>,
     /// Resolution of the main window's previews, limited by the number of panes.
@@ -153,7 +155,7 @@ impl Previews {
                 sender,
                 slots: HashMap::new(),
                 pending_uploads: VecDeque::new(),
-                shown: HashSet::new(),
+                shown: HashMap::new(),
                 dirty: HashSet::new(),
                 density: 1.,
             },
@@ -172,7 +174,7 @@ impl Previews {
                         {
                             let id = reply.id;
                             let previews = &mut desk.previews;
-                            let shown = previews.shown.contains(&id);
+                            let shown = previews.shown.contains_key(&id);
                             let Some(slot) = previews.slots.get_mut(&id) else {
                                 continue;
                             };
@@ -250,7 +252,7 @@ impl Previews {
     }
 
     pub fn visible(&self, id: Id) -> bool {
-        self.shown.contains(&id)
+        self.shown.contains_key(&id)
     }
 
     /// Prepare previews after bursts of output. Hidden busy terminals are
@@ -326,12 +328,12 @@ impl Workspace {
         }
     }
 
-    pub fn miniature(&mut self, id: Id, screen: &Arc<Screen>) -> Option<Miniature> {
-        self.previews.shown.insert(id);
+    pub fn miniature(&mut self, id: Id, screen: &Arc<Screen>, theme: Theme) -> Option<Miniature> {
+        self.previews.shown.insert(id, theme);
         self.previews.request(
             id,
             screen,
-            self.theme,
+            theme,
             self.fonts.mono.family.as_ref(),
             self.terms.len(),
         )
@@ -340,10 +342,11 @@ impl Workspace {
     pub fn warm_preview(&mut self, id: Id) {
         if let Some(t) = self.terms.get_mut(&id) {
             let screen = t.screen();
+            let theme = self.previews.shown.get(&id).copied().unwrap_or(self.theme);
             self.previews.request(
                 id,
                 &screen,
-                self.theme,
+                theme,
                 self.fonts.mono.family.as_ref(),
                 self.terms.len(),
             );

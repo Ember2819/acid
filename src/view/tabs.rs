@@ -426,7 +426,7 @@ impl View {
                     let screen = desk.terms.get_mut(&id).unwrap().screen();
                     let opacity = if hot { 1. } else { 0.82 };
                     let metrics = desk.metrics(p.window.scale_factor());
-                    if let Some(image) = desk.miniature(id, &screen) {
+                    if let Some(image) = desk.miniature(id, &screen, p.theme) {
                         let bg = p.theme.background;
                         p.preview(viewport, image, metrics.width, 0., opacity, bg);
                     } else {
