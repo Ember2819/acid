@@ -5,7 +5,7 @@ use crate::{
     icons::Icon,
     motion::Pose,
     terminal::{Screen, SearchSource},
-    text_index::{Hit as Match, Hits, Query, Syntax, TextIndex, row_spans},
+    text_index::{Hit as Match, Hits, Query, Syntax, TextIndex},
     theme::mix,
 };
 use alacritty_terminal::index::Line;
@@ -225,28 +225,25 @@ impl Search {
             return;
         }
         let live = TextIndex::viewport(&screen.cells, top, screen.size.columns, screen.origin);
+        // The marks share a drawing order. Asking GPUI to find a separate
+        // place for each one can be more expensive than drawing the terminal.
         p.clip(area, |p| {
-            let alpha = p.alpha;
-            for hit in visible {
-                if !hit.still_matches(&live, 0) {
-                    continue;
-                }
-                // Selection and match fills are nearly the same shade in some
-                // palettes. A solid line marks the current match by shape.
-                let current = std::ptr::eq(hit, selected);
-                p.alpha = if current { alpha } else { alpha * 0.21 };
-                for (row, span) in row_spans(hit.start, hit.end, screen.size.columns) {
+            p.layer(|p| {
+                let alpha = p.alpha;
+                for (row, span, current) in live.highlights(visible, selected) {
                     let y = area.y + (row.0 - top.0) as f32 * m.height;
                     let x = area.x + span.start as f32 * m.width;
                     let mut r = Rect::new(x, y, span.len() as f32 * m.width, m.height);
+                    // A solid line distinguishes the current match even in
+                    // palettes where the two fills look almost the same.
                     if current {
                         let width = if m.height < 17. { 1. } else { 2. };
                         r = Rect::new(r.x, r.bottom() - width, r.w, width);
                     }
+                    p.alpha = if current { alpha } else { alpha * 0.21 };
                     p.round(r, if current { 0. } else { 2. }, p.theme.accent);
                 }
-            }
-            p.alpha = alpha;
+            })
         });
     }
 }

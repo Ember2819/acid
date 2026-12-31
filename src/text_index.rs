@@ -278,7 +278,16 @@ impl Hit {
 
     /// Compare with live text in the supplied coordinate system. Programs
     /// can rewrite the same cells, even with the query in the same columns.
-    pub fn still_matches(&self, live: &TextIndex, shift: i32) -> bool {
+    fn still_matches(&self, live: &TextIndex, shift: i32) -> bool {
+        self.check(live, shift, &mut None)
+    }
+
+    fn check(
+        &self,
+        live: &TextIndex,
+        shift: i32,
+        verified: &mut Option<(Line, (usize, u64))>,
+    ) -> bool {
         if self.columns != live.columns {
             return false;
         }
@@ -289,12 +298,21 @@ impl Hit {
         };
         let offset = row.start + self.offset;
         let after = offset + self.matched.len();
-        // Output appended beyond the original line is harmless.
-        live.text
-            .get(row.start..row.start + self.rows.0)
-            .map(fingerprint)
-            == Some(self.rows)
-            && live.text.get(offset..after) == Some(&self.matched)
+        // Appending to the original line is harmless. With many hits in
+        // one line, hash its text just once per snapshot.
+        let key = (start.line, self.rows);
+        if *verified != Some(key) {
+            if live
+                .text
+                .get(row.start..row.start + self.rows.0)
+                .map(fingerprint)
+                != Some(self.rows)
+            {
+                return false;
+            }
+            *verified = Some(key);
+        }
+        live.text.get(offset..after) == Some(&self.matched)
             && live.start(offset) == start
             && live.end(after) == end
     }
@@ -384,6 +402,36 @@ impl TextIndex {
     /// search with thousands of visible matches.
     pub fn viewport(cells: &[Cell], top: Line, columns: usize, origin: ScrollOrigin) -> Self {
         Self::from_rows(cells.chunks(columns), top, columns, origin)
+    }
+
+    /// Adjacent matches form one band, with a break at the current match.
+    /// Filtering here keeps the last verified row local to this viewport.
+    pub fn highlights<'a>(
+        &'a self,
+        hits: &'a [Hit],
+        selected: &'a Hit,
+    ) -> impl Iterator<Item = (Line, Range<usize>, bool)> + 'a {
+        let mut verified = None;
+        let mut spans = hits
+            .iter()
+            .filter(move |hit| hit.check(self, 0, &mut verified))
+            .flat_map(|hit| {
+                let current = std::ptr::eq(hit, selected);
+                row_spans(hit.start, hit.end, self.columns)
+                    .map(move |(line, span)| (line, span, current))
+            })
+            .peekable();
+        std::iter::from_fn(move || {
+            let (line, mut span, current) = spans.next()?;
+            while !current
+                && let Some((_, next, _)) = spans.next_if(|(row, next, active)| {
+                    !*active && *row == line && next.start <= span.end
+                })
+            {
+                span.end = span.end.max(next.end);
+            }
+            Some((line, span, current))
+        })
     }
 
     fn from_rows<'a>(
@@ -1423,6 +1471,30 @@ mod tests {
             assert_eq!(t.grid()[start].c, '漢');
             assert_eq!(t.grid()[end].c, 'd');
         }
+    }
+
+    #[test]
+    fn highlight_bands_break_at_spaces_and_the_selected_match() {
+        let t = term(12, 2, "AAAA AA\r\nAAAA");
+        let index = TextIndex::capture(t.grid());
+        let hits = search(&t, "A", Syntax::Literal).list;
+        let bands = index.highlights(&hits, &hits[1]).collect::<Vec<_>>();
+        assert_eq!(
+            bands,
+            [
+                (Line(0), 0..1, false),
+                (Line(0), 1..2, true),
+                (Line(0), 2..4, false),
+                (Line(0), 5..7, false),
+                (Line(1), 0..4, false),
+            ]
+        );
+        let changed = term(12, 2, "AAAA BA\r\nAAAA");
+        let live = TextIndex::capture(changed.grid());
+        assert_eq!(
+            live.highlights(&hits, &hits[1]).collect::<Vec<_>>(),
+            [(Line(1), 0..4, false)]
+        );
     }
 
     #[test]

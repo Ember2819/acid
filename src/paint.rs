@@ -771,7 +771,7 @@ impl Paint<'_> {
 
     /// GPUI draws a layer by kind: fills, then lines, then glyphs. So a whole
     /// terminal needs one step in the drawing order, not one for each row.
-    fn layer(&mut self, draw: impl FnOnce(&mut Paint)) {
+    pub fn layer(&mut self, draw: impl FnOnce(&mut Paint)) {
         self.window.paint_layer(|w| {
             draw(&mut Paint {
                 window: w,
