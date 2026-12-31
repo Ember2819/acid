@@ -636,7 +636,11 @@ def live_status_filter(desk):
     app.press("alt+2")
     app.wait_selected(other)
     app.press("ctrl+shift+o")
-    app.type("#failed")
+    # "#" alone matches every terminal, so it selects the first one for a moment.
+    # See that happen, or it could later be taken for the result of the job.
+    app.type("#")
+    app.wait_selected(job)
+    app.type("failed")
     app.wait_selected(other)
     (app.dir / "go").touch()
     app.wait_selected(job)
