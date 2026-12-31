@@ -1,1 +1,4 @@
 /target
+/vendor/*/Cargo.lock
+/vendor/*/target
+**/__pycache__/

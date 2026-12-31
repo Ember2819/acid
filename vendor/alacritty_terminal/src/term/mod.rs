@@ -23,7 +23,7 @@ use crate::vi_mode::{ViModeCursor, ViMotion};
 use crate::vte::ansi::{
     self, Attr, CharsetIndex, Color, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
     KeyboardModesApplyBehavior, NamedColor, NamedMode, NamedPrivateMode, PrivateMode, Rgb,
-    StandardCharset,
+    SemanticPrompt, StandardCharset,
 };
 
 pub mod cell;
@@ -322,6 +322,9 @@ pub struct Term<T> {
     /// Currently inactive keyboard mode stack.
     inactive_keyboard_mode_stack: Vec<KeyboardModes>,
 
+    /// Whether the last semantic prompt mark was the start of a command's output.
+    command_running: bool,
+
     /// Information about damaged cells.
     damage: TermDamageState,
 
@@ -436,6 +439,7 @@ impl<T> Term<T> {
             vi_mode_cursor: Default::default(),
             cursor_style: Default::default(),
             colors: color::Colors::default(),
+            command_running: Default::default(),
             title_stack: Default::default(),
             is_focused: Default::default(),
             selection: Default::default(),
@@ -709,6 +713,12 @@ impl<T> Term<T> {
 
         // Resize damage information.
         self.damage.resize(num_cols, num_lines);
+    }
+
+    /// Whether a command announced with semantic prompt marks has yet to finish.
+    #[inline]
+    pub fn command_running(&self) -> bool {
+        self.command_running
     }
 
     /// Active terminal modes.
@@ -1903,6 +1913,7 @@ impl<T: EventListener> Handler for Term<T> {
         self.tabs = TabStops::new(self.columns());
         self.title_stack = Vec::new();
         self.title = None;
+        self.command_running = false;
         self.selection = None;
         self.vi_mode_cursor = Default::default();
         self.keyboard_mode_stack = Default::default();
@@ -1933,6 +1944,28 @@ impl<T: EventListener> Handler for Term<T> {
     fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
         trace!("Setting hyperlink: {hyperlink:?}");
         self.grid.cursor.template.set_hyperlink(hyperlink.map(|e| e.into()));
+    }
+
+    #[inline]
+    fn semantic_prompt(&mut self, mark: SemanticPrompt) {
+        // The alternate screen has no history to navigate.
+        if self.mode.contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+
+        let cursor = &self.grid.cursor;
+        let line = cursor.point.line;
+        let column = cursor.point.column + usize::from(cursor.input_needs_wrap);
+        let running = mem::replace(&mut self.command_running, mark == SemanticPrompt::OutputStart);
+        let marks = &mut self.grid[line].marks;
+        match mark {
+            // Some shells report the end of a command even if none was run.
+            SemanticPrompt::OutputEnd if !running => return,
+            // Others only report the next prompt.
+            SemanticPrompt::PromptStart if running => marks.set(SemanticPrompt::OutputEnd, column),
+            _ => (),
+        }
+        marks.set(mark, column);
     }
 
     /// Set a terminal attribute.

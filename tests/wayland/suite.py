@@ -445,6 +445,30 @@ def copy_mode_find_and_yank(desk):
 
 
 @test
+def prompt_marks_and_output(desk):
+    """Optional shell marks let the user copy output without prompt or command text."""
+    app = desk.app()
+    [shell] = app.launch()
+    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/multi-term.bash"
+    (desk.dirs["home"] / "prompt.bash").write_bytes(snippet.read_bytes())
+    app.run("source ~/prompt.bash; echo ready > $MT_DIR/hooked")
+    app.wait_file("hooked")
+    app.run("printf 'item-%02d\\n' {1..95}; echo ready > $MT_DIR/list")
+    app.wait_file("list")
+    app.press("ctrl+shift+x", "ctrl+shift+c")
+    expected = "\n".join(f"item-{i:02}" for i in range(1, 96))
+    desk.until("only the 95 output lines", lambda: desk.clipboard() == expected)
+    last = "printf 'ok 界\\n'; echo ready > $MT_DIR/result"
+    app.run(last)
+    app.wait_file("result")
+    app.press("ctrl+shift+x", "ctrl+shift+c")
+    desk.until("only the short output", lambda: desk.clipboard() == "ok 界")
+    app.press("ctrl+shift+m", "ctrl+shift+Up", "ctrl+shift+Up", "ctrl+shift+Down", "shift+v", "y")
+    desk.until("the last command's prompt", lambda: desk.clipboard() == f"$ {last}\n")
+    app.expect_shell(shell, where="after jumping to shell prompts")
+
+
+@test
 def copy_mode_per_pane(desk):
     """Panes keep their mode across switches. Pasting and typing cannot reach a protected shell."""
     app = desk.app("--tabs", "2")

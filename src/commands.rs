@@ -31,6 +31,9 @@ pub enum Action {
     Find,
     History,
     CopyMode,
+    PreviousPrompt,
+    NextPrompt,
+    SelectOutput,
     Copy,
     Paste,
     SelectAll,
@@ -179,6 +182,14 @@ pub fn commands(
         "Ctrl Shift M",
         Icon::Copy,
     );
+    add(PreviousPrompt, "Previous prompt", "Ctrl Shift Up", Icon::Up);
+    add(NextPrompt, "Next prompt", "Ctrl Shift Down", Icon::Down);
+    add(
+        SelectOutput,
+        "Select last command output",
+        "Ctrl Shift X",
+        Icon::Copy,
+    );
     add(Copy, "Copy selection", "Ctrl Shift C", Icon::Copy);
     add(Paste, "Paste", "Ctrl Shift V", Icon::Paste);
     add(SelectAll, "Select all", "Ctrl Shift A", Icon::Copy);
@@ -262,6 +273,9 @@ pub fn shortcut(k: &Keystroke) -> Option<Action> {
             "f" => Find,
             "h" => History,
             "m" => CopyMode,
+            "up" => PreviousPrompt,
+            "down" => NextPrompt,
+            "x" => SelectOutput,
             "w" => Close,
             "b" => Detach,
             "q" => Quit,

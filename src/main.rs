@@ -11,6 +11,7 @@ mod miniature;
 mod motion;
 mod paint;
 mod previews;
+mod prompts;
 mod sessions;
 mod settings;
 mod terminal;

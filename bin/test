@@ -1,10 +1,17 @@
 #!/bin/sh
-# bin/test [--wayland] runs the Rust suite and, optionally, private desktop tests.
+# Run the Rust suite or one of the extended test groups.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
 cd "$root"
 case "${1:-}" in
     "") cargo test --locked --all-targets ;;
+    --shell) exec python3 tests/shell_integration.py ;;
+    --terminal)
+        export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/vendor-tests"
+        for crate in vte alacritty_terminal; do
+            cargo test --manifest-path "vendor/$crate/Cargo.toml" --all-features
+        done
+        ;;
     --wayland)
         cargo test --locked --all-targets
         bin/build
@@ -12,5 +19,5 @@ case "${1:-}" in
         bin/test-wayland "$app"
         bin/test-pointer "$app"
         ;;
-    *) echo "Usage: bin/test [--wayland]" >&2; exit 2 ;;
+    *) echo "Usage: bin/test [--shell|--terminal|--wayland]" >&2; exit 2 ;;
 esac

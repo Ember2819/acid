@@ -5,8 +5,11 @@ use crate::{
     copy_mode::{Outcome, Press},
     input::{key_event, modifiers_changed, mouse_bytes, pasted},
     layout::{Edge, neighbor},
+    prompts::Output,
 };
-use alacritty_terminal::{grid::Scroll, selection::SelectionType, term::TermMode};
+use alacritty_terminal::{
+    grid::Scroll, index::Direction, selection::SelectionType, term::TermMode,
+};
 use gpui::{
     ClipboardItem, KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
     ScrollEvent,
@@ -277,6 +280,25 @@ impl View {
                 }
             }
             SelectAll => desk.terms.get_mut(&id).unwrap().select_all(),
+            PreviousPrompt | NextPrompt | SelectOutput => {
+                if matches!(self.mode, Mode::Grid(_)) {
+                    self.lift(id);
+                }
+                let t = desk.terms.get_mut(&id).unwrap();
+                let problem = match action {
+                    PreviousPrompt if !t.jump_to_prompt(Direction::Left) => "No earlier prompt",
+                    NextPrompt if !t.jump_to_prompt(Direction::Right) => "No later prompt",
+                    SelectOutput => match t.select_output() {
+                        Output::Selected => "",
+                        Output::Empty => "The last command has no output",
+                        Output::Missing => "The shell did not mark any output",
+                    },
+                    _ => "",
+                };
+                if !problem.is_empty() {
+                    self.flash(problem, cx);
+                }
+            }
             Bigger | Smaller | ResetFont => {
                 desk.font_size = match action {
                     Bigger => desk.font_size + 1.,

@@ -26,3 +26,7 @@ Multi Term carries the following compatibility and grid fixes.
 When updating, drop the first change from upstream `32edde84` on. Remove this
 directory once upstream passes the regression tests at the end of
 `src/term/mod.rs`.
+
+## Prompt navigation
+
+The grid also keeps OSC 133 marks on their original rows across reflow. The patched parser lives in the adjacent vte directory. See the semantic prompt tests for the expected behavior.

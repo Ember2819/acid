@@ -10,6 +10,87 @@ use serde::{Deserialize, Serialize};
 use crate::grid::GridCell;
 use crate::index::Column;
 use crate::term::cell::ResetDiscriminant;
+use crate::vte::ansi::SemanticPrompt;
+
+/// Columns of the semantic prompt marks in a row.
+///
+/// A column may equal the number of columns in the row, if the cursor was about to wrap. The text
+/// written at that mark then starts on the next line.
+///
+/// Zero means there is no such mark, so columns are stored with an offset of one.
+#[derive(Default, Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Marks([u16; 3]);
+
+impl Marks {
+    #[inline]
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+
+    /// Column of the latest mark of this kind.
+    #[inline]
+    pub fn get(self, kind: SemanticPrompt) -> Option<Column> {
+        self.0[kind as usize].checked_sub(1).map(|column| Column(column.into()))
+    }
+
+    /// Add a mark, which replaces everything that used to follow it in this row.
+    pub(crate) fn set(&mut self, kind: SemanticPrompt, column: Column) {
+        let value = Self::encode(column.0);
+        for (i, mark) in self.0.iter_mut().enumerate() {
+            // At the same position, output starts and ends before the next prompt.
+            let follows = *mark == value && Self::order(i) > Self::order(kind as usize);
+            if *mark > value || follows {
+                *mark = 0;
+            }
+        }
+        self.0[kind as usize] = value;
+    }
+
+    /// Order of marks at the same position.
+    fn order(kind: usize) -> usize {
+        // The prompt comes last.
+        (kind + 2) % 3
+    }
+
+    fn encode(column: usize) -> u16 {
+        min(column + 1, u16::MAX.into()) as u16
+    }
+
+    /// Remove and return the marks from a column on, relative to that column.
+    pub(super) fn split_off(&mut self, at: usize) -> Self {
+        let mut tail = Self::default();
+        for (mark, tail) in self.0.iter_mut().zip(&mut tail.0) {
+            if usize::from(*mark) > at {
+                *tail = *mark - at as u16;
+                *mark = 0;
+            }
+        }
+        tail
+    }
+
+    /// Add the marks of text that was appended at a column.
+    pub(super) fn append(&mut self, tail: Self, at: usize) {
+        for (mark, tail) in self.0.iter_mut().zip(tail.0) {
+            if tail != 0 {
+                *mark = Self::encode(at + usize::from(tail) - 1);
+            }
+        }
+    }
+
+    /// Marks after text was inserted at the start of the row.
+    pub(super) fn shifted(self, by: usize) -> Self {
+        let mut marks = Self::default();
+        marks.append(self, by);
+        marks
+    }
+
+    /// Move marks beyond a column to that column.
+    pub(super) fn clamp(&mut self, column: usize) {
+        for mark in &mut self.0 {
+            *mark = min(*mark, Self::encode(column));
+        }
+    }
+}
 
 /// A row in the grid.
 #[derive(Default, Clone, Debug)]
@@ -22,6 +103,10 @@ pub struct Row<T> {
     /// This is the upper bound on the number of elements in the row, which have been modified
     /// since the last reset. All cells after this point are guaranteed to be equal.
     pub(crate) occ: usize,
+
+    /// Semantic prompt marks. These move along with the row, and are gone once it is reset.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) marks: Marks,
 }
 
 impl<T: PartialEq> PartialEq for Row<T> {
@@ -34,7 +119,7 @@ impl<T: Default> Row<T> {
     /// Create a new terminal row.
     pub fn new(columns: usize) -> Row<T> {
         let inner = iter::repeat_with(T::default).take(columns).collect();
-        Row { inner, occ: 0 }
+        Row { inner, occ: 0, marks: Marks::default() }
     }
 
     /// Increase the number of columns in the row.
@@ -89,6 +174,7 @@ impl<T: Default> Row<T> {
         }
 
         self.occ = 0;
+        self.marks = Marks::default();
     }
 }
 
@@ -96,12 +182,18 @@ impl<T: Default> Row<T> {
 impl<T> Row<T> {
     #[inline]
     pub fn from_vec(vec: Vec<T>, occ: usize) -> Row<T> {
-        Row { inner: vec, occ }
+        Row { inner: vec, occ, marks: Marks::default() }
     }
 
     #[inline]
     pub fn len(&self) -> usize {
         self.inner.len()
+    }
+
+    /// Semantic prompt marks in this row.
+    #[inline]
+    pub fn marks(&self) -> Marks {
+        self.marks
     }
 
     #[inline]

@@ -6,7 +6,7 @@ use std::mem;
 use crate::index::{Boundary, Column, Line};
 use crate::term::cell::{Flags, ResetDiscriminant};
 
-use crate::grid::row::Row;
+use crate::grid::row::{Marks, Row};
 use crate::grid::{Dimensions, Grid, GridCell};
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -147,8 +147,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let len = min(row.len(), num_wrapped);
 
             // Insert leading spacer when there's not enough room for reflowing wide char.
+            let mut moved = len;
             let mut cells = if row[Column(len - 1)].flags().contains(Flags::WIDE_CHAR) {
                 num_wrapped -= 1;
+                moved -= 1;
 
                 let mut cells = row.front_split_off(len - 1);
 
@@ -163,6 +165,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
             // Add removed cells to previous row and reflow content.
             last_row.append(&mut cells);
+
+            // Marks move with their cells, or to the previous row if this one is dropped.
+            let marks = row.marks.split_off(moved);
+            last_row.marks.append(mem::replace(&mut row.marks, marks), last_len);
+            let keep_marks = |last_row: &mut Row<T>| {
+                last_row.marks.append(marks, last_len + moved);
+                last_row.marks.clamp(columns);
+            };
 
             let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
 
@@ -182,6 +192,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 let line_delta = self.cursor.point.line - target.line;
 
                 if line_delta != 0 && row.is_clear() {
+                    keep_marks(last_row);
                     continue;
                 }
 
@@ -198,6 +209,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 }
 
                 // Don't push line into the new buffer.
+                keep_marks(last_row);
                 continue;
             }
 
@@ -253,6 +265,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         let mut new_raw = Vec::with_capacity(self.raw.len());
         let mut buffered: Option<Vec<T>> = None;
+        let mut buffered_marks = Marks::default();
 
         let mut rows = self.raw.take_all();
         for (i, mut row) in rows.drain(..).enumerate().rev() {
@@ -265,8 +278,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     self.cursor.point.column += buffered.len();
                 }
 
+                row.marks = row.marks.shifted(buffered.len());
                 row.append_front(buffered);
             }
+
+            // On conflict, the later mark of a kind wins.
+            let mut marks = mem::take(&mut buffered_marks);
+            marks.append(row.marks, 0);
+            row.marks = marks;
 
             loop {
                 // Remove all cells which require reflowing.
@@ -280,6 +299,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                             Vec::new()
                         } else {
                             // Since it fits, just push the existing line without any reflow.
+                            row.marks.clamp(columns);
                             new_raw.push(row);
                             break;
                         }
@@ -287,6 +307,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 };
 
                 // Insert spacer if a wide char would be wrapped into the last column.
+                let mut kept = columns;
                 if row.len() >= columns
                     && row[Column(columns - 1)].flags().contains(Flags::WIDE_CHAR)
                 {
@@ -295,7 +316,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
                     let wide_char = mem::replace(&mut row[Column(columns - 1)], spacer);
                     wrapped.insert(0, wide_char);
+                    kept -= 1;
                 }
+                let marks = row.marks.split_off(kept);
 
                 // Remove wide char spacer before shrinking.
                 let len = wrapped.len();
@@ -303,6 +326,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     if len == 1 {
                         row[Column(columns - 1)].flags_mut().insert(Flags::WRAPLINE);
                         new_raw.push(row);
+                        buffered_marks = marks;
                         break;
                     } else {
                         // Remove the leading spacer from the end of the wrapped row.
@@ -330,6 +354,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     }
 
                     // Add removed cells to start of next row.
+                    buffered_marks = marks;
                     buffered = Some(wrapped);
                     break;
                 } else {
@@ -354,6 +379,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                         wrapped.resize_with(columns, T::default);
                     }
                     row = Row::from_vec(wrapped, occ);
+                    row.marks = marks;
 
                     if i < self.display_offset {
                         // Since we added a new line, rotate up the viewport.

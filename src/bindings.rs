@@ -43,6 +43,8 @@
 //! - Text: `copy` (ctrl-shift-c), `copy-mode` (ctrl-shift-m), `paste` (ctrl-shift-v), `select-all` (ctrl-shift-a), `find-all` (ctrl-shift-h), `find`
 //!   (ctrl-shift-f), `increase-text-size` (ctrl-+, ctrl-=), `decrease-text-size` (ctrl--),
 //!   `reset-text-size` (ctrl-0)
+//! - Commands, in shells that mark their prompts: `previous-prompt` (ctrl-shift-up), `next-prompt`
+//!   (ctrl-shift-down), `select-output` (ctrl-shift-x)
 //! - Sessions: `sessions` (ctrl-shift-g), `save-layout`, `open-layout`, `toggle-motion`,
 //!   `end-terminal` (ctrl-shift-w), `detach` (ctrl-shift-b), `end-session` (ctrl-shift-q)
 //! - `passthrough` turns a shortcut off and sends the key to the terminal.
@@ -101,6 +103,9 @@ const ACTIONS: &[(&str, Action)] = &[
     ("preferences", Action::Preferences),
     ("copy", Action::Copy),
     ("copy-mode", Action::CopyMode),
+    ("previous-prompt", Action::PreviousPrompt),
+    ("next-prompt", Action::NextPrompt),
+    ("select-output", Action::SelectOutput),
     ("paste", Action::Paste),
     ("select-all", Action::SelectAll),
     ("find", Action::Find),
@@ -150,6 +155,9 @@ const STANDARD: &[(&str, Action)] = &[
     ("ctrl-,", Action::Preferences),
     ("ctrl-shift-c", Action::Copy),
     ("ctrl-shift-m", Action::CopyMode),
+    ("ctrl-shift-up", Action::PreviousPrompt),
+    ("ctrl-shift-down", Action::NextPrompt),
+    ("ctrl-shift-x", Action::SelectOutput),
     ("ctrl-shift-v", Action::Paste),
     ("ctrl-shift-a", Action::SelectAll),
     ("ctrl-shift-f", Action::Find),

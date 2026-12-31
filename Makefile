@@ -4,7 +4,7 @@ DATADIR ?= $(PREFIX)/share
 CARGO_TARGET_DIR ?= target
 export CARGO_TARGET_DIR
 
-.PHONY: all build test test-wayland install uninstall
+.PHONY: all build test test-wayland test-shell test-terminal install uninstall
 
 all: build
 
@@ -16,6 +16,12 @@ test:
 
 test-wayland:
 	bin/test --wayland
+
+test-shell:
+	bin/test --shell
+
+test-terminal:
+	bin/test --terminal
 
 # Replace the executable atomically so running sessions keep their own image.
 install: build
@@ -32,9 +38,14 @@ install: build
 	copy_file "$(CARGO_TARGET_DIR)/release/multi-term" "$(DESTDIR)$(BINDIR)/multi-term" 755; \
 	copy_file assets/icon.svg "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/multi-term.svg" 644; \
 	copy_file share/multi-term.desktop "$(DESTDIR)$(DATADIR)/applications/multi-term.desktop" 644; \
+	for ext in bash zsh; do \
+		copy_file "share/shell-integration/multi-term.$$ext" "$(DESTDIR)$(DATADIR)/multi-term/shell-integration/multi-term.$$ext" 644; \
+	done; \
 	printf '%s\n' "Installed $(DESTDIR)$(BINDIR)/multi-term"
 
 uninstall:
 	$(RM) "$(DESTDIR)$(BINDIR)/multi-term" \
+	      "$(DESTDIR)$(DATADIR)/multi-term/shell-integration/multi-term.bash" \
+	      "$(DESTDIR)$(DATADIR)/multi-term/shell-integration/multi-term.zsh" \
 	      "$(DESTDIR)$(DATADIR)/applications/multi-term.desktop" \
 	      "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/multi-term.svg"

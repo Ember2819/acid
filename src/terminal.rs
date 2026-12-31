@@ -13,7 +13,7 @@ use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
     event_loop::{EventLoop, EventLoopSender, Msg},
     grid::{Dimensions, Scroll},
-    index::{Column, Line, Point, Side},
+    index::{Column, Direction, Line, Point, Side},
     selection::{Selection, SelectionRange, SelectionType},
     sync::FairMutex,
     term::{Config, TermMode, cell::Cell, color::Colors},
@@ -26,6 +26,7 @@ use async_channel::Sender;
 use crate::{
     copy_mode::{CopyMode, Outcome, Status},
     layout::Id,
+    prompts::{self, Output},
     text_index::{Hit, Link, TextIndex, link_in_grid},
     theme::{Theme, ansi_rgb},
 };
@@ -430,6 +431,14 @@ impl Terminal {
         self.change_selection(|term| term.scroll_display(by));
     }
 
+    pub fn jump_to_prompt(&mut self, direction: Direction) -> bool {
+        self.change_selection(|term| prompts::jump(term, direction))
+    }
+
+    pub fn select_output(&mut self) -> Output {
+        self.change_selection(prompts::select_output)
+    }
+
     pub fn select(&mut self, col: usize, row: usize, side: Side, begin: Option<SelectionType>) {
         let size = self.size;
         self.change_selection(|term| {
@@ -603,6 +612,73 @@ read -r _"#
         let expected = b"\x1b]11;rgb:1313/1616/1d1d\x07\x1b[1;1R\x1b[8;32;110t";
         let hex: String = expected.iter().map(|b| format!("{b:02x}")).collect();
         assert!(t.contains(&hex), "missing or reordered terminal replies");
+        t.input(b"\r".to_vec());
+    }
+
+    #[test]
+    fn prompts_and_output_with_and_without_copy_mode() {
+        let script = r#"m() { printf '\033]133;%s\007' $1; }
+for i in 1 2 3; do m A; echo "$ run $i"; m C; seq $((i * 40)); m D; done
+m A; printf '$ READY'; read -r _"#;
+        let (tx, _rx) = async_channel::unbounded();
+        let mut t = Terminal::spawn(
+            5,
+            "/tmp".into(),
+            &["sh".into(), "-c".into(), script.into()],
+            Size::default(),
+            Theme::default(),
+            tx,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !t.contains("$ READY") {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let output = |n: usize| {
+            (1..=n)
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let top = |t: &mut Terminal| {
+            let screen = t.screen();
+            let row = screen.cells[..screen.size.columns].iter().map(|c| c.c);
+            row.collect::<String>().trim_end().to_owned()
+        };
+        assert!(!t.jump_to_prompt(Direction::Right));
+        assert!(t.jump_to_prompt(Direction::Left));
+        assert_eq!(top(&mut t), "$ run 3");
+        assert_eq!(t.select_output(), Output::Selected);
+        assert_eq!(t.selection().unwrap(), output(120));
+        assert_eq!(top(&mut t), "1");
+        assert!(t.jump_to_prompt(Direction::Right));
+        t.clear_selection();
+
+        t.toggle_copy();
+        for i in (1..=3).rev() {
+            assert!(t.jump_to_prompt(Direction::Left));
+            assert_eq!(top(&mut t), format!("$ run {i}"));
+            assert_eq!(t.screen().cursor.1, 0);
+            assert_eq!(t.copy_status().unwrap().selecting, None);
+        }
+        assert!(!t.jump_to_prompt(Direction::Left));
+        // Selecting by lines extends to the next prompt.
+        let key = |s| gpui::Keystroke::parse(s).unwrap();
+        t.copy_key(&key("shift-v"), false);
+        assert!(t.jump_to_prompt(Direction::Right));
+        let expected = format!("$ run 1\n{}\n$ run 2\n", output(40));
+        assert_eq!(
+            t.copy_key(&key("y"), false),
+            Some(Outcome::Exit(Some(expected)))
+        );
+
+        t.toggle_copy();
+        assert_eq!(t.select_output(), Output::Selected);
+        assert_eq!(
+            t.copy_key(&key("y"), false),
+            Some(Outcome::Exit(Some(output(120))))
+        );
         t.input(b"\r".to_vec());
     }
 
