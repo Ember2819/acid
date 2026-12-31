@@ -54,12 +54,16 @@ pub(crate) fn modifiers_from_xinput_info(modifier_info: xinput::ModifierInfo) ->
 }
 
 pub(crate) fn pressed_button_from_mask(button_mask: u32) -> Option<MouseButton> {
-    Some(if button_mask & 2 == 2 {
+    Some(if bit_is_set(button_mask, 1) {
         MouseButton::Left
-    } else if button_mask & 4 == 4 {
+    } else if bit_is_set(button_mask, 2) {
         MouseButton::Middle
-    } else if button_mask & 8 == 8 {
+    } else if bit_is_set(button_mask, 3) {
         MouseButton::Right
+    } else if bit_is_set(button_mask, 8) {
+        MouseButton::Navigate(NavigationDirection::Back)
+    } else if bit_is_set(button_mask, 9) {
+        MouseButton::Navigate(NavigationDirection::Forward)
     } else {
         return None;
     })
@@ -125,6 +129,18 @@ fn keep_bits_upto(bits: u32, bit_index: u16) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_and_press_agree_on_mouse_buttons() {
+        for detail in 0..=10 {
+            let expected = match button_or_scroll_from_event_detail(detail) {
+                Some(ButtonOrScroll::Button(button)) => Some(button),
+                _ => None,
+            };
+            assert_eq!(pressed_button_from_mask(1 << detail), expected);
+        }
+        assert_eq!(pressed_button_from_mask((1 << 1) | (1 << 9)), Some(MouseButton::Left));
+    }
 
     #[test]
     fn test_get_valuator_axis_index() {

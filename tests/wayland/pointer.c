@@ -22,7 +22,7 @@
 /* What one notch of an ordinary mouse wheel sends, as in libinput. */
 #define NOTCH 15
 
-static const uint32_t buttons[] = {BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
+static const uint32_t buttons[] = {BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE, BTN_EXTRA};
 #define BUTTONS (sizeof buttons / sizeof *buttons)
 
 static struct zwlr_virtual_pointer_manager_v1 *manager;

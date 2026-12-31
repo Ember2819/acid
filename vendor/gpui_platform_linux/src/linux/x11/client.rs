@@ -1414,7 +1414,7 @@ impl X11Client {
                         state.xcb_connection.flush().log_err();
                     };
                 }
-                let pressed_button = pressed_button_from_mask(event.button_mask[0]);
+                let pressed_button = pressed_button_from_mask(event.button_mask.first().copied().unwrap_or(0));
                 let position = point(
                     px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
                     px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
@@ -1457,7 +1457,7 @@ impl X11Client {
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
                 state.mouse_focused_window = None;
-                let pressed_button = pressed_button_from_mask(event.buttons[0]);
+                let pressed_button = pressed_button_from_mask(event.buttons.first().copied().unwrap_or(0));
                 let position = point(
                     px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
                     px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),

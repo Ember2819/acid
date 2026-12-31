@@ -29,7 +29,7 @@ TESTS = []
 BUILD_TOOLS = ("gcc", "pkg-config", "wayland-scanner")
 PROTOCOL = HERE / "wlr-virtual-pointer-unstable-v1.xml"
 SCREEN = (1400, 900)  # As in harness.SWAY_CONFIG.
-LEFT, MIDDLE, RIGHT = range(3)
+LEFT, MIDDLE, RIGHT, BACK, FORWARD = range(5)
 DOUBLE_CLICK = 0.4  # GPUI's limit.
 
 # Geometry of the main window, which fills the screen.
@@ -773,6 +773,30 @@ def click_panes_and_drag_divider(desk):
 
 
 @test
+def extra_buttons_during_a_drag(desk):
+    """A side click during selection or resize does not steal the gesture."""
+    app, mouse, [left] = start(desk)
+    show(app, "alpha bravo charlie\n")
+    with mouse.dragging(at(left, 6, 0, 0.2), at(left, 7, 0, 0.8)):
+        mouse.press(RIGHT)
+        mouse.release(RIGHT)
+        mouse.move(*at(left, 10, 0, 0.8))
+        settle(desk)
+    desk.until("a complete primary selection", lambda: primary(desk) == "bravo")
+    equal(copied(app), "bravo", "Selection after a right click")
+
+    app.press("ctrl+shift+d")
+    right = app.wait_shells(2)[1]
+    settle(desk)
+    with mouse.dragging((W / 2, H / 2), (W * 0.6, H / 2)):
+        mouse.press(MIDDLE)
+        mouse.release(MIDDLE)
+        mouse.move(W * 0.35, H / 2)
+        settle(desk)
+    desk.until("the divider to cross the center", lambda: left.size()[0] < right.size()[0] * 0.65)
+
+
+@test
 def reflow_during_a_divider_drag(desk):
     """Both PTYs catch up if the mouse stops, and again on release."""
     app, mouse, [left] = start(desk)
@@ -1206,6 +1230,14 @@ def programs_receive_overlapping_buttons(desk):
         settle(desk)
     expected += "\x1b[<0;14;6M\x1b[<2;14;6M\x1b[<0;14;6m\x1b[<2;14;6m"
     program.expect(expected, "Overlapping clicks")
+
+    for button, code in ((BACK, 128), (FORWARD, 129)):
+        move(10)
+        mouse.press(button)
+        move(11)
+        mouse.release(button)
+        expected += f"\x1b[<{code};11;6M\x1b[<{code+32};12;6M\x1b[<{code};12;6m"
+        program.expect(expected, "Navigation button drag")
 
 
 @test

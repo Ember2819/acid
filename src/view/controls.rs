@@ -636,6 +636,11 @@ impl View {
         if self.saving.is_some() {
             return;
         }
+        // An extra button during a left drag must not paste, open a menu or
+        // steal the gesture. Terminal mouse reports are tracked separately.
+        if self.drag.is_some() && event.button != MouseButton::Left {
+            return;
+        }
         let (x, y) = (event.position.x.into(), event.position.y.into());
         let lifted = self.last_lifted_click.take();
         if event.click_count == 2
