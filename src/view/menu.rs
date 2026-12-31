@@ -1,0 +1,678 @@
+use super::*;
+use crate::motion::Pose;
+use crate::{
+    commands::{Command, commands, filter},
+    icons::Icon,
+    terminal::clean_label,
+};
+use gpui::{ClipboardItem, FontWeight as W, Keystroke};
+use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Default)]
+pub(super) struct Editor {
+    text: String,
+    at: usize,
+    all: bool,
+}
+
+impl Editor {
+    pub(super) fn value(&self) -> &str {
+        &self.text
+    }
+
+    pub(super) fn edit(&mut self, k: &Keystroke, cx: &App) {
+        let m = k.modifiers;
+        let key = k.key.as_str();
+        let prev = self.text[..self.at]
+            .grapheme_indices(true)
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let next = self.text[self.at..]
+            .grapheme_indices(true)
+            .nth(1)
+            .map(|(i, _)| i + self.at)
+            .unwrap_or(self.text.len());
+        let remove_all = |edit: &mut Self| {
+            if edit.all {
+                edit.text.clear();
+                edit.at = 0;
+                edit.all = false;
+            }
+        };
+        let insert = |edit: &mut Self, value: &str| {
+            remove_all(edit);
+            let s = clean_label(value);
+            if edit.text.len() + s.len() <= 512 {
+                edit.text.insert_str(edit.at, &s);
+                edit.at += s.len();
+            }
+        };
+        match key {
+            "a" if m.control => {
+                self.all = true;
+                return;
+            }
+            "c" | "x" if m.control && self.all => {
+                cx.write_to_clipboard(ClipboardItem::new_string(self.text.clone()));
+                if key == "x" {
+                    remove_all(self);
+                }
+                return;
+            }
+            "v" if m.control => {
+                if let Some(s) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    insert(self, &s);
+                }
+            }
+            "backspace" | "delete" if self.all => remove_all(self),
+            "backspace" if m.control => {
+                self.text.drain(..self.at);
+                self.at = 0;
+            }
+            "backspace" => {
+                self.text.drain(prev..self.at);
+                self.at = prev;
+            }
+            "delete" => {
+                self.text.drain(self.at..next);
+            }
+            "left" => self.at = if self.all || m.control { 0 } else { prev },
+            "right" => {
+                self.at = if self.all || m.control {
+                    self.text.len()
+                } else {
+                    next
+                }
+            }
+            "home" => self.at = 0,
+            "end" => self.at = self.text.len(),
+            _ if !m.control && !m.platform => {
+                if let Some(s) = &k.key_char {
+                    insert(self, s);
+                } else {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        self.all = false;
+    }
+
+    pub(super) fn draw(&self, p: &mut Paint, r: Rect, placeholder: &str) -> ime::Field {
+        let t = p.theme;
+        let text = &self.text;
+        let before = p.measure(&text[..self.at], 14., W::NORMAL);
+        let offset = (before - r.w + 3.).max(0.);
+        let x = r.x - offset;
+        p.clip(r, |p| {
+            if self.all && !text.is_empty() {
+                let w = p.measure(text, 14., W::NORMAL);
+                p.round(Rect::new(x, r.cy() - 10., w, 20.), 3., t.ink(0.2));
+            }
+            if text.is_empty() {
+                p.text(r.offset(4., 0.), placeholder, 14., W::NORMAL, t.ink(0.61));
+            } else {
+                p.text(
+                    Rect::new(x, r.y, 16000., r.h),
+                    text,
+                    14.,
+                    W::NORMAL,
+                    t.text(),
+                );
+            }
+            if !self.all || text.is_empty() {
+                p.round(Rect::new(x + before, r.cy() - 9., 1.5, 18.), 0.75, t.accent);
+            }
+        });
+        ime::Field {
+            caret: Rect::new(x + before, r.cy() - 9., 1.5, 18.),
+            area: r,
+        }
+    }
+}
+
+impl View {
+    pub(super) fn show_menu(&mut self, menu: Menu, desk: &Workspace) {
+        self.menu = Some(menu);
+        self.strip = false;
+        self.choice = if menu == Menu::Switch {
+            desk.layout
+                .all()
+                .iter()
+                .position(|id| *id == self.selected(desk))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        self.history = history::Search::default();
+        self.motion.remove(Key::Menu);
+        self.motion.remove(Key::Choice);
+        self.edit = Editor::default();
+        if let Menu::Rename(id) = menu
+            && let Some(i) = desk.layout.tab_for(id)
+        {
+            let tab = &desk.layout.tabs[i];
+            let text = if tab.name.is_empty() {
+                desk.caption(tab.active).title
+            } else {
+                tab.name.clone()
+            };
+            self.edit = Editor {
+                at: text.len(),
+                text,
+                all: true,
+            };
+        }
+    }
+
+    pub(super) fn hide_menu(&mut self, desk: &mut Workspace) {
+        if let Some(Menu::Find(id)) = self.menu
+            && let Some(t) = desk.terms.get_mut(&id)
+        {
+            t.clear_selection();
+        }
+        self.menu = None;
+        self.history = history::Search::default();
+        self.hover = None;
+    }
+
+    fn items(&self, desk: &Workspace) -> Vec<Command> {
+        use Action::*;
+        let mut items = commands(
+            self.single.is_some(),
+            desk.sidebar,
+            self.zoomed,
+            desk.ephemeral,
+            desk.reduced_motion,
+        );
+        match self.menu {
+            Some(Menu::Switch) => items.clear(),
+            Some(Menu::Sessions | Menu::Layouts) => {
+                let sessions = self.menu == Some(Menu::Sessions);
+                let names = self
+                    .names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        if sessions {
+                            let current = !desk.ephemeral && name == &desk.name;
+                            Command::new(
+                                Session(i),
+                                name,
+                                if current { "Current" } else { "" },
+                                if current { Icon::Check } else { Icon::Sessions },
+                            )
+                        } else {
+                            Command::new(ApplyLayout(i), name, "", Icon::Layout)
+                        }
+                    })
+                    .collect();
+                let query = self.edit.value().trim();
+                let mut matches = filter(names, query);
+                if sessions
+                    && !query.is_empty()
+                    && crate::launch::validate_name(query).is_ok()
+                    && !self.names.iter().any(|n| n == query)
+                {
+                    matches.push(Command::new(
+                        CreateSession,
+                        format!("New session “{query}”"),
+                        "",
+                        Icon::Plus,
+                    ));
+                }
+                return matches;
+            }
+            Some(Menu::Context(_)) => {
+                let order = [
+                    Copy,
+                    Paste,
+                    SelectAll,
+                    Find,
+                    Split(Axis::Columns),
+                    Split(Axis::Rows),
+                    Float,
+                    PopOut,
+                    Dock,
+                    Close,
+                ];
+                items.retain(|c| order.contains(&c.action));
+                items.sort_by_key(|c| order.iter().position(|a| *a == c.action));
+            }
+            Some(Menu::Tab(id)) => {
+                items.retain(|c| {
+                    matches!(
+                        c.action,
+                        Rename
+                            | New
+                            | Split(_)
+                            | Float
+                            | PopOut
+                            | Dock
+                            | Close
+                            | BreakOut
+                            | JoinNext
+                            | Balance
+                            | MoveLeft
+                            | MoveRight
+                    )
+                });
+                if self.single.is_none() && desk.detached.contains_key(&id) {
+                    items.retain(|c| c.action != PopOut);
+                    items.insert(
+                        0,
+                        Command::new(Dock, "Return to main window", "Ctrl Alt Enter", Icon::Dock),
+                    );
+                }
+            }
+            Some(Menu::Commands) => {}
+            _ => return vec![],
+        }
+        if (self.menu == Some(Menu::Switch)
+            || (self.menu == Some(Menu::Commands) && !self.edit.text.is_empty()))
+            && self.single.is_none()
+        {
+            for (i, tab) in desk.layout.tabs.iter().enumerate() {
+                for id in tab.tree.ids() {
+                    let t = &desk.terms[&id];
+                    let title = desk.caption(id).title;
+                    let key = if i < 9 && tab.active == id {
+                        desk.bindings.tab_label(i + 1)
+                    } else {
+                        String::new()
+                    };
+                    items.push(Command::new(
+                        Focus(id),
+                        format!("{title}   {}", t.path()),
+                        key,
+                        Icon::Layout,
+                    ));
+                }
+            }
+        }
+        desk.bindings.relabel(&mut items);
+        filter(items, &self.edit.text)
+    }
+
+    pub(super) fn accept_menu(
+        &mut self,
+        w: &mut Window,
+        desk: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    ) {
+        match self.menu {
+            Some(Menu::Preferences) => self.finish_preferences(true, desk, cx),
+            Some(Menu::Quit) => {
+                desk.quit(cx);
+            }
+            Some(Menu::Confirm(id)) => {
+                self.hide_menu(desk);
+                desk.close(id, cx);
+            }
+            Some(Menu::SaveLayout | Menu::ReplaceLayout) => {
+                let name = self.edit.text.trim();
+                if self.menu == Some(Menu::SaveLayout) && self.names.iter().any(|n| n == name) {
+                    self.menu = Some(Menu::ReplaceLayout);
+                    return;
+                }
+                match desk.save_layout(name) {
+                    Ok(()) => {
+                        self.hide_menu(desk);
+                        self.flash("Layout saved", cx);
+                    }
+                    Err(e) => desk.alert = Some(e.to_string()),
+                }
+            }
+            Some(Menu::Rename(id)) => {
+                if let Some(i) = desk.layout.tab_for(id) {
+                    desk.layout.tabs[i].name = self.edit.text.trim().to_string();
+                    cx.notify();
+                }
+                self.hide_menu(desk);
+            }
+            Some(Menu::Find(_)) => self.step_search(false, desk),
+            Some(Menu::History) => self.accept_history(desk, cx),
+            _ => {
+                if let Some(item) = self.items(desk).get(self.choice) {
+                    self.invoke(item.action, w, desk, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn menu_key(
+        &mut self,
+        k: &Keystroke,
+        w: &mut Window,
+        desk: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(menu) = self.menu else { return };
+        if self.filtering() {
+            return self.grid_find_key(k, w, desk, cx);
+        }
+        if menu == Menu::Preferences {
+            self.preference_key(k, desk, cx);
+            return;
+        }
+        let key = k.key.as_str();
+        if key == "escape" || (key == "g" && k.modifiers.control && !matches!(menu, Menu::Find(_)))
+        {
+            self.hide_menu(desk);
+            return;
+        }
+        if matches!(menu, Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout) {
+            if key == "enter" {
+                self.accept_menu(w, desk, cx);
+            }
+            return;
+        }
+        if let Menu::Find(id) = menu
+            && match desk.bindings.resolve(k) {
+                crate::bindings::Binding::Default => {
+                    crate::commands::shortcut(k) == Some(Action::CopyMode)
+                }
+                crate::bindings::Binding::Action(Action::CopyMode) => true,
+                _ => false,
+            }
+            && let Some(t) = desk.terms.get_mut(&id)
+        {
+            // Enter before hiding Find, while the highlighted match still anchors the cursor.
+            if t.copy_status().is_none() {
+                t.toggle_copy();
+            }
+            self.pressed.clear();
+            self.hide_menu(desk);
+            return;
+        }
+        if matches!(menu, Menu::Find(_) | Menu::History) {
+            return self.search_key(k, desk, cx);
+        }
+        if key == "enter" {
+            self.accept_menu(w, desk, cx);
+            return;
+        }
+        if matches!(menu, Menu::Rename(_) | Menu::SaveLayout) {
+            self.edit.edit(k, cx);
+            return;
+        }
+        let n = self.items(desk).len().max(1);
+        match key {
+            "up" => self.choice = (self.choice + n - 1) % n,
+            "down" => self.choice = (self.choice + 1) % n,
+            "tab" => self.choice = (self.choice + if k.modifiers.shift { n - 1 } else { 1 }) % n,
+            "pageup" => self.choice = self.choice.saturating_sub(7),
+            "pagedown" => self.choice = (self.choice + 7).min(n - 1),
+            _ => {
+                if matches!(menu, Menu::Tab(_) | Menu::Context(_)) {
+                    return;
+                }
+                self.edit.edit(k, cx);
+                self.choice = 0;
+            }
+        }
+    }
+
+    pub(super) fn draw_menu(&mut self, desk: &Workspace, p: &mut Paint) {
+        if self.filtering() {
+            return;
+        }
+        let Some(menu) = self.menu else { return };
+        if menu == Menu::Preferences {
+            return self.draw_preferences(desk, p);
+        }
+        if matches!(menu, Menu::History | Menu::Find(_)) {
+            return self.draw_search(desk, p);
+        }
+        let t = p.theme;
+        let area = self.size.inset(9.);
+        let anchored = matches!(menu, Menu::Context(_) | Menu::Tab(_));
+        let items = self.items(desk);
+        self.menu_len = items.len();
+        self.choice = self.choice.min(items.len().saturating_sub(1));
+        let row = 32.;
+        let head = if anchored { 7. } else { 53. };
+        let max_rows = ((area.h - head - 15.) / row).floor().clamp(1., 10.) as usize;
+        let n = items.len().clamp(1, max_rows);
+        let rect = match menu {
+            Menu::Preferences | Menu::Find(_) | Menu::History => unreachable!(),
+            Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout => area.center(376., 156.),
+            Menu::Rename(_) | Menu::SaveLayout => area.center(404., 105.),
+            Menu::Context(_) | Menu::Tab(_) => Rect::new(
+                self.menu_anchor.0,
+                self.menu_anchor.1,
+                302.,
+                head + n as f32 * row + 7.,
+            ),
+            Menu::Sessions => Rect::new(10., 44., 373., head + n as f32 * row + 7.),
+            Menu::Switch | Menu::Layouts => Rect::new(
+                area.cx() - 228.,
+                (area.h * 0.15).min(136.),
+                456.,
+                head + n as f32 * row + 7.,
+            ),
+            Menu::Commands => {
+                let mut r = area.center(462., head + n as f32 * row + 7.);
+                r.y = (self.size.h * 0.15).min(136.);
+                r
+            }
+        }
+        .clamp_inside(area);
+        let pose = self.motion.animate(
+            Key::Menu,
+            Pose::new(rect.scaled(0.965).offset(0., -6.), 0., 1.),
+            Pose::new(rect, 1., 1.),
+            155.,
+        );
+        let r = pose.rect.rounded();
+        self.hit(Target::Dismiss, self.size);
+        self.hit(Target::Menu, r);
+        if matches!(
+            menu,
+            Menu::Commands
+                | Menu::Switch
+                | Menu::Layouts
+                | Menu::Rename(_)
+                | Menu::Quit
+                | Menu::Confirm(_)
+                | Menu::SaveLayout
+                | Menu::ReplaceLayout
+        ) {
+            p.alpha = pose.alpha * 0.29;
+            p.round(self.size, 0., 0x030409);
+        }
+        p.alpha = pose.alpha;
+        p.shadow(r, 10., 24., 0.35);
+        p.panel(r, 10., t.panel(), Some(t.ink(0.17)));
+        match menu {
+            Menu::Rename(_) | Menu::SaveLayout => {
+                p.text(
+                    Rect::new(r.x + 18., r.y + 10., r.w - 36., 28.),
+                    if menu == Menu::SaveLayout {
+                        "Save current layout"
+                    } else {
+                        "Rename tab"
+                    },
+                    15.,
+                    W::SEMIBOLD,
+                    t.text(),
+                );
+                let field = Rect::new(r.x + 13., r.y + 48., r.w - 26., 41.);
+                p.panel(field, 9., t.background, Some(t.accent));
+                self.ime.field = Some(self.edit.draw(
+                    p,
+                    Rect::new(field.x + 12., field.y, field.w - 48., field.h),
+                    if menu == Menu::SaveLayout {
+                        "Layout name"
+                    } else {
+                        "Use automatic name"
+                    },
+                ));
+                p.icon(
+                    Icon::Return,
+                    Rect::new(field.right() - 32., field.y, 24., field.h),
+                    16.,
+                    t.ink(0.78),
+                );
+                self.hit(
+                    Target::Confirm,
+                    Rect::new(field.right() - 36., field.y, 36., field.h),
+                );
+            }
+            Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout => {
+                let (heading, detail, btn) = match menu {
+                    Menu::ReplaceLayout => (
+                        "Replace saved layout?",
+                        format!(
+                            "Overwrite “{}” with these tabs and splits?",
+                            self.edit.text.trim()
+                        ),
+                        "Replace",
+                    ),
+                    Menu::Confirm(_) => (
+                        "End this terminal?",
+                        "Jobs in this terminal may lose unsaved work.".into(),
+                        "End terminal",
+                    ),
+                    _ => (
+                        "End this session?",
+                        if desk.terms.len() == 1 {
+                            "The running terminal will be stopped.".into()
+                        } else {
+                            format!(
+                                "All {} running terminals will be stopped.",
+                                desk.terms.len()
+                            )
+                        },
+                        "End session",
+                    ),
+                };
+                p.text(
+                    Rect::new(r.x + 21., r.y + 13., r.w - 42., 33.),
+                    heading,
+                    17.,
+                    W::SEMIBOLD,
+                    t.text(),
+                );
+                p.text(
+                    Rect::new(r.x + 21., r.y + 48., r.w - 42., 24.),
+                    &detail,
+                    14.,
+                    W::NORMAL,
+                    t.ink(0.86),
+                );
+                let yes = Rect::new(r.right() - 142., r.bottom() - 52., 123., 34.);
+                let cancel = Rect::new(yes.x - 99., yes.y, 89., 34.);
+                p.round(
+                    yes,
+                    9.,
+                    if self.hover == Some(Target::Confirm) {
+                        0xd34450
+                    } else {
+                        0xc43340
+                    },
+                );
+                p.centered(yes, btn, 13., W::SEMIBOLD, 0xffffff);
+                p.round(
+                    cancel,
+                    9.,
+                    t.ink(if self.hover == Some(Target::Cancel) {
+                        0.19
+                    } else {
+                        0.12
+                    }),
+                );
+                p.centered(cancel, "Cancel", 13., W::MEDIUM, t.text());
+                self.hit(Target::Confirm, yes);
+                self.hit(Target::Cancel, cancel);
+            }
+            _ => {
+                if !anchored {
+                    let field = Rect::new(r.x + 8., r.y + 8., r.w - 16., 38.);
+                    p.panel(field, 10., t.background, Some(t.ink(0.155)));
+                    p.icon(
+                        Icon::Search,
+                        Rect::new(field.x + 6., field.y, 27., field.h),
+                        16.,
+                        t.ink(0.68),
+                    );
+                    self.ime.field = Some(self.edit.draw(
+                        p,
+                        Rect::new(field.x + 34., field.y, field.w - 47., field.h),
+                        match menu {
+                            Menu::Switch => "Go to terminal…",
+                            Menu::Sessions => "Find or create a session…",
+                            Menu::Layouts => "Open a saved layout…",
+                            _ => "Search commands…",
+                        },
+                    ));
+                }
+                let start = self.choice.saturating_sub(n - 1);
+                let highlight = Rect::new(
+                    r.x + 7.,
+                    r.y + head + (self.choice - start) as f32 * row,
+                    r.w - 14.,
+                    row,
+                );
+                let hi = self.motion.rect(Key::Choice, highlight, highlight, 115.);
+                if items.is_empty() {
+                    let empty = match menu {
+                        Menu::Layouts if self.names.is_empty() => "No saved layouts yet",
+                        Menu::Sessions if self.edit.text.is_empty() => {
+                            "Type a name to start a session"
+                        }
+                        _ => "No results",
+                    };
+                    p.centered(highlight, empty, 13., W::NORMAL, t.ink(0.7));
+                } else {
+                    p.round(hi, 5., crate::theme::mix(t.panel(), t.accent, 0.18));
+                }
+                for (i, item) in items.iter().enumerate().skip(start).take(n) {
+                    let b = Rect::new(
+                        r.x + 7.,
+                        r.y + head + (i - start) as f32 * row,
+                        r.w - 14.,
+                        row,
+                    );
+                    let selected = i == self.choice;
+                    let fg = if matches!(item.action, Action::Quit | Action::Close) {
+                        t.ansi[1]
+                    } else {
+                        t.text()
+                    };
+                    let muted = if selected { fg } else { t.ink(0.75) };
+                    let leading = Rect::new(b.x + 5., b.y, 26., b.h);
+                    if let Action::Focus(id) = item.action {
+                        let color = if id == self.selected(desk) {
+                            t.accent
+                        } else {
+                            muted
+                        };
+                        p.number(leading, &desk.caption(id).number, color);
+                    } else {
+                        p.icon(item.icon, leading, 16., muted);
+                    }
+                    let key = &item.shortcut;
+                    let key_w = p.measure(key, 12., W::MEDIUM).ceil() + 1.;
+                    p.text(
+                        Rect::new(b.right() - key_w - 10., b.y, key_w, b.h),
+                        key,
+                        12.,
+                        W::MEDIUM,
+                        muted,
+                    );
+                    p.text(
+                        Rect::new(b.x + 35., b.y, b.w - key_w - 51., b.h),
+                        &item.title,
+                        13.5,
+                        W::MEDIUM,
+                        fg,
+                    );
+                    self.hit(Target::MenuItem(i), b);
+                }
+            }
+        }
+        p.alpha = 1.;
+    }
+}

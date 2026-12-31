@@ -1,0 +1,1040 @@
+//! One in-memory multiplexer per user, graphical display and session name.
+//! A second launch only asks it to show its window. No terminal input,
+//! environment variables or shell commands travel over this socket.
+//!
+//! The session name is held by a listening abstract socket, so the kernel frees
+//! it when the owner exits and no stale file can remain. Connecting is the whole
+//! request: a client sends nothing, and the owner answers with one byte after its
+//! UI has taken the request. A launch that loses its owner before that answer can
+//! therefore start the session itself instead of silently doing nothing.
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    collections::HashSet,
+    env,
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Read, Write},
+    mem::offset_of,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        linux::net::SocketAddrExt,
+        unix::{
+            ffi::OsStrExt,
+            fs::MetadataExt,
+            net::{SocketAddr, UnixListener, UnixStream},
+        },
+    },
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
+
+const HELP: &str = "Multi Term — local terminal multiplexer
+
+Usage: multi-term [OPTIONS] [-- COMMAND [ARGS...]]
+
+  -s, --session NAME   Start or reconnect to a named session (default main)
+  -l, --list-sessions  Print the names of running sessions, one per line
+  -d, --directory DIR  Initial working directory for a new session
+  -t, --tabs N         Start a new session with N shells
+  -o, --overview       Start in the live overview
+      --ephemeral      Start independently, exit when the last window closes
+  -e, -- COMMAND ...   Run a program in an independent terminal
+  -V, --version        Print the version
+  -h, --help           Show this message
+
+Close the main window to detach. Reopen Multi Term to resume the same session.
+F1 shows commands. Ctrl+Shift+Q ends a session after confirmation.";
+
+/// How long a launch waits for an owner, which may itself still be starting.
+const LAUNCH_WAIT: Duration = Duration::from_secs(10);
+const ACTIVATE_WAIT: Duration = Duration::from_secs(3);
+const RETRY: Duration = Duration::from_millis(10);
+
+#[derive(Debug)]
+pub struct Options {
+    pub name: String,
+    pub directory: PathBuf,
+    pub count: usize,
+    pub overview: bool,
+    pub ephemeral: bool,
+    pub command: Vec<String>,
+}
+
+#[derive(Debug)]
+enum Action {
+    Run(Options),
+    List,
+    Help,
+    Version,
+}
+
+impl Options {
+    pub fn parse() -> Result<Option<Self>> {
+        let text = match parse_args(env::args_os().skip(1))? {
+            Action::Run(options) => return Ok(Some(options)),
+            Action::List => sessions()
+                .context("Could not list sessions")?
+                .iter()
+                .map(|name| format!("{name}\n"))
+                .collect(),
+            Action::Help => format!("{HELP}\n"),
+            Action::Version => format!("multi-term {}\n", env!("CARGO_PKG_VERSION")),
+        };
+        match io::stdout().write_all(text.as_bytes()) {
+            // The reader, such as head, has seen enough.
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(None),
+            result => Ok(result.map(|()| None)?),
+        }
+    }
+}
+
+fn text(value: OsString) -> Result<String> {
+    value
+        .into_string()
+        .map_err(|value| anyhow::anyhow!("{} is not valid UTF-8", value.display()))
+}
+
+fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
+    let mut name = "main".to_owned();
+    let mut directory = None;
+    let mut count = 1;
+    let mut overview = false;
+    let mut ephemeral = false;
+    let mut command = Vec::new();
+    while let Some(arg) = args.next() {
+        // Long options also accept --option=value.
+        let bytes = arg.as_bytes();
+        let (flag, mut inline) = match bytes.iter().position(|b| *b == b'=') {
+            Some(i) if i > 2 && bytes.starts_with(b"--") => {
+                (&bytes[..i], Some(OsStr::from_bytes(&bytes[i + 1..]).into()))
+            }
+            _ => (bytes, None),
+        };
+        let mut value = |what: &str| {
+            inline
+                .take()
+                .or_else(|| args.next())
+                .with_context(|| format!("Expected {what}"))
+        };
+        match flag {
+            b"-s" | b"--session" => {
+                name = text(value("a session name")?)?;
+                validate_name(&name)?;
+            }
+            b"-d" | b"--directory" => {
+                let dir = PathBuf::from(value("a directory")?);
+                ensure!(dir.is_dir(), "{} is not a directory", dir.display());
+                directory = Some(dir.canonicalize()?);
+            }
+            b"-t" | b"--tabs" => {
+                count = text(value("a number of tabs")?)?
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=128).contains(n))
+                    .context("Choose between 1 and 128 initial tabs")?;
+            }
+            b"-o" | b"--overview" => overview = true,
+            b"--ephemeral" => ephemeral = true,
+            b"-e" | b"--" => {
+                command = args.map(text).collect::<Result<_>>()?;
+                ensure!(!command.is_empty(), "Expected a program to run");
+                ephemeral = true;
+                break;
+            }
+            b"-l" | b"--list-sessions" if bytes == flag => return Ok(Action::List),
+            b"-h" | b"--help" if bytes == flag => return Ok(Action::Help),
+            b"-V" | b"--version" if bytes == flag => return Ok(Action::Version),
+            _ => bail!("Unknown option {}\n\n{HELP}", arg.display()),
+        }
+        ensure!(
+            inline.is_none(),
+            "{} does not take a value",
+            OsStr::from_bytes(flag).display()
+        );
+    }
+    let directory = match directory {
+        Some(directory) => directory,
+        // A terminal should still open from a directory that has been deleted.
+        None => env::current_dir()
+            .ok()
+            .or_else(|| env::home_dir().filter(|dir| dir.is_dir()))
+            .unwrap_or_else(|| "/".into()),
+    };
+    Ok(Action::Run(Options {
+        name,
+        directory,
+        count,
+        overview,
+        ephemeral,
+        command,
+    }))
+}
+
+/// Checks a session name before it is used to start, list or activate a session.
+pub fn validate_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.trim().is_empty() && name.len() <= 48 && !name.chars().any(char::is_control),
+        "Use a session name of 1 to 48 bytes without control characters"
+    );
+    Ok(())
+}
+
+pub enum Instance {
+    Standalone,
+    Owner(UnixListener),
+    Attached,
+}
+
+fn uid() -> libc::uid_t {
+    // SAFETY: geteuid takes no parameters and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// The process on the other end, or for a client the one that called listen.
+fn peer(stream: &UnixStream) -> io::Result<libc::ucred> {
+    let mut user = libc::ucred {
+        pid: 0,
+        uid: libc::uid_t::MAX,
+        gid: libc::gid_t::MAX,
+    };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: both pointers are writable and len is the size of user.
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut user as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(user)
+}
+
+fn same_user(stream: &UnixStream) -> bool {
+    peer(stream).is_ok_and(|user| user.uid == uid())
+}
+
+/// The part of the socket name shared by this user's sessions on this display.
+fn scope() -> String {
+    let set = |name| env::var(name).ok().filter(|value| !value.is_empty());
+    if let Some(name) = set("WAYLAND_DISPLAY") {
+        scope_for(&name)
+    } else {
+        let display = format!("x11:{}", set("DISPLAY").unwrap_or_default());
+        format!("multi-term.{}.{:x}.", uid(), hash(&display))
+    }
+}
+
+fn scope_for(display: &str) -> String {
+    // Nested compositors can use identically named socket files in different
+    // runtime directories. Their workspaces must remain independent.
+    let runtime = env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let name = format!("wayland:{}", runtime.join(display).display());
+    format!("multi-term.{}.{:x}.", uid(), hash(&name))
+}
+
+fn hash(s: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// Takes ownership of the session, or asks its running owner to show itself.
+/// Waits while an owner is starting or shutting down.
+pub fn acquire(options: &Options) -> Result<Instance> {
+    acquire_in(&scope(), options, LAUNCH_WAIT)
+}
+
+fn acquire_in(scope: &str, options: &Options, wait: Duration) -> Result<Instance> {
+    if options.ephemeral {
+        return Ok(Instance::Standalone);
+    }
+    validate_name(&options.name)?;
+    let socket = format!("{scope}{}", options.name);
+    let addr = SocketAddr::from_abstract_name(&socket)?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match UnixListener::bind_addr(&addr) {
+            Ok(listener) => return Ok(Instance::Owner(listener)),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {}
+            Err(e) => return Err(e).context("Could not create the session"),
+        }
+        if notify(&socket, deadline).context("Could not reconnect to the running session")? {
+            return Ok(Instance::Attached);
+        }
+        // Another launch is between bind and listen, or the owner just left.
+        ensure!(
+            Instant::now() < deadline,
+            "The session name is in use, but nothing is listening on it"
+        );
+        thread::sleep(RETRY);
+    }
+}
+
+/// Asks a running session to show its window. Returns false if it is not running.
+/// Never starts a session. Waits up to three seconds for that session's UI, so
+/// call this from a background thread rather than the UI thread.
+pub fn activate(name: &str) -> Result<bool> {
+    activate_in(&scope(), name, ACTIVATE_WAIT)
+}
+
+fn activate_in(scope: &str, name: &str, wait: Duration) -> Result<bool> {
+    validate_name(name)?;
+    notify(&format!("{scope}{name}"), Instant::now() + wait)
+        .with_context(|| format!("Could not activate session {name}"))
+}
+
+/// Returns whether the owner took the request, or false if there is no listener.
+fn notify(socket: &str, deadline: Instant) -> Result<bool> {
+    let mut closed = false;
+    loop {
+        let stream = match connect(socket.as_bytes()) {
+            Ok(stream) => stream,
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(false),
+            // The owner's queue is full.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                ensure!(Instant::now() < deadline, "The session is not responding");
+                thread::sleep(RETRY);
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let owner = peer(&stream)?;
+        ensure!(owner.uid == uid(), "The session belongs to another user");
+        if owner.pid as u32 == std::process::id() {
+            // The request is queued. Waiting could block the UI that must take it.
+            return Ok(true);
+        }
+        match reply(stream, deadline)? {
+            Reply::Taken => return Ok(true),
+            // An owner that is exiting cannot do this twice, but a session started
+            // by a version that never answers closes every connection it accepts.
+            Reply::Closed if closed => return Ok(true),
+            Reply::Closed => closed = true,
+            Reply::Reset => {}
+        }
+        ensure!(Instant::now() < deadline, "The session is not responding");
+        thread::sleep(RETRY);
+    }
+}
+
+/// Connects without blocking when the listener's queue is full, which the
+/// standard library cannot do for abstract sockets.
+fn connect(name: &[u8]) -> io::Result<UnixStream> {
+    // SAFETY: sockaddr_un is plain data for which zeros are valid.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    // The leading zero marks an abstract name.
+    let path = &mut addr.sun_path[1..];
+    if name.len() > path.len() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for (to, from) in path.iter_mut().zip(name) {
+        *to = *from as libc::c_char;
+    }
+    let len = offset_of!(libc::sockaddr_un, sun_path) + 1 + name.len();
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    // SAFETY: socket takes no pointers.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd was just opened and has no other owner.
+    let stream = UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    // SAFETY: addr is initialized and len lies within it.
+    let result = unsafe {
+        libc::connect(
+            fd,
+            (&addr as *const libc::sockaddr_un).cast(),
+            len as libc::socklen_t,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
+
+#[derive(Debug, PartialEq)]
+enum Reply {
+    /// The UI took the request.
+    Taken,
+    /// The connection was accepted, then closed without an answer.
+    Closed,
+    /// The listener closed before accepting the connection.
+    Reset,
+}
+
+fn reply(mut stream: UnixStream, deadline: Instant) -> Result<Reply> {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        // A zero timeout would mean waiting forever.
+        stream.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+        match stream.read(&mut [0]) {
+            Ok(0) => return Ok(Reply::Closed),
+            Ok(_) => return Ok(Reply::Taken),
+            Err(e) => match e.kind() {
+                io::ErrorKind::ConnectionReset => return Ok(Reply::Reset),
+                io::ErrorKind::Interrupted => {}
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                    ensure!(!left.is_zero(), "The session is not responding");
+                }
+                _ => return Err(e.into()),
+            },
+        }
+    }
+}
+
+/// Delivers one message per request to show the window. Requests that arrive
+/// together may share a message. Dropping the receiver releases the session name
+/// no later than the next connection.
+pub fn listen(listener: UnixListener) -> async_channel::Receiver<()> {
+    let (tx, rx) = async_channel::bounded(1);
+    thread::spawn(move || serve(listener, tx));
+    rx
+}
+
+fn serve(listener: UnixListener, tx: async_channel::Sender<()>) {
+    let mut failing = false;
+    while !tx.is_closed() {
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            // Usually too many open files. Giving up would release the name and
+            // leave the session unreachable, so wait for the shortage to end.
+            Err(e) => {
+                if !failing {
+                    let _ = writeln!(io::stderr(), "Session listener is waiting: {e}");
+                }
+                failing = true;
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
+        failing = false;
+        if !same_user(&stream) {
+            continue;
+        }
+        // If the channel is full, the message already in it covers this request.
+        let _ = tx.try_send(());
+        while !tx.is_empty() && !tx.is_closed() {
+            thread::sleep(Duration::from_millis(2));
+        }
+        if tx.is_closed() {
+            // Release the name before the client sees the connection close.
+            drop(listener);
+            return;
+        }
+        let _ = stream.write_all(&[1]);
+    }
+}
+
+/// Names of this user's running sessions on the current display, sorted. Reads
+/// /proc only, so it neither contacts nor activates any session.
+pub fn sessions() -> io::Result<Vec<String>> {
+    sessions_in(&scope())
+}
+
+fn sessions_in(scope: &str) -> io::Result<Vec<String>> {
+    let mut found = parse_sockets(&fs::read("/proc/net/unix")?, scope);
+    // Any user can bind any abstract name, so check who holds each socket.
+    let owned = owned_sockets(found.iter().map(|(inode, _)| *inode).collect())?;
+    found.retain(|(inode, _)| owned.contains(inode));
+    let mut names: Vec<_> = found.into_iter().map(|(_, name)| name).collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// Finds listening stream sockets in the /proc/net/unix format:
+/// `Num: RefCount Protocol Flags Type St Inode Path`. The path is unescaped and
+/// may contain spaces, but never a newline for a valid session name.
+fn parse_sockets(table: &[u8], scope: &str) -> Vec<(u64, String)> {
+    let mut found: Vec<(u64, String)> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut suspect = HashSet::new();
+    let mut previous = None;
+    let table = table.strip_suffix(b"\n").unwrap_or(table);
+    for line in table.split(|b| *b == b'\n') {
+        let Some((inode, listening, path)) = parse_socket(line) else {
+            // The rest of a name with a newline in it, so not one of ours.
+            if let Some(inode) = previous {
+                suspect.insert(inode);
+            }
+            continue;
+        };
+        previous = Some(inode);
+        if !seen.insert(inode) {
+            suspect.insert(inode);
+        }
+        let name = path
+            .strip_prefix(b"@")
+            .and_then(|path| path.strip_prefix(scope.as_bytes()))
+            .and_then(|name| str::from_utf8(name).ok())
+            .filter(|name| listening && validate_name(name).is_ok());
+        if let Some(name) = name {
+            found.push((inode, name.into()));
+        }
+    }
+    // Inodes are unique. A repeat means that some socket's name contains a
+    // newline and imitates another entry, so neither can be trusted.
+    found.retain(|(inode, _)| !suspect.contains(inode));
+    found
+}
+
+fn parse_socket(line: &[u8]) -> Option<(u64, bool, &[u8])> {
+    let mut rest = line;
+    let mut fields = [""; 7];
+    for field in &mut fields {
+        // The inode is padded with spaces to a minimum width.
+        rest = rest.trim_ascii_start();
+        // Sockets without a name end after the inode.
+        let end = rest.iter().position(|b| *b == b' ').unwrap_or(rest.len());
+        *field = str::from_utf8(&rest[..end]).ok()?;
+        rest = &rest[end..];
+    }
+    let [_, _, _, flags, kind, _, inode] = fields;
+    // __SO_ACCEPTCON, set once the socket is listening.
+    let listening = u32::from_str_radix(flags, 16).ok()? & 0x10000 != 0;
+    let stream = i32::from_str_radix(kind, 16).ok()? == libc::SOCK_STREAM;
+    let path = rest.strip_prefix(b" ").unwrap_or_default();
+    Some((inode.parse().ok()?, listening && stream, path))
+}
+
+/// The subset of these socket inodes that a process of this user has open.
+fn owned_sockets(mut wanted: HashSet<u64>) -> io::Result<HashSet<u64>> {
+    let mut owned = HashSet::new();
+    if wanted.is_empty() {
+        return Ok(owned);
+    }
+    for process in fs::read_dir("/proc")?.flatten() {
+        let is_process = process
+            .file_name()
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit);
+        if !is_process || !process.metadata().is_ok_and(|meta| meta.uid() == uid()) {
+            continue;
+        }
+        // Processes and descriptors may disappear while they are being read.
+        let Ok(files) = fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let inode = fs::read_link(file.path()).ok().and_then(|target| {
+                target
+                    .to_str()?
+                    .strip_prefix("socket:[")?
+                    .strip_suffix(']')?
+                    .parse()
+                    .ok()
+            });
+            if let Some(inode) = inode
+                && wanted.remove(&inode)
+            {
+                owned.insert(inode);
+            }
+        }
+        if wanted.is_empty() {
+            break;
+        }
+    }
+    Ok(owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        os::unix::net::UnixDatagram,
+        process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    const WAIT: Duration = Duration::from_secs(10);
+    const SHORT: Duration = Duration::from_millis(50);
+
+    /// A display that no real session or other test uses.
+    fn display() -> String {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        format!("multi-term-test-{}-{n}", std::process::id())
+    }
+
+    fn options(name: &str) -> Options {
+        Options {
+            name: name.into(),
+            directory: "/tmp".into(),
+            count: 1,
+            overview: false,
+            ephemeral: false,
+            command: vec![],
+        }
+    }
+
+    fn own(scope: &str, name: &str) -> UnixListener {
+        match acquire_in(scope, &options(name), WAIT).unwrap() {
+            Instance::Owner(listener) => listener,
+            _ => panic!("{name} is already running"),
+        }
+    }
+
+    fn bind(name: &str) -> UnixListener {
+        UnixListener::bind_addr(&SocketAddr::from_abstract_name(name).unwrap()).unwrap()
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + WAIT
+    }
+
+    /// Another process that launches a session through the public API.
+    struct Launch {
+        child: Child,
+        output: BufReader<ChildStdout>,
+        input: Option<ChildStdin>,
+    }
+
+    impl Launch {
+        fn new(display: &str, name: &str) -> Self {
+            // Unlike current_exe, this works after a rebuild replaces the binary.
+            let mut child = Command::new("/proc/self/exe")
+                .args(["--exact", "launch::tests::child_process", "--nocapture"])
+                .env("MULTI_TERM_TEST_SESSION", name)
+                .env("WAYLAND_DISPLAY", display)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            Self {
+                output: BufReader::new(child.stdout.take().unwrap()),
+                input: child.stdin.take(),
+                child,
+            }
+        }
+
+        fn next(&mut self) -> String {
+            loop {
+                let mut line = String::new();
+                assert_ne!(self.output.read_line(&mut line).unwrap(), 0, "child ended");
+                if let Some(event) = line.trim_end().strip_prefix("event: ") {
+                    return event.into();
+                }
+            }
+        }
+
+        fn stop(mut self) {
+            drop(self.input.take());
+            assert!(self.child.wait().unwrap().success());
+        }
+    }
+
+    impl Drop for Launch {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// Not a test by itself: the body of the processes started by Launch.
+    #[test]
+    fn child_process() {
+        let Ok(name) = env::var("MULTI_TERM_TEST_SESSION") else {
+            return;
+        };
+        let requests = match acquire(&options(&name)).unwrap() {
+            Instance::Owner(listener) => listen(listener),
+            Instance::Attached => return println!("\nevent: attached"),
+            Instance::Standalone => unreachable!(),
+        };
+        assert_eq!(sessions().unwrap(), [name]);
+        println!("\nevent: owner");
+        thread::spawn(move || {
+            while requests.recv_blocking().is_ok() {
+                println!("\nevent: shown");
+            }
+        });
+        io::stdin().read_to_end(&mut Vec::new()).unwrap();
+    }
+
+    #[test]
+    fn socket_reattaches_and_is_released_by_owner() {
+        let scope = scope_for(&display());
+        let mut options = options("main");
+        let listener = own(&scope, "main");
+        assert!(matches!(
+            acquire_in(&scope, &options, WAIT).unwrap(),
+            Instance::Attached
+        ));
+        let (peer, _) = listener.accept().unwrap();
+        assert!(same_user(&peer));
+        drop(peer);
+        drop(listener);
+        assert!(matches!(
+            acquire_in(&scope, &options, WAIT).unwrap(),
+            Instance::Owner(_)
+        ));
+        options.ephemeral = true;
+        assert!(matches!(
+            acquire_in(&scope, &options, WAIT).unwrap(),
+            Instance::Standalone
+        ));
+    }
+
+    #[test]
+    fn lists_only_running_sessions_without_contacting_them() {
+        let scope = scope_for(&display());
+        assert!(sessions_in(&scope).unwrap().is_empty());
+        let mut names = [
+            "main",
+            "two  words",
+            " padded ",
+            "日本語 🦀",
+            "a.b@c",
+            "-x",
+            &"n".repeat(48),
+        ]
+        .map(String::from);
+        names.sort();
+        let listeners: Vec<_> = names.iter().map(|name| own(&scope, name)).collect();
+        let _elsewhere = own(&scope_for(&display()), "elsewhere");
+        let _invalid = [
+            bind(&format!("{scope}two\nlines")),
+            bind(&format!("{scope}{}", "n".repeat(49))),
+            bind(&scope),
+        ];
+        let datagram = SocketAddr::from_abstract_name(format!("{scope}datagram")).unwrap();
+        let _datagram = UnixDatagram::bind_addr(&datagram).unwrap();
+
+        assert_eq!(sessions_in(&scope).unwrap(), names);
+        for listener in &listeners {
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+        drop(listeners);
+        assert!(sessions_in(&scope).unwrap().is_empty());
+    }
+
+    #[test]
+    fn parses_the_socket_table() {
+        let table = b"Num       RefCount Protocol Flags    Type St Inode Path
+0000000000000000: 00000002 00000000 00010000 0001 01   123 @s.one two\x20
+0000000000000000: 00000002 00000000 00010000 0001 01 1234567 @s.three
+0000000000000000: 00000003 00000000 00000000 0001 03 1 @s.connected
+0000000000000000: 00000002 00000000 00010000 0005 01 2 @s.packet
+0000000000000000: 00000002 00000000 00010000 0001 01 3 s.file
+0000000000000000: 00000002 00000000 00010000 0001 01 4 @other.name
+0000000000000000: 00000002 00000000 00010000 0001 01 5 @s.\xff
+0000000000000000: 00000002 00000000 00010000 0001 01 6
+0000000000000000: 00000002 00000000 00010000 0001 01 7 @s.new
+line
+0000000000000000: 00000002 00000000 00010000 0001 01 10 @s.blank
+
+0000000000000000: 00000002 00000000 00010000 0001 01 11 @s.four
+0000000000000000: 00000002 00000000 00000000 0002 01 12
+0000000000000000: 00000002 00000000 00010000 0001 01 8 @s.real
+0000000000000000: 00000002 00000000 00010000 0001 01 9 @foreign
+0000000000000000: 00000002 00000000 00010000 0001 01 8 @s.forged
+";
+        assert_eq!(
+            parse_sockets(table, "s."),
+            [
+                (123, "one two ".into()),
+                (1234567, "three".into()),
+                (11, "four".into())
+            ]
+        );
+        for end in 0..table.len() {
+            parse_sockets(&table[..end], "s.");
+        }
+    }
+
+    #[test]
+    fn sockets_held_by_nobody_visible_are_not_owned() {
+        // No socket has inode zero.
+        assert!(owned_sockets(HashSet::from([0])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn concurrent_threads_get_one_owner() {
+        let scope = scope_for(&display());
+        let start = std::sync::Barrier::new(32);
+        let instances: Vec<_> = thread::scope(|threads| {
+            let launches: Vec<_> = (0..32)
+                .map(|_| {
+                    threads.spawn(|| {
+                        start.wait();
+                        acquire_in(&scope, &options("main"), WAIT).unwrap()
+                    })
+                })
+                .collect();
+            launches.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let owners = |i: &&Instance| matches!(i, Instance::Owner(_));
+        assert_eq!(instances.iter().filter(owners).count(), 1);
+    }
+
+    #[test]
+    fn concurrent_processes_get_one_owner() {
+        let display = display();
+        let mut launches: Vec<_> = (0..8).map(|_| Launch::new(&display, "a b")).collect();
+        let events: Vec<_> = launches.iter_mut().map(Launch::next).collect();
+        assert_eq!(events.iter().filter(|e| *e == "owner").count(), 1);
+        assert_eq!(events.iter().filter(|e| *e == "attached").count(), 7);
+        let owner = events.iter().position(|e| e == "owner").unwrap();
+        assert_eq!(launches[owner].next(), "shown");
+        launches.into_iter().for_each(Launch::stop);
+    }
+
+    #[test]
+    fn activates_only_running_sessions() {
+        let display = display();
+        let scope = scope_for(&display);
+        assert!(!activate_in(&scope, "wörk 1", WAIT).unwrap());
+        assert!(sessions_in(&scope).unwrap().is_empty());
+        let mut owner = Launch::new(&display, "wörk 1");
+        assert_eq!(owner.next(), "owner");
+        assert_eq!(sessions_in(&scope).unwrap(), ["wörk 1"]);
+        assert!(activate_in(&scope, "wörk 1", WAIT).unwrap());
+        assert_eq!(owner.next(), "shown");
+        assert!(!activate_in(&scope, "wörk", WAIT).unwrap());
+        owner.stop();
+        assert!(!activate_in(&scope, "wörk 1", WAIT).unwrap());
+        assert!(activate_in(&scope, "a\nb", WAIT).is_err());
+    }
+
+    #[test]
+    fn activating_a_session_from_its_own_process_does_not_wait() {
+        let scope = scope_for(&display());
+        let requests = listen(own(&scope, "main"));
+        assert!(activate_in(&scope, "main", Duration::ZERO).unwrap());
+        requests.recv_blocking().unwrap();
+    }
+
+    #[test]
+    fn launch_takes_over_from_an_owner_that_leaves() {
+        // The owner exits before it starts to accept connections.
+        let name = display();
+        let scope = scope_for(&name);
+        let listener = own(&scope, "main");
+        let mut launch = Launch::new(&name, "main");
+        wait_for_connection(&listener);
+        drop(listener);
+        assert_eq!(launch.next(), "owner");
+        launch.stop();
+
+        // The owner's UI has stopped, but its listener thread is still running.
+        let name = display();
+        drop(listen(own(&scope_for(&name), "main")));
+        let mut launch = Launch::new(&name, "main");
+        assert_eq!(launch.next(), "owner");
+        launch.stop();
+
+        // The UI stops without taking a request that was already accepted.
+        let name = display();
+        let requests = listen(own(&scope_for(&name), "main"));
+        let mut launch = Launch::new(&name, "main");
+        while requests.is_empty() {
+            thread::sleep(RETRY);
+        }
+        drop(requests);
+        assert_eq!(launch.next(), "owner");
+        launch.stop();
+    }
+
+    fn wait_for_connection(listener: &UnixListener) {
+        let mut poll = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll points to one valid entry.
+        assert_eq!(unsafe { libc::poll(&mut poll, 1, 10_000) }, 1);
+    }
+
+    #[test]
+    fn sessions_from_versions_without_a_reply_still_attach() {
+        let name = display();
+        let listener = own(&scope_for(&name), "main");
+        let mut launch = Launch::new(&name, "main");
+        drop(listener.accept().unwrap());
+        drop(listener.accept().unwrap());
+        assert_eq!(launch.next(), "attached");
+    }
+
+    #[test]
+    fn replies_only_after_the_request_is_taken() {
+        let socket = format!("{}main", scope_for(&display()));
+        let requests = listen(bind(&socket));
+        let pending = connect(socket.as_bytes()).unwrap();
+        let late = pending.try_clone().unwrap();
+        assert!(reply(pending, Instant::now() + SHORT).is_err());
+        requests.recv_blocking().unwrap();
+        assert_eq!(reply(late, soon()).unwrap(), Reply::Taken);
+
+        // Clients that have already gone, as older versions do, still count.
+        drop(connect(socket.as_bytes()).unwrap());
+        requests.recv_blocking().unwrap();
+    }
+
+    #[test]
+    fn distinguishes_lost_connections() {
+        let socket = format!("{}main", scope_for(&display()));
+        let listener = bind(&socket);
+        let stream = connect(socket.as_bytes()).unwrap();
+        drop(listener.accept().unwrap());
+        assert_eq!(reply(stream, soon()).unwrap(), Reply::Closed);
+        let stream = connect(socket.as_bytes()).unwrap();
+        drop(listener);
+        assert_eq!(reply(stream, soon()).unwrap(), Reply::Reset);
+    }
+
+    #[test]
+    fn full_queue_does_not_block() {
+        let scope = scope_for(&display());
+        let listener = own(&scope, "main");
+        // SAFETY: listen takes no pointers. This shortens the existing queue.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
+        let mut waiting = Vec::new();
+        while let Ok(stream) = connect(format!("{scope}main").as_bytes()) {
+            waiting.push(stream);
+            assert!(waiting.len() < 10);
+        }
+        assert!(activate_in(&scope, "main", SHORT).is_err());
+        assert!(acquire_in(&scope, &options("main"), SHORT).is_err());
+    }
+
+    #[test]
+    fn name_without_a_listener_is_an_error() {
+        // Bound but never listening, as between bind and listen in another launch.
+        let scope = scope_for(&display());
+        // SAFETY: socket takes no pointers and the new descriptor has one owner.
+        let socket = unsafe {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+            assert!(fd >= 0);
+            OwnedFd::from_raw_fd(fd)
+        };
+        let name = format!("\0{scope}main");
+        // SAFETY: zeros are valid, and the name fits in sun_path.
+        let result = unsafe {
+            let mut addr: libc::sockaddr_un = std::mem::zeroed();
+            addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (to, from) in addr.sun_path.iter_mut().zip(name.bytes()) {
+                *to = from as libc::c_char;
+            }
+            let len = offset_of!(libc::sockaddr_un, sun_path) + name.len();
+            libc::bind(
+                socket.as_raw_fd(),
+                (&addr as *const libc::sockaddr_un).cast(),
+                len as libc::socklen_t,
+            )
+        };
+        assert_eq!(result, 0);
+        assert!(sessions_in(&scope).unwrap().is_empty());
+        assert!(!activate_in(&scope, "main", SHORT).unwrap());
+        assert!(acquire_in(&scope, &options("main"), SHORT).is_err());
+        thread::scope(|threads| {
+            let launch = threads.spawn(|| acquire_in(&scope, &options("main"), WAIT).unwrap());
+            thread::sleep(SHORT);
+            drop(socket);
+            assert!(matches!(launch.join().unwrap(), Instance::Owner(_)));
+        });
+    }
+
+    #[test]
+    fn validates_names() {
+        for name in ["main", "two words", "日本語", "-", "a/b", &"n".repeat(48)] {
+            validate_name(name).unwrap();
+        }
+        for name in ["", "  ", "\u{3000}", "a\nb", "a\0", "\u{1b}[m", "\u{85}x"] {
+            assert!(validate_name(name).is_err(), "{name:?}");
+        }
+        assert!(validate_name(&"n".repeat(49)).is_err());
+        assert!(validate_name(&"é".repeat(25)).is_err());
+        assert!(acquire_in("multi-term-test.", &options("a\0b"), SHORT).is_err());
+    }
+
+    fn parse(args: &[&str]) -> Result<Action> {
+        parse_args(args.iter().map(OsString::from))
+    }
+
+    fn run(args: &[&str]) -> Options {
+        match parse(args).unwrap() {
+            Action::Run(options) => options,
+            action => panic!("{action:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_arguments() {
+        let defaults = run(&[]);
+        assert_eq!((defaults.name.as_str(), defaults.count), ("main", 1));
+        assert_eq!(defaults.directory, env::current_dir().unwrap());
+        assert!(!defaults.ephemeral && !defaults.overview);
+
+        let short = run(&["-s", "my work", "-d", "/", "-t", "3", "-o"]);
+        let long = run(&[
+            "--session=my work",
+            "--directory=/",
+            "--tabs=3",
+            "--overview",
+        ]);
+        for options in [short, long] {
+            assert_eq!((options.name.as_str(), options.count), ("my work", 3));
+            assert_eq!(options.directory, PathBuf::from("/"));
+            assert!(options.overview && !options.ephemeral);
+        }
+        assert_eq!(run(&["--session=a=b"]).name, "a=b");
+
+        for flag in ["-e", "--"] {
+            let options = run(&[flag, "ls", "--list-sessions", "--a=b", "--", "-h"]);
+            assert_eq!(
+                options.command,
+                ["ls", "--list-sessions", "--a=b", "--", "-h"]
+            );
+            assert!(options.ephemeral);
+        }
+        for flag in ["-l", "--list-sessions"] {
+            assert!(matches!(parse(&[flag]).unwrap(), Action::List));
+        }
+        assert!(matches!(parse(&["-h"]).unwrap(), Action::Help));
+        assert!(matches!(parse(&["--version"]).unwrap(), Action::Version));
+    }
+
+    #[test]
+    fn rejects_invalid_arguments() {
+        for args in [
+            &["-s"][..],
+            &["--session="],
+            &["-s", "a\tb"],
+            &["-d", "/does/not/exist"],
+            &["-t", "0"],
+            &["-t", "129"],
+            &["-t", "many"],
+            &["-e"],
+            &["--"],
+            &["--overview=yes"],
+            &["--list-sessions=x"],
+            &["--=x"],
+            &["-s=x"],
+            &["ls"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        let invalid = || OsStr::from_bytes(b"\xff").to_owned();
+        assert!(parse_args([invalid()].into_iter()).is_err());
+        assert!(parse_args(["-e".into(), invalid()].into_iter()).is_err());
+    }
+}

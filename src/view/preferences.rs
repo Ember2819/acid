@@ -1,0 +1,557 @@
+//! Preferences slide over the right edge, leaving the user's own terminals
+//! visible as a live preview. Esc restores the precise pre-edit session state.
+mod choices;
+use super::*;
+use crate::{
+    icons::Icon,
+    motion::Pose,
+    settings::{Cursor, Motion as Animation, Settings},
+    theme::{PRESETS, Theme, mix},
+};
+use gpui::{FontWeight as W, Keystroke};
+
+pub(super) struct Original {
+    settings: Settings,
+    theme: Theme,
+    font_size: f32,
+    sidebar: bool,
+    reduced: bool,
+    picker: Option<choices::Picker>,
+    offset: f32,
+    reveal: bool,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(super) enum Field {
+    Theme,
+    Font,
+    Size,
+    Height,
+    Padding,
+    Cursor,
+    Tabs,
+    Numbers,
+    Preview,
+    Delay,
+    Motion,
+    Copy,
+    Inherit,
+    Follow,
+}
+
+const FIELDS: &[Field] = &[
+    Field::Theme,
+    Field::Font,
+    Field::Size,
+    Field::Height,
+    Field::Padding,
+    Field::Cursor,
+    Field::Tabs,
+    Field::Numbers,
+    Field::Preview,
+    Field::Delay,
+    Field::Motion,
+    Field::Copy,
+    Field::Inherit,
+    Field::Follow,
+];
+
+fn cycle<T: PartialEq + Clone>(list: &[T], current: &T, step: i8) -> T {
+    let i = list.iter().position(|v| v == current).unwrap_or(0) as isize;
+    list[(i + step as isize).rem_euclid(list.len() as isize) as usize].clone()
+}
+
+impl Field {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Theme => "Theme",
+            Self::Font => "Typeface",
+            Self::Size => "Font size",
+            Self::Height => "Line height",
+            Self::Padding => "Padding",
+            Self::Cursor => "Cursor",
+            Self::Tabs => "Tabs",
+            Self::Numbers => "Tab numbers",
+            Self::Preview => "Preview on hover",
+            Self::Delay => "Preview delay",
+            Self::Motion => "Motion",
+            Self::Copy => "Copy on select",
+            Self::Inherit => "Inherit directory",
+            Self::Follow => "Focus follows mouse",
+        }
+    }
+
+    fn display(self, desk: &Workspace) -> String {
+        let s = &desk.settings;
+        let on = |v| if v { "On" } else { "Off" };
+        match self {
+            Self::Theme => PRESETS
+                .iter()
+                .find(|p| p.id == s.theme)
+                .map(|p| p.name)
+                .unwrap_or("Custom")
+                .into(),
+            Self::Font => desk.fonts.mono.family.to_string(),
+            Self::Size => format!("{} px", s.font_size),
+            Self::Height => format!("{:.2}×", s.line_height),
+            Self::Padding => format!("{} px", s.padding),
+            Self::Cursor => match s.cursor {
+                Cursor::Beam => "Beam",
+                Cursor::Block => "Block",
+                Cursor::Underline => "Underline",
+            }
+            .into(),
+            Self::Tabs => if s.vertical_tabs { "Left" } else { "Top" }.into(),
+            Self::Numbers => on(s.tab_numbers).into(),
+            Self::Preview => on(s.previews).into(),
+            Self::Delay => format!("{} ms", s.preview_delay),
+            Self::Motion => match s.motion {
+                Animation::Full => "Full",
+                Animation::Quick => "Quick",
+                Animation::Off => "Off",
+            }
+            .into(),
+            Self::Copy => on(s.copy_on_select).into(),
+            Self::Inherit => on(s.inherit_directory).into(),
+            Self::Follow => on(s.focus_follows_mouse).into(),
+        }
+    }
+
+    fn change(self, desk: &Workspace, initial: &Settings, step: i8) -> Settings {
+        let mut s = desk.settings.clone();
+        match self {
+            Self::Theme => {
+                let mut options = PRESETS.iter().map(|p| p.id.to_owned()).collect::<Vec<_>>();
+                if !options.contains(&initial.theme) {
+                    options.push(initial.theme.clone());
+                }
+                s.theme = cycle(&options, &s.theme, step);
+            }
+            Self::Font => {
+                let mut options = desk.fonts.families.to_vec();
+                if !initial.font.is_empty() && !options.contains(&initial.font) {
+                    options.push(initial.font.clone());
+                }
+                s.font = cycle(&options, &desk.fonts.mono.family.to_string(), step);
+                if s.font == options[0] {
+                    s.font.clear();
+                }
+            }
+            Self::Size => s.font_size = s.font_size.saturating_add_signed(step as i16).clamp(9, 36),
+            Self::Height => {
+                s.line_height = ((s.line_height * 20.).round() + step as f32).clamp(20., 44.) / 20.
+            }
+            Self::Padding => s.padding = s.padding.saturating_add_signed(2 * step as i16).min(64),
+            Self::Cursor => {
+                s.cursor = cycle(
+                    &[Cursor::Block, Cursor::Beam, Cursor::Underline],
+                    &s.cursor,
+                    step,
+                )
+            }
+            Self::Tabs => s.vertical_tabs = !s.vertical_tabs,
+            Self::Numbers => s.tab_numbers = !s.tab_numbers,
+            Self::Preview => s.previews = !s.previews,
+            Self::Delay => {
+                s.preview_delay = s
+                    .preview_delay
+                    .saturating_add_signed(50 * step as i64)
+                    .min(5000)
+            }
+            Self::Motion => {
+                s.motion = cycle(
+                    &[Animation::Full, Animation::Quick, Animation::Off],
+                    &s.motion,
+                    step,
+                )
+            }
+            Self::Copy => s.copy_on_select = !s.copy_on_select,
+            Self::Inherit => s.inherit_directory = !s.inherit_directory,
+            Self::Follow => s.focus_follows_mouse = !s.focus_follows_mouse,
+        }
+        s
+    }
+}
+
+impl View {
+    pub(super) fn start_preferences(&mut self, desk: &mut Workspace, w: &Window) {
+        self.show_menu(Menu::Preferences, desk);
+        self.preferences = Some(Original {
+            settings: desk.settings.clone(),
+            theme: desk.theme,
+            font_size: desk.font_size,
+            sidebar: desk.sidebar,
+            reduced: desk.reduced_motion,
+            picker: None,
+            offset: 0.,
+            reveal: true,
+        });
+        desk.editing = Some(w.window_handle().window_id());
+    }
+
+    pub(super) fn change_preference(
+        &mut self,
+        i: usize,
+        step: i8,
+        desk: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(original) = &mut self.preferences else {
+            return;
+        };
+        let Some(field) = FIELDS.get(i) else {
+            return;
+        };
+        self.choice = i;
+        original.reveal = true;
+        if step == 0 {
+            if matches!(field, Field::Theme | Field::Font) {
+                original.picker = Some(choices::Picker::new(*field, desk, &original.settings));
+                self.motion.remove(Key::Options);
+                self.motion.remove(Key::OptionsChoice);
+            }
+            return;
+        }
+        let next = field.change(desk, &original.settings, step);
+        self.preview_setting(next, desk, cx);
+    }
+
+    fn preview_setting(
+        &mut self,
+        next: Settings,
+        desk: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    ) {
+        let palette = if next.theme == desk.settings.theme {
+            Ok(desk.theme)
+        } else {
+            next.palette()
+        };
+        match palette {
+            Ok(theme) => {
+                let moved = next.vertical_tabs != desk.settings.vertical_tabs;
+                desk.apply(next, theme, cx);
+                if moved {
+                    self.reveal_tab = true;
+                }
+            }
+            Err(e) => desk.alert = Some(e.to_string()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_preferences(
+        &mut self,
+        save: bool,
+        desk: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(original) = self.preferences.take() else {
+            return;
+        };
+        if save {
+            if let Err(e) = desk.settings.save(&original.settings) {
+                self.preferences = Some(original);
+                desk.alert = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        } else {
+            desk.apply(original.settings, original.theme, cx);
+            desk.font_size = original.font_size;
+            desk.sidebar = original.sidebar;
+            desk.reduced_motion = original.reduced;
+        }
+        desk.editing = None;
+        desk.reload(cx);
+        self.menu = None;
+        self.hover = None;
+        self.reveal_tab = true;
+        cx.notify();
+    }
+
+    pub(super) fn preference_key(
+        &mut self,
+        k: &Keystroke,
+        desk: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    ) {
+        if self.option_key(k, desk, cx) {
+            return;
+        }
+        if let Some(original) = self.preferences.as_mut() {
+            original.reveal = true;
+        }
+        let n = FIELDS.len();
+        match k.key.as_str() {
+            "escape" => self.finish_preferences(false, desk, cx),
+            "enter" => self.finish_preferences(true, desk, cx),
+            "home" => self.choice = 0,
+            "end" => self.choice = n - 1,
+            "up" => self.choice = (self.choice + n - 1) % n,
+            "down" => self.choice = (self.choice + 1) % n,
+            "tab" => self.choice = (self.choice + if k.modifiers.shift { n - 1 } else { 1 }) % n,
+            "left" | "-" => self.change_preference(self.choice, -1, desk, cx),
+            "space" if matches!(FIELDS[self.choice], Field::Theme | Field::Font) => {
+                self.change_preference(self.choice, 0, desk, cx)
+            }
+            "right" | "=" | "+" | "space" => self.change_preference(self.choice, 1, desk, cx),
+            _ => {}
+        }
+    }
+
+    pub(super) fn draw_preferences(&mut self, desk: &Workspace, p: &mut Paint) {
+        let t = p.theme;
+        let area = self.size;
+        let width = area.w.min(410.);
+        let full = Rect::new(area.right() - width, area.y, width, area.h);
+        let entry = self.motion.animate(
+            Key::Menu,
+            Pose::new(full.offset(35., 0.), 0., 1.),
+            Pose::new(full, 1., 1.),
+            210.,
+        );
+        let r = entry.rect.rounded();
+        p.alpha = entry.alpha;
+        self.hit(Target::Dismiss, area);
+        self.hit(Target::Menu, r);
+        p.shadow(r, 0., 24., 0.32);
+        let base = mix(t.background, t.foreground, 0.024);
+        p.round(r, 0., base);
+        let rule = t.ink(0.125);
+        p.round(Rect::new(r.x, r.y, 1., r.h), 0., rule);
+        let header = if area.h > 365. { 60. } else { 40. };
+        let footer = if area.h > 365. { 66. } else { 48. };
+        p.text(
+            Rect::new(r.x + 21., r.y, r.w - 42., header),
+            "Preferences",
+            16.,
+            W::SEMIBOLD,
+            t.text(),
+        );
+        let content = Rect::new(r.x + 1., r.y + header, r.w - 1., r.h - header - footer);
+        let row = if area.h >= 740. { 40. } else { 36. };
+        let section = 31.;
+        let n = FIELDS.len();
+        self.menu_len = n;
+        self.choice = self.choice.min(n - 1);
+        let position = |i: usize| {
+            i as f32 * row + section * (1. + (i >= 6) as u8 as f32 + (i >= 11) as u8 as f32)
+        };
+        let max_offset = (position(n) + 8. - content.h).max(0.);
+        let Some(state) = self.preferences.as_mut() else {
+            return;
+        };
+        if state.reveal {
+            let y = position(self.choice);
+            state.offset = state
+                .offset
+                .min((y - section).max(0.))
+                .max(y + row - content.h);
+            state.reveal = false;
+        }
+        state.offset = state.offset.clamp(0., max_offset);
+        let offset = state.offset.round();
+        let slot = |i: usize| {
+            Rect::new(
+                r.x + 10.,
+                content.y + position(i) - offset,
+                r.w - 20.,
+                row - 2.,
+            )
+        };
+        let selected = slot(self.choice);
+        let highlight = self.motion.rect(Key::Choice, selected, selected, 110.);
+        p.clip(content, |p| {
+            p.round(highlight, 6., mix(base, t.accent, 0.09));
+            for (i, label) in [(0, "Appearance"), (6, "Workspace"), (11, "Behavior")] {
+                let a = slot(i);
+                let area = Rect::new(a.x + 11., a.y - section, a.w - 22., section);
+                let w = p.text(area, label, 12., W::SEMIBOLD, t.ink(0.65));
+                p.round(
+                    Rect::new(area.x + w + 11., area.cy().round(), area.w - w - 11., 1.),
+                    0.,
+                    rule,
+                );
+            }
+            for (i, &field) in FIELDS.iter().enumerate() {
+                let a = slot(i);
+                let visible = a.intersect(content);
+                if visible.h <= 0. {
+                    continue;
+                }
+                let hot = matches!(self.hover,Some(Target::Preference(k,_)) if k==i);
+                if hot && i != self.choice {
+                    p.round(a, 6., t.raised());
+                }
+                let active = i == self.choice || hot;
+                let style = if active { W::MEDIUM } else { W::NORMAL };
+                let label = if field == Field::Delay && !desk.settings.previews {
+                    t.ink(0.58)
+                } else if active {
+                    t.text()
+                } else {
+                    t.ink(0.91)
+                };
+                let label_w = p.text(
+                    Rect::new(a.x + 11., a.y, a.w * 0.48, a.h),
+                    field.title(),
+                    13.,
+                    style,
+                    label,
+                );
+                let value = field.display(desk);
+                let value_color = if active { t.text() } else { t.ink(0.82) };
+                let s = &desk.settings;
+                let toggle = match field {
+                    Field::Numbers => Some(s.tab_numbers),
+                    Field::Preview => Some(s.previews),
+                    Field::Copy => Some(s.copy_on_select),
+                    Field::Inherit => Some(s.inherit_directory),
+                    Field::Follow => Some(s.focus_follows_mouse),
+                    _ => None,
+                };
+                if let Some(enabled) = toggle {
+                    let v = enabled as u8 as f32;
+                    let pose = Pose::new(Rect::default(), v, 1.);
+                    let t0 = self.motion.animate(Key::Toggle(i), pose, pose, 155.).alpha;
+                    let track = Rect::new(a.right() - 42., a.cy() - 9., 32., 18.);
+                    let knob = Rect::new(track.x + 3. + 14. * t0, track.y + 3., 12., 12.);
+                    p.round(track, 9., mix(t.ink(0.24), t.accent, t0));
+                    p.round(knob, 6., mix(t.text(), t.on_accent(), t0));
+                    self.hit(Target::Preference(i, 1), visible);
+                    continue;
+                }
+                let options: &[&str] = match field {
+                    Field::Cursor => &["Block", "Beam", "Underline"],
+                    Field::Tabs => &["Top", "Left"],
+                    Field::Motion => &["Full", "Quick", "Off"],
+                    _ => &[],
+                };
+                if !options.is_empty() {
+                    let widths: Vec<_> = options
+                        .iter()
+                        .map(|s| (p.measure(s, 12., W::MEDIUM) + 23.).ceil().max(48.))
+                        .collect();
+                    let width: f32 = widths.iter().sum();
+                    let strip = Rect::new(a.right() - width - 11., a.cy() - 13., width + 4., 26.);
+                    let index = options.iter().position(|v| *v == value).unwrap_or(0);
+                    let piece = |j: usize| {
+                        Rect::new(
+                            strip.x + 2. + widths[..j].iter().sum::<f32>(),
+                            strip.y + 2.,
+                            widths[j],
+                            strip.h - 4.,
+                        )
+                    };
+                    p.round(strip, 6., mix(base, t.foreground, 0.065));
+                    let goal = piece(index);
+                    let marker = self.motion.rect(Key::Segment(i), goal, goal, 130.);
+                    p.panel(
+                        marker,
+                        4.5,
+                        mix(base, t.foreground, 0.145),
+                        Some(t.ink(0.17)),
+                    );
+                    self.hit(Target::Preference(i, 1), visible);
+                    for (j, option) in options.iter().enumerate() {
+                        let b = piece(j);
+                        let step = j as i8 - index as i8;
+                        let selected =
+                            j == index || self.hover == Some(Target::Preference(i, step));
+                        p.centered(
+                            b,
+                            option,
+                            12.,
+                            W::MEDIUM,
+                            if selected { t.text() } else { t.ink(0.72) },
+                        );
+                        self.hit(Target::Preference(i, step), b.intersect(content));
+                    }
+                    continue;
+                }
+                if matches!(field, Field::Font | Field::Theme) {
+                    let end = a.right() - 29.;
+                    let width = (p.measure(&value, 13., W::MEDIUM).ceil() + 2.)
+                        .min((end - a.x - label_w - 24.).max(8.));
+                    let rect = Rect::new(end - width, a.y, width, a.h);
+                    p.text(rect, &value, 13., W::MEDIUM, value_color);
+                    if field == Field::Theme && rect.x - a.x - label_w > 112. {
+                        for (j, &color) in t.ansi[1..=6].iter().enumerate() {
+                            p.round(
+                                Rect::new(rect.x - 85. + j as f32 * 12., a.cy() - 5., 10., 10.),
+                                2.5,
+                                color,
+                            );
+                        }
+                    }
+                    p.icon(
+                        Icon::Down,
+                        Rect::new(end + 1., a.y, 22., a.h),
+                        14.,
+                        t.ink(0.69),
+                    );
+                    self.hit(Target::Preference(i, 0), visible);
+                } else {
+                    let step = Rect::new(a.right() - 63., a.cy() - 12., 56., 24.);
+                    let label =
+                        Rect::new(a.x + label_w + 20., a.y, step.x - a.x - label_w - 30., a.h);
+                    let w = p.measure(&value, 13., W::MEDIUM).ceil() + 1.;
+                    p.text(
+                        Rect::new(label.right() - w, a.y, w, a.h),
+                        &value,
+                        13.,
+                        W::MEDIUM,
+                        value_color,
+                    );
+                    p.round(step, 5., mix(base, t.foreground, 0.067));
+                    p.round(
+                        Rect::new(step.cx(), step.y + 5., 1., step.h - 10.),
+                        0.,
+                        t.ink(0.17),
+                    );
+                    for (delta, x) in [(-1, step.x), (1, step.cx())] {
+                        let b = Rect::new(x, step.y, 28., 24.);
+                        let target = Target::Preference(i, delta);
+                        if self.hover == Some(target) {
+                            p.round(b, 5., mix(base, t.foreground, 0.14));
+                        }
+                        let color = t.ink(0.78);
+                        p.round(b.center(10., 1.4), 1., color);
+                        if delta > 0 {
+                            p.round(b.center(1.4, 10.), 1., color);
+                        }
+                        self.hit(target, b.intersect(content));
+                    }
+                }
+            }
+            if max_offset > 0. {
+                let h = (content.h * content.h / (content.h + max_offset)).max(17.);
+                let y = content.y + (content.h - h) * offset / max_offset;
+                p.round(Rect::new(content.right() - 5., y, 3., h), 1.5, t.ink(0.26));
+            }
+        });
+        let bottom = r.bottom() - footer;
+        p.round(Rect::new(r.x + 1., bottom, r.w - 1., 1.), 0., rule);
+        let save = Rect::new(r.right() - 110., bottom + footer * 0.5 - 16., 92., 32.);
+        let cancel = save.offset(-93., 0.);
+        if self.hover == Some(Target::Cancel) {
+            p.round(cancel, 6., t.raised());
+        }
+        p.centered(cancel, "Cancel", 13., W::MEDIUM, t.text());
+        p.round(
+            save,
+            6.,
+            if self.hover == Some(Target::Confirm) {
+                mix(t.accent, t.text(), 0.11)
+            } else {
+                t.accent
+            },
+        );
+        p.centered(save, "Save", 13., W::SEMIBOLD, t.on_accent());
+        self.hit(Target::Cancel, cancel);
+        self.hit(Target::Confirm, save);
+        self.draw_options(r.inset(15.), selected.bottom() + 3., p);
+        p.alpha = 1.;
+    }
+}

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Opt-in endurance test, run in the foreground inside a private headless compositor.
+# Usage: bin/test-endurance [BINARY] [--duration 4h] [--interval 30s] [-o FILE]    See --help.
+root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd) || exit 1
+exec python3 -B "$root/tests/wayland/endurance.py" "$@"

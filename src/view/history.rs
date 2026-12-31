@@ -1,0 +1,592 @@
+//! Search one pane or an entire workspace. Capture one PTY at a time on the
+//! background executor, discard its index immediately and keep bounded results.
+use super::*;
+use crate::{
+    icons::Icon,
+    motion::Pose,
+    terminal::{Screen, SearchSource},
+    text_index::{Hit as Match, Hits, Query, Syntax, row_spans},
+    theme::mix,
+};
+use alacritty_terminal::index::Line;
+use gpui::{ClipboardItem, FontWeight as W, Keystroke};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+const SINGLE_LIMIT: usize = 20_000;
+const ALL_LIMIT: usize = 3_000;
+const PER_PANE: usize = 300;
+
+struct Job {
+    stop: Arc<AtomicBool>,
+    _task: gpui::Task<()>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+struct Matches {
+    groups: Vec<(Id, Hits)>,
+    total: usize,
+    kept: usize,
+}
+
+impl Matches {
+    fn scan(
+        sources: Vec<(Id, SearchSource)>,
+        all: bool,
+        query: &Query,
+        stop: &AtomicBool,
+    ) -> Option<Self> {
+        let mut found = Self::default();
+        // Leave room for every pane, even when a common word appears in
+        // thousands of lines in the first one.
+        let limit = if all {
+            PER_PANE.min((ALL_LIMIT / sources.len().max(1)).max(1))
+        } else {
+            SINGLE_LIMIT
+        };
+        let cancelled = || stop.load(Ordering::Relaxed);
+        for (id, source) in sources {
+            if cancelled() {
+                return None;
+            }
+            let hits = source.capture().search_until(query, limit, cancelled)?;
+            if !hits.list.is_empty() {
+                found.total += hits.total;
+                found.kept += hits.list.len();
+                found.groups.push((id, hits));
+            }
+        }
+        Some(found)
+    }
+
+    /// Tab order, newest match in each tab first.
+    fn at(&self, mut n: usize) -> Option<(Id, usize, &Match)> {
+        for (id, hits) in &self.groups {
+            if n < hits.list.len() {
+                return Some((*id, n, &hits.list[hits.list.len() - 1 - n]));
+            }
+            n -= hits.list.len();
+        }
+        None
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Search {
+    regex: bool,
+    job: Option<Job>,
+    dirty: bool,
+    accept: bool,
+    copy: bool,
+    error: Option<String>,
+    found: Matches,
+    cursor: usize,
+}
+
+impl Search {
+    fn invalidate(&mut self) {
+        *self = Self {
+            regex: self.regex,
+            dirty: true,
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn reflow(&mut self) {
+        let cursor = self.cursor;
+        let copy = self.copy;
+        self.invalidate();
+        self.cursor = cursor;
+        self.copy = copy;
+    }
+
+    fn pending(&self) -> bool {
+        self.dirty || self.job.is_some()
+    }
+
+    fn step(&mut self, backwards: bool) {
+        let n = self.found.kept;
+        if n > 0 {
+            self.cursor = (self.cursor + if backwards { 1 } else { n - 1 }) % n;
+        }
+    }
+
+    fn select(&mut self, desk: &mut Workspace) {
+        let Some((id, _, hit)) = self.found.at(self.cursor) else {
+            return;
+        };
+        if let Some(term) = desk.terms.get_mut(&id)
+            && !term.reveal(hit)
+        {
+            // A command emitted output past the limit of retained scrollback.
+            // Never select an unrelated command at the same screen position.
+            term.clear_selection();
+            self.error = Some("Output changed · Enter to refresh".into());
+        }
+    }
+
+    pub(super) fn highlights(&self, p: &mut Paint, area: Rect, m: Metrics, screen: &Screen) {
+        if self.error.is_some() {
+            return;
+        }
+        let Some((_, hits)) = self.found.groups.first() else {
+            return;
+        };
+        let Some((_, _, selected)) = self.found.at(self.cursor) else {
+            return;
+        };
+        let shift = selected.line_shift(screen.history);
+        let top = Line(shift - screen.offset as i32);
+        let end = top + screen.size.rows.saturating_sub(1);
+        p.clip(area, |p| {
+            let alpha = p.alpha;
+            for hit in hits.within(top, end) {
+                if std::ptr::eq(hit, selected) {
+                    continue;
+                }
+                p.alpha = alpha * 0.21;
+                for (row, span) in row_spans(hit.start, hit.end, screen.size.columns) {
+                    let y = area.y + (row.0 - top.0) as f32 * m.height;
+                    let x = area.x + span.start as f32 * m.width;
+                    p.round(
+                        Rect::new(x, y, span.len() as f32 * m.width, m.height),
+                        2.,
+                        p.theme.accent,
+                    );
+                }
+            }
+            p.alpha = alpha;
+        });
+    }
+}
+
+impl View {
+    /// Start work after event dispatch. This also handles IME commits, paste,
+    /// keyboard repeats and pointer actions that edit the same field.
+    pub(super) fn schedule_search(&mut self, cx: &mut Context<Self>) {
+        if !self.history.dirty {
+            return;
+        }
+        self.history.dirty = false;
+        let all = self.menu == Some(Menu::History);
+        let desk = self.workspace.read(cx);
+        let ids = match self.menu {
+            Some(Menu::History) => desk.layout.all(),
+            Some(Menu::Find(id)) => vec![id],
+            _ => return,
+        };
+        let text = self.edit.value().to_owned();
+        if text.is_empty() {
+            self.history.accept = false;
+            return;
+        }
+        let sources: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| Some((id, desk.terms.get(&id)?.search_source())))
+            .collect();
+        let syntax = if self.history.regex {
+            Syntax::Regex
+        } else {
+            Syntax::Literal
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let token = stop.clone();
+        let task = cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(if all { 62 } else { 28 }))
+                .await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let query = Query::new(&text, syntax)?;
+                    Ok::<_, String>(Matches::scan(sources, all, &query, &token))
+                })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                let search = &mut this.history;
+                search.job = None;
+                match result {
+                    Ok(Some(found)) => {
+                        search.cursor = search.cursor.min(found.kept.saturating_sub(1));
+                        search.found = found;
+                    }
+                    Ok(None) => return,
+                    Err(message) => search.error = Some(message),
+                }
+                this.workspace
+                    .clone()
+                    .update(cx, |desk, cx| match this.menu {
+                        Some(Menu::Find(id)) => {
+                            this.history.select(desk);
+                            if std::mem::take(&mut this.history.copy) {
+                                this.copy_search(id, desk, cx);
+                            }
+                        }
+                        Some(Menu::History) if this.history.accept => {
+                            this.history.accept = false;
+                            this.accept_history(desk, cx);
+                        }
+                        _ => {}
+                    });
+                cx.notify();
+            });
+        });
+        self.history.job = Some(Job { stop, _task: task });
+    }
+
+    fn update_search(&mut self, desk: &mut Workspace) {
+        if let Some(Menu::Find(id)) = self.menu
+            && let Some(term) = desk.terms.get_mut(&id)
+        {
+            term.clear_selection();
+        }
+        self.choice = 0;
+        self.history.invalidate();
+    }
+
+    pub(super) fn toggle_regex(&mut self, desk: &mut Workspace) {
+        self.history.regex = !self.history.regex;
+        self.update_search(desk);
+    }
+
+    pub(super) fn toggle_scope(&mut self, desk: &mut Workspace) {
+        if self.single.is_some() {
+            return;
+        }
+        self.update_search(desk);
+        self.menu = if self.menu == Some(Menu::History) {
+            let id = self.selected(desk);
+            if matches!(self.mode, Mode::Grid(_)) {
+                self.change_tab(id, desk);
+            }
+            Some(Menu::Find(id))
+        } else {
+            Some(Menu::History)
+        };
+        self.motion.remove(Key::Menu);
+    }
+
+    pub(super) fn step_search(&mut self, back: bool, desk: &mut Workspace) {
+        if self.history.error.is_some() || self.history.found.kept == 0 {
+            if !self.history.pending() {
+                self.update_search(desk);
+            }
+            return;
+        }
+        self.history.step(back);
+        self.history.select(desk);
+    }
+
+    pub(super) fn accept_history(&mut self, desk: &mut Workspace, cx: &mut Context<Workspace>) {
+        if self.history.pending() {
+            self.history.accept = true;
+            return;
+        }
+        let Some((id, recent, hit)) = self.history.found.at(self.choice) else {
+            self.update_search(desk);
+            return;
+        };
+        let Some(term) = desk.terms.get_mut(&id) else {
+            self.update_search(desk);
+            return;
+        };
+        if !term.reveal(hit) {
+            self.update_search(desk);
+            self.flash("Output changed · search refreshed", cx);
+            return;
+        }
+        self.change_tab(id, desk);
+        if let Some(handle) = desk.detached.get(&id).copied() {
+            self.hide_menu(desk);
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
+        } else {
+            // Re-query after the destination has been resized to its tab.
+            self.menu = Some(Menu::Find(id));
+            self.history.invalidate();
+            self.history.cursor = recent;
+            self.motion.remove(Key::Menu);
+        }
+        cx.notify();
+    }
+
+    fn copy_search(&mut self, id: Id, desk: &Workspace, cx: &mut Context<Workspace>) {
+        if self.history.pending() {
+            self.history.copy = true;
+        } else if self.history.error.is_none()
+            && self.history.found.kept > 0
+            && let Some(text) = desk.terms.get(&id).and_then(|t| t.selection())
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.flash("Copied", cx);
+        }
+    }
+
+    pub(super) fn search_key(
+        &mut self,
+        k: &Keystroke,
+        desk: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    ) {
+        let key = k.key.as_str();
+        let m = k.modifiers;
+        let all = self.menu == Some(Menu::History);
+        if m.alt && key == "r" {
+            return self.toggle_regex(desk);
+        }
+        if m.alt && key == "a" {
+            return self.toggle_scope(desk);
+        }
+        if key == "c" && m.control && m.shift {
+            if let Some(Menu::Find(id)) = self.menu {
+                self.copy_search(id, desk, cx);
+            }
+            return;
+        }
+        if all {
+            let n = self.history.found.kept.max(1);
+            match key {
+                "enter" => self.accept_history(desk, cx),
+                "up" => self.choice = (self.choice + n - 1) % n,
+                "down" => self.choice = (self.choice + 1) % n,
+                "pageup" => self.choice = self.choice.saturating_sub(6),
+                "pagedown" => self.choice = (self.choice + 6).min(n - 1),
+                "tab" => self.choice = (self.choice + if m.shift { n - 1 } else { 1 }) % n,
+                _ => self.edit_query(k, desk, cx),
+            }
+        } else if matches!(key, "up" | "down" | "enter") || (key == "g" && m.control) {
+            self.step_search(key == "up" || m.shift, desk);
+        } else {
+            self.edit_query(k, desk, cx);
+        }
+    }
+
+    fn edit_query(&mut self, k: &Keystroke, desk: &mut Workspace, cx: &App) {
+        let before = self.edit.value().to_owned();
+        self.edit.edit(k, cx);
+        if before != self.edit.value() {
+            self.update_search(desk);
+        }
+    }
+}
+
+impl View {
+    pub(super) fn draw_search(&mut self, desk: &Workspace, p: &mut Paint) {
+        let all = self.menu == Some(Menu::History);
+        let t = p.theme;
+        let area = self.size.inset(12.);
+        let field_h = if all { 50. } else { 42. };
+        let line_h = 42.;
+        let results = self.history.found.kept;
+        let available = ((area.h * 0.8 - field_h - 12.) / line_h)
+            .floor()
+            .clamp(1., 8.) as usize;
+        let count = results.clamp(1, available);
+        self.choice = self.choice.min(results.saturating_sub(1));
+        self.menu_len = results;
+        let rect = if all {
+            let mut rect = area.center(568., field_h + 7. + count as f32 * line_h);
+            rect.y = (self.size.h * 0.15).min(136.);
+            rect
+        } else {
+            let height = if self.history.error.is_some() {
+                field_h + 27.
+            } else {
+                field_h
+            };
+            Rect::new(area.right() - 420., area.y + 44., 420., height)
+        }
+        .clamp_inside(area);
+        let pose = self.motion.animate(
+            Key::Menu,
+            Pose::new(rect.scaled(0.98).offset(0., -5.), 0., 1.),
+            Pose::new(rect, 1., 1.),
+            145.,
+        );
+        let r = pose.rect.rounded();
+        self.hit(Target::Dismiss, self.size);
+        self.hit(Target::Menu, r);
+        if all {
+            p.alpha = pose.alpha * 0.31;
+            p.round(self.size, 0., 0x020409);
+        }
+        p.alpha = pose.alpha;
+        p.shadow(r, 9., 22., 0.32);
+        p.panel(r, 9., t.panel(), Some(t.ink(0.16)));
+        let row = Rect::new(r.x + 8., r.y, r.w - 16., field_h);
+        let mut end = row.right();
+        p.icon(
+            Icon::Search,
+            Rect::new(row.x, row.y, 26., row.h),
+            16.,
+            t.ink(0.7),
+        );
+        let mut button = |view: &mut View, target, icon, on| {
+            end -= 28.;
+            let b = Rect::new(end, row.cy() - 13., 26., 26.);
+            let ink = if on { t.accent } else { t.ink(0.79) };
+            if on || view.hover == Some(target) {
+                p.round(
+                    b,
+                    5.,
+                    if on {
+                        mix(t.panel(), t.accent, 0.17)
+                    } else {
+                        t.ink(0.11)
+                    },
+                );
+            }
+            if let Some(icon) = icon {
+                p.icon(icon, b, 16., ink);
+            } else {
+                p.centered(b, ".*", 15., W::SEMIBOLD, ink);
+            }
+            view.hit(target, b);
+        };
+        if !all {
+            button(self, Target::FindNext(false), Some(Icon::Down), false);
+            button(self, Target::FindNext(true), Some(Icon::Up), false);
+        }
+        if self.single.is_none() {
+            button(self, Target::SearchScope, Some(Icon::Grid), all);
+        }
+        button(self, Target::Regex, None, self.history.regex);
+        if !self.edit.value().is_empty() && self.history.error.is_none() {
+            let status = if self.history.pending() {
+                "…".to_owned()
+            } else if results == 0 {
+                "No matches".to_owned()
+            } else if all {
+                let total = self.history.found.total;
+                if total > results {
+                    format!("{results} of {total}")
+                } else if total == 1 {
+                    "1 match".into()
+                } else {
+                    format!("{total} matches")
+                }
+            } else {
+                let total = self.history.found.total;
+                format!("{} / {total}", total.saturating_sub(self.history.cursor))
+            };
+            let width = p.measure(&status, 12., W::MEDIUM).ceil() + 3.;
+            if end - width > row.x + 86. {
+                end -= width + 8.;
+                p.text(
+                    Rect::new(end, row.y, width, row.h),
+                    &status,
+                    12.,
+                    W::MEDIUM,
+                    t.ink(0.66),
+                );
+            }
+        }
+        let placeholder = if all {
+            "Find in all terminals"
+        } else {
+            "Find in terminal"
+        };
+        self.ime.field = Some(self.edit.draw(
+            p,
+            Rect::new(row.x + 29., row.y, end - row.x - 36., row.h),
+            placeholder,
+        ));
+        let y = row.bottom();
+        if let Some(error) = &self.history.error {
+            let message = Rect::new(row.x + 7., y - 3., row.w - 14., r.bottom() - y - 3.);
+            p.text(message, error, 12., W::MEDIUM, t.ansi[1]);
+        } else if all {
+            p.round(Rect::new(r.x, y - 2., r.w, 1.), 0., t.ink(0.11));
+            if results == 0 {
+                let hint = if self.history.pending() {
+                    "Searching scrollback…".into()
+                } else if self.edit.value().is_empty() {
+                    format!(
+                        "{} terminals    ·    Alt R   Regular expression    ·    Alt A   Current terminal",
+                        desk.terms.len()
+                    )
+                } else {
+                    "No matching output".to_owned()
+                };
+                p.centered(
+                    Rect::new(row.x + 7., y + 2., row.w - 14., line_h),
+                    &hint,
+                    12.,
+                    W::NORMAL,
+                    t.ink(0.68),
+                );
+            } else {
+                let start = self.choice.saturating_sub(count - 1);
+                let result_row = |i: usize| {
+                    Rect::new(row.x, y + 2. + line_h * (i - start) as f32, row.w, line_h)
+                };
+                let goal = result_row(self.choice);
+                let hi = self.motion.rect(Key::Choice, goal, goal, 105.);
+                p.clip(r.inset(2.), |p| {
+                    p.round(hi, 5., mix(t.panel(), t.accent, 0.15));
+                    for i in start..start + count {
+                        let Some((id, _, hit)) = self.history.found.at(i) else {
+                            break;
+                        };
+                        let b = result_row(i);
+                        if !desk.terms.contains_key(&id) {
+                            continue;
+                        }
+                        let caption = desk.caption(id);
+                        let ink = if i == self.choice {
+                            t.accent
+                        } else {
+                            t.ink(0.67)
+                        };
+                        p.number(Rect::new(b.x + 3., b.y, 28., b.h), &caption.number, ink);
+                        let name_w = (b.w * 0.24).min(115.);
+                        p.text(
+                            Rect::new(b.x + 35., b.y, name_w, b.h),
+                            &caption.title,
+                            13.,
+                            W::MEDIUM,
+                            t.text(),
+                        );
+                        let code = Rect::new(b.x + name_w + 48., b.y, b.w - name_w - 58., b.h);
+                        snippet(p, code, hit);
+                        self.hit(Target::MenuItem(i), b);
+                    }
+                });
+            }
+        }
+        p.alpha = 1.;
+    }
+}
+
+fn snippet(p: &mut Paint, bounds: Rect, hit: &Match) {
+    let t = p.theme;
+    let before = &hit.snippet[..hit.highlight.start];
+    let needle = &hit.snippet[hit.highlight.clone()];
+    let lead = p.measure(before, 13., W::NORMAL);
+    let width = p.measure(needle, 13., W::NORMAL);
+    let shift = (lead - (bounds.w - width - 8.).clamp(0., bounds.w * 0.42)).max(0.);
+    let x = bounds.x - shift;
+    p.clip(bounds, |p| {
+        p.round(
+            Rect::new(x + lead - 1., bounds.cy() - 9., width + 2., 18.),
+            2.,
+            mix(t.panel(), t.accent, 0.28),
+        );
+        p.text(
+            Rect::new(x, bounds.y, bounds.w + shift, bounds.h),
+            &hit.snippet,
+            13.,
+            W::NORMAL,
+            t.ink(0.92),
+        );
+    });
+}

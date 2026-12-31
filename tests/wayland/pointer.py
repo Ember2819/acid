@@ -1,0 +1,764 @@
+"""Pointer tests for Multi Term on native Wayland.
+
+A virtual mouse (pointer.c, built for each run in the private directory) clicks,
+drags and scrolls inside the private headless Sway of harness.py. As in suite.py,
+the checks are on shell identity, kernel terminal sizes, bytes received by
+programs, the clipboard and the compositor's windows, never on pixels.
+
+Where to click follows from src/view/draw.rs and tabs.rs. Points are chosen well
+inside their targets, so small changes to the design don't matter.
+"""
+import fcntl
+import os
+import re
+import secrets
+import shutil
+import struct
+import subprocess
+import sys
+import termios
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import suite
+from harness import HERE, Failure, check, equal
+
+TESTS = []
+BUILD_TOOLS = ("gcc", "pkg-config", "wayland-scanner")
+PROTOCOL = HERE / "wlr-virtual-pointer-unstable-v1.xml"
+SCREEN = (1400, 900)  # As in harness.SWAY_CONFIG.
+LEFT, MIDDLE, RIGHT = range(3)
+DOUBLE_CLICK = 0.4  # GPUI's limit.
+
+# Geometry of the main window, which fills the screen.
+W, H = SCREEN
+BAR, HEADER, GAP = 44, 34, 5
+SPLIT_BUTTON = (W - 104, 22)
+OVERVIEW_BUTTON = (W - 70, 22)
+TAB_START, TAB_WIDTH = 165, 194
+# The centers of four overview tiles, in reading order.
+TILES = [(W * x, H * y) for y in (0.29, 0.72) for x in (0.27, 0.73)]
+
+
+def test(function):
+    TESTS.append(function)
+    return function
+
+
+def tab(number):
+    """In a tab's title, away from the menu button that appears at its right."""
+    return TAB_START + TAB_WIDTH * (number - 0.6), 22
+
+
+def new_tab_button(tabs):
+    return TAB_START + TAB_WIDTH * tabs + 21, 22
+
+
+def near(actual, expected, what, by=1):
+    check(abs(actual - expected) <= by, f"{what}: expected about {expected}, got {actual}")
+
+
+def cpu_time(pid):
+    """Milliseconds that a process has run, or was ready to, in all its threads."""
+    total = 0
+    for task in Path(f"/proc/{pid}/task").glob("*/schedstat"):
+        try:
+            ran, waited, _ = task.read_text().split()
+        except OSError:  # The thread has just ended.
+            continue
+        total += int(ran) + int(waited)
+    return total / 1e6
+
+
+def settle(desk, limit=None):
+    """Wait until the app is idle, having drawn the effects of earlier events.
+
+    A click goes to what was last drawn, and before a resized window is drawn Sway
+    has nothing to click there. An idle app uses almost no time, so this also works
+    on a busy computer, where fixed delays would not. With a `limit` in seconds,
+    don't wait longer than that.
+    """
+    pids = [app.process.pid for app in desk.apps]
+
+    def idle():
+        before = [cpu_time(pid) for pid in pids]
+        time.sleep(0.03)
+        return all(cpu_time(pid) - b < 0.5 for pid, b in zip(pids, before))
+
+    time.sleep(0.02)
+    end = time.monotonic() + (limit or desk.timeout)
+    desk.until("the app to be idle", lambda: (idle() and idle()) or (limit and time.monotonic() > end))
+
+
+class Mouse:
+    def __init__(self, desk):
+        missing = [t for t in BUILD_TOOLS if not shutil.which(t, path=desk.env["PATH"])]
+        if missing:
+            raise SystemExit(f"Missing required programs: {', '.join(missing)}")
+        self.desk = desk
+        build = desk.root / "pointer-build"
+        build.mkdir(mode=0o700)
+        desk.run(["wayland-scanner", "client-header", PROTOCOL, build / "virtual-pointer.h"])
+        desk.run(["wayland-scanner", "private-code", PROTOCOL, build / "protocol.c"])
+        flags = desk.run(["pkg-config", "--cflags", "--libs", "wayland-client"]).decode().split()
+        program = build / "pointer"
+        desk.run(["gcc", "-O1", "-I", build, "-o", program, HERE / "pointer.c", build / "protocol.c", *flags])
+        with open(desk.root / "pointer.log", "wb") as log:
+            self.process = subprocess.Popen(
+                [program, desk.display, str(desk.sway), str(W), str(H)],
+                env=desk.env, cwd=build, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=log, text=True, start_new_session=True,
+            )
+        desk.started.append(self.process)
+        self.down = set()
+        self.last = (0, 0, 0)  # When and where the last click was.
+        self._answer("start")
+
+    def _answer(self, command):
+        if self.process.stdout.readline() != "ok\n":
+            raise RuntimeError(f"The virtual pointer failed at '{command}': {self.desk.log('pointer.log')}")
+
+    def send(self, command):
+        self.process.stdin.write(command + "\n")
+        self.process.stdin.flush()
+        self._answer(command)
+
+    def move(self, x, y):
+        self.send(f"move {round(x)} {round(y)}")
+
+    def burst(self, *points):
+        """Move through all points faster than the app can draw."""
+        self.process.stdin.write("".join(f"move {round(x)} {round(y)}\n" for x, y in points))
+        self.process.stdin.flush()
+        for _ in points:
+            self._answer("burst")
+
+    def press(self, button=LEFT):
+        self.down.add(button)
+        self.send(f"down {button}")
+
+    def release(self, button=LEFT):
+        self.down.discard(button)
+        self.send(f"up {button}")
+
+    def reset(self):
+        for button in list(self.down):
+            self.release(button)
+        self.move(W / 2, H - 2)
+
+    def _aim(self, x, y):
+        """Go there, let hover effects appear, and never extend an earlier click."""
+        self.move(x, y)
+        when, *where = self.last
+        settle(self.desk)
+        if max(abs(x - where[0]), abs(y - where[1])) < 8:
+            time.sleep(max(0, when + DOUBLE_CLICK + 0.05 - time.monotonic()))
+
+    def click(self, x, y, button=LEFT, count=1):
+        """Click `count` times, at a pace that lets the app draw after each click."""
+        self._aim(x, y)
+        for i in range(count):
+            pressed = time.monotonic()
+            self.press(button)
+            time.sleep(0.03)
+            self.release(button)
+            if i < count - 1:
+                settle(self.desk, limit=0.2)
+                check(time.monotonic() - pressed < DOUBLE_CLICK - 0.03, "This computer is too busy for a double click")
+        settle(self.desk)
+        self.last = (time.monotonic(), x, y)
+
+    @contextmanager
+    def dragging(self, start, end, slowly=False):
+        """Hold the left button from `start` to `end` and release it at the end."""
+        self._aim(*start)
+        self.press()
+        settle(self.desk)
+        for i in range(1, 9):
+            self.move(*(a + (b - a) * i / 8 for a, b in zip(start, end)))
+            if slowly:
+                settle(self.desk)
+            else:
+                time.sleep(0.008)
+        settle(self.desk)
+        yield
+        self.release()
+        self.last = (time.monotonic(), *end)
+        settle(self.desk)
+
+    def drag(self, start, end, slowly=False):
+        with self.dragging(start, end, slowly):
+            pass
+
+    def wheel(self, notches):
+        """Turn the wheel. Positive is down."""
+        for _ in range(abs(notches)):
+            self.send(f"wheel {1 if notches > 0 else -1}")
+            time.sleep(0.01)
+        settle(self.desk)
+
+
+def start(desk, *args, settings=""):
+    """The app, its mouse, and its first shells. Animations are off by default."""
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text(settings or 'motion = "off"\n')
+    # The app must find a pointer when it starts, as on a real desktop.
+    if not hasattr(desk, "mouse"):
+        desk.mouse = Mouse(desk)
+    desk.mouse.reset()
+    app = desk.app(*args)
+    shells = app.launch()
+    window = app.main()["rect"]
+    equal((window["x"], window["y"], window["width"], window["height"]), (0, 0, W, H), "Main window")
+    # The window opens smaller, and Sway then makes it fill the screen.
+    desk.until(
+        "the terminal to fill the window",
+        lambda: abs(shells[0].size()[0] - (W - 32) / cell(shells[0])[0]) <= 1.1,
+    )
+    settle(desk)
+    return app, desk.mouse, shells
+
+
+def cell(shell):
+    """The size of a terminal cell in pixels, as reported to programs."""
+    fd = os.open(f"/proc/{shell.pid}/fd/0", os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        data = fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8))
+    finally:
+        os.close(fd)
+    rows, columns, width, height = struct.unpack("4H", data)
+    check(width >= columns and height >= rows, f"No pixel size reported for {shell}")
+    return width / columns, height / rows
+
+
+def at(shell, column, row, part=0.5):
+    """A point in a zero-based cell of a terminal that has a tab to itself."""
+    width, height = cell(shell)
+    return 16 + (column + part) * width, BAR + 12 + (row + 0.5) * height
+
+
+def primary(desk):
+    out = desk.run([desk.tools["wl-paste"], "--primary", "--no-newline"], ok=(0, 1))
+    return out.decode(errors="replace")
+
+
+def copied(app):
+    """Copy the selection and return it."""
+    marker = secrets.token_hex(4)
+    app.desk.copy(marker)
+    app.press("ctrl+shift+c")
+    return app.desk.until("text to be copied", lambda: (t := app.desk.clipboard()) != marker and t)
+
+
+def show(app, text):
+    """Clear the screen and print lines at its top."""
+    name = f"shown-{secrets.token_hex(3)}"
+    (app.dir / "text").write_text(text)
+    app.run(f"printf '\\e[H\\e[2J\\e[3J'; cat $MT_DIR/text; : > $MT_DIR/{name}")
+    app.desk.until("text to be printed", lambda: app.file(name) is not None)
+    settle(app.desk)
+
+
+CAPTURE = r"""
+# capture NAME ON OFF: record what the terminal sends until Ctrl+C.
+saved=$(stty -g)
+trap : INT
+stty -icanon -echo
+# The reply to the status request proves that the modes before it are set.
+printf "$2\e[5n"
+IFS= read -r -d n
+cat > "$MT_DIR/$1"
+printf "$3"
+stty "$saved"
+"""
+
+
+class Capture:
+    def __init__(self, app, on="", off=""):
+        self.app = app
+        self.name = f"input-{secrets.token_hex(3)}"
+        (app.dir / "capture").write_text(CAPTURE)
+        app.run(f"bash $MT_DIR/capture {self.name} '{on}' '{off}'")
+        app.desk.until("the recording program", lambda: app.file(self.name) is not None)
+        settle(app.desk)
+
+    def read(self):
+        return self.app.file(self.name)
+
+    def expect(self, text, what):
+        try:
+            self.app.desk.until(what, lambda: len(self.read()) >= len(text), timeout=4)
+        except Failure:
+            pass
+        settle(self.app.desk)
+        equal(self.read(), text, what)
+
+    def stop(self):
+        self.app.press("ctrl+c")
+
+
+@contextmanager
+def holding(desk, modifier):
+    """Hold a modifier down. Everything inside must take less than two seconds."""
+    began = time.monotonic()
+    keys = desk.spawn([desk.tools["wtype"], "-M", modifier, "-s", "2300", "-m", modifier])
+    time.sleep(0.3)
+    yield
+    check(time.monotonic() - began < 2.2, f"This computer is too slow to hold {modifier} for this test")
+    keys.wait(desk.timeout)
+
+
+# Tests -----------------------------------------------------------------------
+
+
+@test
+def click_tabs_and_type(desk):
+    """Clicking a tab gives its shell the keyboard. + opens and middle click closes one."""
+    app, mouse, [one, two] = start(desk, "--tabs", "2")
+    mouse.click(*tab(2))
+    app.wait_selected(two)
+    app.run("MARK=two")
+    mouse.click(*tab(1))
+    app.expect_shell(one, "", "after clicking tab 1")
+    mouse.click(*tab(2))
+    app.expect_shell(two, "two", "after clicking tab 2")
+
+    mouse.click(*new_tab_button(2))
+    three = app.wait_shells(3)[2]
+    app.expect_shell(three, where="after clicking +")
+
+    # A click inside the terminal must not disturb what is being typed.
+    app.type("rec cli")
+    mouse.click(*at(three, 30, 10))
+    app.type("cked", enter=True)
+    check(f"pid={three.pid}\n" in app.wait_file("rec-clicked"), "Typing went to another shell")
+
+    mouse.click(*tab(2), MIDDLE)
+    equal(app.wait_shells(2), [one, three], "Shells left after a middle click on tab 2")
+    mouse.click(*tab(2))
+    app.expect_shell(three, where="in the renumbered tab 2")
+
+
+@test
+def drag_tabs_to_reorder(desk):
+    """Dragging a tab along the bar changes only the order of tabs."""
+    app, mouse, [one, two, three] = start(desk, "--tabs", "3")
+    app.run("MARK=one")
+    mouse.drag(tab(1), tab(3), slowly=True)
+    app.expect_shell(one, "one", "after dragging its tab")
+    for number, shell in enumerate((two, three, one), 1):
+        app.press(f"alt+{number}")
+        app.expect_shell(shell, where=f"in tab {number} after the drag")
+    equal(app.shells(), [one, two, three], "Running shells")
+
+
+@test
+def drag_tab_with_a_fast_mouse(desk):
+    """Several motion events per frame, usual for a mouse, also leave a tab where it is dropped."""
+    app, mouse, [one, two, three] = start(desk, "--tabs", "3")
+    # A redraw can still fall between two events and hide a mistake, so try often.
+    for attempt in range(1, 5):
+        for source, target, neighbor in ((1, 3, three), (3, 1, two)):
+            x, y = tab(target)
+            with mouse.dragging(tab(source), tab(source)):
+                mouse.burst((x, y), (x + 1, y))
+            app.press("alt+2")
+            settle(desk)
+            title = app.main()["name"].split()[0]
+            equal(title, f"pane-{neighbor.pane}",
+                  f"Middle tab after dragging tab {source} to {target} (attempt {attempt})")
+            mouse.click(*tab(target))
+            app.wait_selected(one)
+
+
+@test
+def drag_tab_out_and_dock(desk):
+    """A tab dragged below the bar floats in its own window until docked."""
+    app, mouse, [one, two] = start(desk, "--tabs", "2")
+    mouse.click(*tab(2))
+    app.run("MARK=floated")
+    docked = two.size()
+    x, y = tab(2)
+    mouse.drag((x, y), (x, y + 200))
+    window = app.wait_floating()
+    app.wait_selected(two)
+    desk.until("the terminal to fit its window", lambda: two.size() != docked)
+    app.expect_shell(two, "floated", "in the floating window")
+
+    r = window["rect"]
+    mouse.click(r["x"] + r["width"] - 22, r["y"] + 19)  # Its dock button.
+    desk.until("the floating window to close", lambda: not app.floating())
+    app.wait_main()
+    app.expect_shell(two, "floated", "after docking")
+    desk.until("the docked terminal to regain its size", lambda: two.size() == docked)
+    mouse.click(*tab(1))
+    app.expect_shell(one, where="in the other tab")
+
+
+@test
+def click_panes_and_drag_divider(desk):
+    """Clicks choose a pane, and the divider follows the pointer."""
+    app, mouse, [left] = start(desk)
+    app.run("MARK=left")
+    mouse.click(*SPLIT_BUTTON)
+    right = app.wait_shells(2)[1]
+    app.expect_shell(right, "", "after clicking the split button")
+    mouse.click(W * 0.25, H * 0.6)
+    app.expect_shell(left, "left", "after clicking the left pane")
+    mouse.click(W * 0.75, H * 0.6)
+    app.expect_shell(right, "", "after clicking the right pane")
+    width, _ = cell(left)
+    rows = left.size()[1]
+    middle = W / 2
+
+    def expect(x):
+        """Both terminals fill their side of a divider centered at `x`."""
+        for shell, space in ((left, x), (right, W - x)):
+            columns = (space - GAP / 2 - 24) / width
+            desk.until(
+                f"{shell} to have about {columns:.0f} columns, not {shell.size()[0]}",
+                lambda s=shell, c=columns: abs(s.size()[0] - c) <= 1.1,
+            )
+            equal(shell.size()[1], rows, f"Rows of {shell}")
+
+    expect(middle)
+    with mouse.dragging((middle, H * 0.5), (980, H * 0.7)):
+        expect(980)  # Already before the button is released.
+    expect(980)
+    mouse.move(500, H * 0.5)
+    settle(desk)
+    expect(980)  # Released: moving on has no effect.
+    app.expect_shell(right, "", "after dragging the divider")
+
+    mouse.click(980, H * 0.5, count=2)
+    expect(middle)
+
+    # A pane's header zooms it on a double click, and restores it on another.
+    split = left.size()
+    mouse.click(W * 0.3, BAR + HEADER / 2, count=2)
+    desk.until("the pane to be zoomed", lambda: left.size()[0] > split[0] * 1.9)
+    app.expect_shell(left, "left", "while zoomed")
+    mouse.click(W * 0.3, BAR + HEADER / 2, count=2)
+    desk.until("the split to return", lambda: left.size() == split)
+
+
+@test
+def drag_pane_to_a_new_split(desk):
+    """A pane's header can be dragged to another side, a tab, or +. Escape cancels."""
+    app, mouse, [one] = start(desk)
+    full = one.size()
+    mouse.click(*SPLIT_BUTTON)
+    two = app.wait_shells(2)[1]
+    app.wait_selected(two)
+    app.run("MARK=dragged")
+    header = (W * 0.65, BAR + HEADER / 2)
+    below = (W * 0.25, H - 45)  # Near the bottom of the left pane.
+    desk.until("columns to be shared", lambda: one.size()[0] < full[0] * 0.6)
+    columns = [one.size(), two.size()]
+
+    with mouse.dragging(header, below):
+        app.press("Escape")
+        settle(desk)
+    app.expect_shell(two, "dragged", "after cancelling with Escape")
+    equal([one.size(), two.size()], columns, "Sizes after a cancelled drag")
+
+    mouse.drag(header, below)
+    desk.until(
+        f"panes stacked at full width, not {columns}",
+        lambda: all(s.size()[0] >= full[0] - 1 and s.size()[1] < full[1] * 0.55 for s in (one, two)),
+    )
+    app.expect_shell(two, "dragged", "after moving below")
+    mouse.click(W / 2, H * 0.3)
+    app.expect_shell(one, "", "in the upper half")
+    mouse.click(W / 2, H * 0.8)
+    app.expect_shell(two, "dragged", "in the lower half")
+
+    lower_header = (W * 0.5, BAR + (H - BAR) / 2 + GAP / 2 + HEADER / 2)
+    mouse.drag(lower_header, new_tab_button(1))
+    desk.until("each pane to fill its own tab", lambda: two.size() == full)
+    app.expect_shell(two, "dragged", "in its new tab")
+    mouse.click(*tab(1))
+    app.expect_shell(one, "", "in the tab it left")
+    desk.until("the other pane to fill its tab", lambda: one.size() == full)
+
+    # Split tab 1, then drop the new pane on tab 2.
+    mouse.click(*SPLIT_BUTTON)
+    three = app.wait_shells(3)[2]
+    app.wait_selected(three)
+    mouse.drag(header, tab(2))
+    app.expect_shell(three, "", "after joining tab 2")
+    desk.until("tab 2 to be shared", lambda: all(s.size()[0] < full[0] * 0.6 for s in (two, three)))
+    mouse.click(W * 0.25, H * 0.6)
+    app.expect_shell(two, "dragged", "beside the pane that joined it")
+    equal(app.shells(), [one, two, three], "Running shells")
+
+
+@test
+def click_overview_and_lift(desk):
+    """A click enlarges exactly the clicked terminal, and only that one is resized."""
+    app, mouse, shells = start(desk, "--tabs", "4")
+    for number in (2, 3, 4, 1):
+        mouse.click(*tab(number))
+        app.wait_selected(shells[number - 1])
+    desk.until("all tabs to have the same size", lambda: len({s.size() for s in shells}) == 1)
+    full = shells[0].size()
+
+    mouse.click(*OVERVIEW_BUTTON)
+    for index in (2, 1, 3):
+        shell = shells[index]
+        mouse.click(*TILES[index])
+        app.wait_selected(shell)
+        desk.until(f"{shell} to be enlarged", lambda: shell.size() < full)
+        app.run(f"MARK=lifted{index}")
+        app.expect_shell(shell, f"lifted{index}", "while enlarged")
+        equal(shells[0].size(), full, "Size of a terminal behind it")
+        mouse.click(W / 2, H - 30)  # Outside: back to the overview.
+    app.type("rec leaked")  # Filters terminals. Must not reach a shell.
+    app.press("Escape")
+    app.wait_selected(shells[3])
+    check(app.file("rec-leaked") is None, "Text typed in the overview ran in a shell")
+
+    with holding(desk, "ctrl"):
+        mouse.click(*TILES[1])
+    app.expect_shell(shells[1], "lifted1", "after Ctrl+click opened its tab")
+    desk.until("it to regain its size", lambda: shells[1].size() == full)
+    equal(app.shells(), shells, "Running shells")
+
+
+@test
+def double_click_opens_from_overview(desk):
+    """Double-clicking a terminal in the overview opens its tab."""
+    app, mouse, shells = start(desk, "--tabs", "4")
+    mouse.click(*tab(3))
+    app.wait_selected(shells[2])
+    full = shells[2].size()
+    mouse.click(*OVERVIEW_BUTTON)
+    mouse.click(*TILES[2], count=2)
+    app.expect_shell(shells[2], where="after a double click")
+    size = shells[2].size()
+    check(size == full, f"The terminal has {size} cells instead of its tab's {full}, so it is only enlarged")
+
+
+@test
+def drag_and_resize_lifted_terminal(desk):
+    """A lifted terminal moves by its header without resizing, and resizes by its corner."""
+    app, mouse, [one, two] = start(desk, "--tabs", "2")
+    mouse.click(*OVERVIEW_BUTTON)
+    mouse.click(W * 0.27, H * 0.5)
+    app.wait_selected(one)
+    app.run("MARK=lifted")
+    app.expect_shell(one, "lifted", "while enlarged")
+    width, height = cell(one)
+    # View::lift centers it at 76% of the window.
+    x, y = W * 0.12, H * 0.12
+    right, bottom = W - x, H - y
+    desk.until("it to have its enlarged size", lambda: abs(one.size()[0] - (right - x - 32) / width) <= 1.1)
+    lifted = one.size()
+
+    mouse.drag((x + 400, y + 19), (x + 300, y - 41))
+    app.expect_shell(one, "lifted", "after moving it")
+    equal(one.size(), lifted, "Size after moving it")
+    right, bottom = right - 100, bottom - 60
+
+    # That the corner is found here shows that it did move.
+    def smaller():
+        columns, rows = one.size()
+        return abs(columns - lifted[0] + 300 / width) <= 1.1 and abs(rows - lifted[1] + 200 / height) <= 1.1
+
+    with mouse.dragging((right - 12, bottom - 12), (right - 312, bottom - 212)):
+        desk.until("the size to follow the pointer", smaller)
+    app.expect_shell(one, "lifted", "after dragging the corner")
+    check(smaller(), f"Releasing the corner changed the size to {one.size()}")
+    app.expect_shell(one, "lifted", "after resizing it")
+
+    mouse.click(right - 300 - 78, y - 60 + 19)  # The zoom button in its header.
+    desk.until("it to open in its tab", lambda: one.size()[0] > lifted[0])
+    app.expect_shell(one, "lifted", "in its tab")
+    mouse.click(*tab(2))
+    app.expect_shell(two, "", "in the other tab")
+
+
+@test
+def drag_tile_into_split(desk):
+    """In the overview, dropping a tile on another's edge puts both in one tab."""
+    app, mouse, shells = start(desk, "--tabs", "4")
+    one, two, three, four = shells
+    full = one.size()
+    mouse.click(*tab(4))
+    app.run("MARK=four")
+    app.expect_shell(four, "four")
+    mouse.click(*OVERVIEW_BUTTON)
+    mouse.drag(TILES[3], (W * 0.085, TILES[0][1]))
+    app.wait_selected(four)
+    app.press("Return")
+    app.expect_shell(four, "four", "after opening it")
+    desk.until("both to share the tab", lambda: all(s.size()[0] < full[0] * 0.6 for s in (one, four)))
+    mouse.click(W * 0.75, H * 0.6)
+    app.expect_shell(one, "", "on the right")
+    mouse.click(W * 0.25, H * 0.6)
+    app.expect_shell(four, "four", "on the left, where it was dropped")
+    # Its own tab is gone, so the others are now tabs 2 and 3.
+    for number, shell in ((2, two), (3, three)):
+        mouse.click(*tab(number))
+        app.expect_shell(shell, "", f"in tab {number}")
+    equal(app.shells(), shells, "Running shells")
+
+
+@test
+def select_copy_and_middle_click_paste(desk):
+    """Dragging, double and triple clicks select text exactly. Nothing is typed by it."""
+    app, mouse, [shell] = start(desk)
+    show(app, "alpha bravo charlie\nrec middle\n")
+    desk.copy("untouched")
+    mouse.drag(at(shell, 6, 0, 0.2), at(shell, 10, 0, 0.8))
+    desk.until("the primary selection", lambda: primary(desk) == "bravo")
+    equal(desk.clipboard(), "untouched", "Clipboard after only selecting")
+    equal(copied(app), "bravo", "Text dragged over")
+    mouse.drag(at(shell, 10, 0, 0.8), at(shell, 6, 0, 0.2))
+    equal(copied(app), "bravo", "Text dragged over backwards")
+    mouse.click(*at(shell, 15, 0), count=2)
+    equal(copied(app), "charlie", "Double-clicked word")
+    mouse.drag(at(shell, 6, 0, 0.2), at(shell, 2, 1, 0.8))
+    equal(copied(app), "bravo charlie\nrec", "Text dragged over two lines")
+    mouse.click(*at(shell, 4, 1), count=3)
+    equal(copied(app).rstrip("\n"), "rec middle", "Triple-clicked line")
+
+    mouse.drag(at(shell, 0, 1, 0.2), at(shell, 9, 1, 0.8))
+    desk.until("the primary selection", lambda: primary(desk) == "rec middle")
+    mouse.click(*at(shell, 40, 12), MIDDLE)
+    time.sleep(0.3)
+    check(app.file("rec-middle") is None, "Pasting ran a command without Enter")
+    app.press("Return")
+    check(f"pid={shell.pid}\n" in app.wait_file("rec-middle"), "The paste reached another shell")
+
+
+@test
+def wheel_scrolls_history(desk):
+    """At a prompt, the wheel moves through history and typing returns to the end."""
+    app, mouse, [shell] = start(desk)
+    show(app, "".join(f"{n}\n" for n in range(1, 501)))
+
+    def line():
+        """The number shown in the fifth row."""
+        mouse.click(*at(shell, 0, 4), count=3)
+        return int(copied(app))
+
+    bottom = line()
+    mouse.wheel(-3)
+    up = line()
+    check(up < bottom, f"Scrolling up moved from line {bottom} to {up}")
+    mouse.wheel(-3)
+    # A notch need not be a whole number of lines. The rest counts later.
+    near(line() - up, up - bottom, "Lines scrolled by the same movement")
+    mouse.wheel(3)
+    near(line(), up, "Line after scrolling back down")
+    mouse.wheel(-200)
+    equal(line(), 5, "Line at the start of the history")
+    mouse.wheel(3)
+    app.expect_shell(shell, where="after scrolling")
+    check(line() >= bottom, "Typing did not return to the end")
+
+
+@test
+def programs_receive_the_mouse(desk):
+    """A program that asks for the mouse gets every event in the right cell."""
+    app, mouse, [shell] = start(desk)
+    program = Capture(app, r"\e[?1002h\e[?1006h", r"\e[?1002l\e[?1006l")
+    mouse.click(*at(shell, 7, 3))
+    expected = "\x1b[<0;8;4M\x1b[<0;8;4m"
+    program.expect(expected, "Left click")
+    mouse.click(*at(shell, 20, 11), RIGHT)
+    expected += "\x1b[<2;21;12M\x1b[<2;21;12m"
+    program.expect(expected, "Right click")
+
+    mouse.move(*at(shell, 30, 5))
+    settle(desk)
+    mouse.press()
+    for column, row in ((31, 5), (32, 6)):
+        mouse.move(*at(shell, column, row))
+        settle(desk)
+    mouse.release()
+    expected += "\x1b[<0;31;6M\x1b[<32;32;6M\x1b[<32;33;7M\x1b[<0;33;7m"
+    program.expect(expected, "Drag")
+
+    for notches, button in ((-1, 64), (1, 65)):
+        before = program.read()
+        mouse.wheel(notches)
+        desk.until("wheel events", lambda: program.read() != before)
+        events = program.read()[len(before):]
+        check(re.fullmatch(rf"(\x1b\[<{button};33;7M)+", events), f"Wheel events: {events!r}")
+
+    # Shift selects text instead, without the program noticing.
+    before = program.read()
+    desk.copy("before")
+    with holding(desk, "shift"):
+        mouse.drag(at(shell, 0, 0, 0.2), at(shell, 0, 0, 0.8))
+    equal(program.read(), before, "Events during a drag with Shift")
+    equal(primary(desk), "$", "Text selected with Shift")
+
+    program.stop()
+    app.expect_shell(shell, where="after the program ended")
+    size = len(program.read())
+    mouse.click(*at(shell, 7, 3))
+    app.expect_shell(shell, where="after a click at the prompt")
+    equal(len(program.read()), size, "Input recorded after the program ended")
+
+
+@test
+def wheel_in_alternate_screen(desk):
+    """Full-screen programs without mouse support get arrow keys from the wheel."""
+    app, mouse, [shell] = start(desk)
+    plain = Capture(app)
+    mouse.move(*at(shell, 10, 10))
+    mouse.wheel(-2)
+    equal(plain.read(), "", "Input from the wheel on the normal screen")
+    plain.stop()
+
+    pager = Capture(app, r"\e[?1049h", r"\e[?1049l")
+    mouse.wheel(-1)
+    up = desk.until("arrow keys", pager.read)
+    check(re.fullmatch(r"(\x1b[O\[]A)+", up), f"Keys for the wheel turned up: {up!r}")
+    mouse.wheel(1)
+    down = desk.until("more arrow keys", lambda: pager.read()[len(up):])
+    check(re.fullmatch(r"(\x1b[O\[]B)+", down), f"Keys for the wheel turned down: {down!r}")
+    near(len(down) / 3, len(up) / 3, "Keys for the same movement down")
+    pager.stop()
+    app.expect_shell(shell, where="back on the normal screen")
+
+
+@test
+def pointer_with_animations(desk):
+    """With default motion, targets are where they should be once animations end."""
+    app, mouse, shells = start(desk, "--tabs", "4", settings="# Defaults\n")
+    full = shells[0].size()
+    mouse.click(*OVERVIEW_BUTTON)
+    settle(desk)
+    mouse.click(*TILES[3])
+    app.wait_selected(shells[3])
+    app.expect_shell(shells[3], where="while enlarged")
+    mouse.click(W / 2, H - 30)
+    settle(desk)
+    app.press("Escape")
+    app.wait_selected(shells[0])
+    settle(desk)
+    mouse.click(*SPLIT_BUTTON)
+    new = app.wait_shells(5)[4]
+    app.wait_selected(new)
+    settle(desk)
+    mouse.drag((W * 0.65, BAR + HEADER / 2), (W * 0.25, H - 45))
+    desk.until("panes to be stacked", lambda: new.size()[0] >= full[0] - 1)
+    app.expect_shell(new, where="after moving below")
+
+
+if __name__ == "__main__":
+    # Share the runner, its options and its failure reports with suite.py.
+    suite.TESTS[:] = TESTS
+    suite.__doc__ = __doc__
+    try:
+        sys.exit(suite.main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except RuntimeError as error:
+        sys.exit(f"Could not run the tests: {error}")

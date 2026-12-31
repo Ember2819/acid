@@ -1,0 +1,265 @@
+//! Small, searchable font and theme selectors contained in the settings drawer.
+use super::*;
+
+struct Entry {
+    label: String,
+    value: String,
+    palette: Option<Theme>,
+}
+
+pub(super) struct Picker {
+    field: Field,
+    entries: Vec<Entry>,
+    filter: menu::Editor,
+    visible: Vec<usize>,
+    index: usize,
+    selected: usize,
+}
+
+impl Picker {
+    pub(super) fn new(field: Field, desk: &Workspace, initial: &Settings) -> Self {
+        let (entries, current): (Vec<_>, _) = if field == Field::Theme {
+            let mut entries: Vec<_> = PRESETS
+                .iter()
+                .map(|p| Entry {
+                    label: p.name.into(),
+                    value: p.id.into(),
+                    palette: p.palette.or_else(|| Settings::default().palette().ok()),
+                })
+                .collect();
+            if !entries.iter().any(|e| e.value == initial.theme) {
+                entries.push(Entry {
+                    label: "Custom".to_owned(),
+                    value: initial.theme.clone(),
+                    palette: initial.palette().ok(),
+                });
+            }
+            (entries, desk.settings.theme.clone())
+        } else {
+            let mut names = desk.fonts.families.as_ref().clone();
+            if !initial.font.is_empty() && !names.contains(&initial.font) {
+                names.push(initial.font.clone());
+            }
+            (
+                names
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| Entry {
+                        value: if i == 0 { String::new() } else { name.clone() },
+                        label: name,
+                        palette: None,
+                    })
+                    .collect(),
+                desk.settings.font.clone(),
+            )
+        };
+        let index = entries.iter().position(|e| e.value == current).unwrap_or(0);
+        Self {
+            field,
+            visible: (0..entries.len()).collect(),
+            entries,
+            filter: menu::Editor::default(),
+            index,
+            selected: index,
+        }
+    }
+
+    fn next(&mut self, step: isize) {
+        let count = self.visible.len().max(1);
+        self.index = (self.index as isize + step).rem_euclid(count as isize) as usize;
+    }
+
+    fn edit(&mut self, k: &Keystroke, cx: &App) {
+        self.filter.edit(k, cx);
+        let query = self.filter.value().to_lowercase();
+        self.visible = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.label.to_lowercase().contains(&query).then_some(i))
+            .collect();
+        self.index = 0;
+    }
+}
+
+impl View {
+    fn picker(&mut self) -> Option<&mut Picker> {
+        self.preferences.as_mut()?.picker.as_mut()
+    }
+
+    pub(in crate::view) fn close_options(&mut self) {
+        if let Some(state) = &mut self.preferences {
+            state.picker = None;
+        }
+        self.hover = None;
+    }
+
+    pub(in crate::view) fn hover_option(&mut self, i: usize) {
+        if let Some(picker) = self.picker()
+            && i < picker.visible.len()
+        {
+            picker.index = i;
+        }
+    }
+
+    pub(in crate::view) fn select_option(
+        &mut self,
+        i: usize,
+        desk: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(picker) = self.picker() else { return };
+        let Some(&index) = picker.visible.get(i) else {
+            return;
+        };
+        let mut next = desk.settings.clone();
+        let value = picker.entries[index].value.clone();
+        match picker.field {
+            Field::Font => next.font = value,
+            Field::Theme => next.theme = value,
+            _ => return,
+        }
+        self.close_options();
+        self.preview_setting(next, desk, cx);
+    }
+
+    pub(super) fn option_key(
+        &mut self,
+        k: &Keystroke,
+        desk: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
+        let Some(picker) = self.picker() else {
+            return false;
+        };
+        let len = picker.visible.len();
+        match k.key.as_str() {
+            "escape" => self.close_options(),
+            "enter" => {
+                let i = picker.index;
+                self.select_option(i, desk, cx);
+            }
+            "up" => picker.next(-1),
+            "down" => picker.next(1),
+            "tab" => picker.next(if k.modifiers.shift { -1 } else { 1 }),
+            "pageup" => picker.index = picker.index.saturating_sub(6),
+            "pagedown" => picker.index = (picker.index + 6).min(len.saturating_sub(1)),
+            _ => picker.edit(k, cx),
+        }
+        true
+    }
+
+    pub(in crate::view) fn scroll_preferences(&mut self, delta: f32) {
+        if let Some(picker) = self.picker() {
+            picker.index = (picker.index as isize + delta.signum() as isize)
+                .clamp(0, picker.visible.len().saturating_sub(1) as isize)
+                as usize;
+        } else if let Some(prefs) = self.preferences.as_mut() {
+            prefs.offset = (prefs.offset + delta).max(0.);
+            prefs.reveal = false;
+        }
+    }
+
+    pub(super) fn draw_options(&mut self, area: Rect, below: f32, p: &mut Paint) {
+        let Some(picker) = self.preferences.as_ref().and_then(|s| s.picker.as_ref()) else {
+            return;
+        };
+        let t = p.theme;
+        let head = 44.;
+        let row = 32.;
+        let n = picker.visible.len();
+        let cap = (((area.h - head - 6.) / row).floor() as usize).clamp(1, 9);
+        let rows = n.clamp(1, cap);
+        let start = picker
+            .index
+            .saturating_sub(rows.saturating_sub(1))
+            .min(n.saturating_sub(rows));
+        let end =
+            Rect::new(area.x, below, area.w, head + rows as f32 * row + 6.).clamp_inside(area);
+        let pose = self.motion.animate(
+            Key::Options,
+            Pose::new(end.offset(0., -5.), 0., 1.),
+            Pose::new(end, 1., 1.),
+            125.,
+        );
+        let r = pose.rect.rounded();
+        p.alpha = pose.alpha;
+        p.shadow(r, 8., 15., 0.38);
+        p.panel(r, 8., t.panel(), Some(t.ink(0.19)));
+        let placeholder = if picker.field == Field::Font {
+            "Find a typeface"
+        } else {
+            "Find a theme"
+        };
+        p.icon(
+            Icon::Search,
+            Rect::new(r.x + 7., r.y, 24., head),
+            15.,
+            t.ink(0.72),
+        );
+        self.ime.field = Some(picker.filter.draw(
+            p,
+            Rect::new(r.x + 35., r.y, r.w - 49., head),
+            placeholder,
+        ));
+        p.round(Rect::new(r.x, r.y + head - 3., r.w, 1.), 0., t.ink(0.1));
+        let rect = |i| {
+            Rect::new(
+                r.x + 6.,
+                r.y + head + (i - start) as f32 * row,
+                r.w - 12.,
+                row,
+            )
+        };
+        let mut hits = vec![];
+        if n == 0 {
+            p.centered(rect(start), "No results", 13., W::NORMAL, t.ink(0.65));
+        } else {
+            let selected = rect(picker.index);
+            let highlight = self
+                .motion
+                .rect(Key::OptionsChoice, selected, selected, 95.);
+            p.round(highlight, 5., mix(t.panel(), t.accent, 0.14));
+            for i in start..start + rows {
+                let index = picker.visible[i];
+                let entry = &picker.entries[index];
+                let a = rect(i);
+                let mut width = a.w - 42.;
+                if let Some(palette) = entry.palette {
+                    width -= 126.;
+                    let strip = Rect::new(a.right() - 128., a.cy() - 10., 118., 20.);
+                    p.panel(strip, 4., palette.background, Some(t.ink(0.16)));
+                    for (i, &color) in palette.ansi[1..=6].iter().enumerate() {
+                        p.round(
+                            Rect::new(strip.x + 8. + i as f32 * 17.5, strip.y + 5., 14., 10.),
+                            2.,
+                            color,
+                        );
+                    }
+                }
+                p.text(
+                    Rect::new(a.x + 31., a.y, width, a.h),
+                    &entry.label,
+                    13.,
+                    W::MEDIUM,
+                    t.text(),
+                );
+                if index == picker.selected {
+                    p.icon(
+                        Icon::Check,
+                        Rect::new(a.x + 4., a.y, 24., a.h),
+                        15.,
+                        t.accent,
+                    );
+                }
+                hits.push((Target::Option(i), a));
+            }
+        }
+        self.hit(Target::CloseOptions, self.size);
+        self.hit(Target::Menu, r);
+        for (target, rect) in hits {
+            self.hit(target, rect);
+        }
+        p.alpha = 1.;
+    }
+}

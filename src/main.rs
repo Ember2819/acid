@@ -1,0 +1,45 @@
+mod bindings;
+mod blueprint;
+mod commands;
+mod copy_mode;
+mod display;
+mod icons;
+mod input;
+mod launch;
+mod layout;
+mod miniature;
+mod motion;
+mod paint;
+mod previews;
+mod sessions;
+mod settings;
+mod terminal;
+mod text_index;
+mod theme;
+mod view;
+mod workspace;
+
+use anyhow::{Result, ensure};
+use launch::{Instance, Options};
+use workspace::Workspace;
+
+fn main() -> Result<()> {
+    let Some(opts) = Options::parse()? else {
+        return Ok(());
+    };
+    let instance = launch::acquire(&opts)?;
+    if matches!(instance, Instance::Attached) {
+        return Ok(());
+    }
+    ensure!(
+        std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some(),
+        "Multi Term needs a Wayland or X11 display"
+    );
+    if matches!(instance, Instance::Owner(_)) {
+        // Closing the terminal that launched a session must not end it. Shells
+        // get the default action back when they are spawned.
+        // SAFETY: no handler is installed, and no other thread is running yet.
+        unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+    }
+    display::run(opts, instance)
+}

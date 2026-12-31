@@ -1,0 +1,438 @@
+//! Session ownership stays here, independent of the number of GPUI windows.
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    time::Duration,
+};
+
+use alacritty_terminal::{event::Event, term::ClipboardType};
+use anyhow::Result;
+use gpui::{AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, WindowId};
+
+use crate::{
+    bindings::Bindings,
+    launch::Options,
+    layout::{Axis, Id, Layout},
+    paint::{Fonts, Metrics},
+    previews::Previews,
+    settings::Settings,
+    terminal::{Notice, Size, Terminal, clean_label},
+    theme::Theme,
+};
+
+/// Position is the keyboard shortcut, independent of the lifetime of a PTY.
+pub struct Caption {
+    pub number: String,
+    pub title: String,
+    pub detail: String,
+}
+
+pub struct Workspace {
+    pub layout: Layout,
+    pub terms: HashMap<Id, Terminal>,
+    pub main: Option<AnyWindowHandle>,
+    pub detached: HashMap<Id, AnyWindowHandle>,
+    /// Windows requested but not created yet. `None` is the main window.
+    pub opening: HashSet<Option<Id>>,
+    /// Whether any window has opened yet.
+    pub opened: bool,
+    pub session: Option<crate::display::Session>,
+    pub fonts: Fonts,
+    pub font_size: f32,
+    pub theme: Theme,
+    pub settings: Settings,
+    pub bindings: Bindings,
+    pub editing: Option<WindowId>,
+    pub name: String,
+    pub sidebar: bool,
+    pub overview_on_open: bool,
+    pub alert: Option<String>,
+    file_error: Option<String>,
+    watched_theme: Option<PathBuf>,
+    pub ephemeral: bool,
+    pub reduced_motion: bool,
+    pub(crate) sender: async_channel::Sender<Notice>,
+    pub(crate) next_id: Id,
+    refresh: HashSet<Id>,
+    pub visible: HashSet<Id>,
+    pub previews: Previews,
+    directory: PathBuf,
+}
+
+impl Workspace {
+    pub fn new(opts: Options, cx: &mut App) -> Result<Entity<Self>> {
+        let (sender, rx) = async_channel::unbounded();
+        let (settings, mut alert) = match Settings::load() {
+            Ok(s) => (s, None),
+            Err(e) => (Settings::default(), Some(e.to_string())),
+        };
+        let theme = settings.palette().unwrap_or_else(|e| {
+            alert = Some(e.to_string());
+            Theme::default()
+        });
+        let bindings = Bindings::load(&Self::keys_path()).unwrap_or_else(|error| {
+            alert = Some(error.to_string());
+            Bindings::default()
+        });
+        let (previews, results) = Previews::new();
+        let mut desk = Self {
+            previews,
+            bindings,
+            layout: Layout::default(),
+            terms: HashMap::new(),
+            main: None,
+            detached: HashMap::new(),
+            opening: HashSet::new(),
+            opened: false,
+            session: None,
+            theme,
+            fonts: Fonts::load(cx, &settings.font),
+            name: opts.name,
+            font_size: settings.font_size as f32,
+            sidebar: settings.vertical_tabs,
+            overview_on_open: opts.overview,
+            ephemeral: opts.ephemeral,
+            reduced_motion: settings.motion == crate::settings::Motion::Off,
+            editing: None,
+            watched_theme: settings.theme_path(),
+            settings,
+            sender,
+            next_id: 1,
+            directory: opts.directory,
+            refresh: HashSet::new(),
+            visible: HashSet::new(),
+            alert: None,
+            file_error: alert,
+        };
+        for i in 0..opts.count {
+            let cmd = if i == 0 { opts.command.as_slice() } else { &[] };
+            desk.add(None, cmd)?;
+        }
+        desk.layout.index = 0;
+        let workspace = cx.new(|cx: &mut Context<Self>| {
+            Previews::listen(results, cx);
+            cx.spawn(async move |weak, cx| {
+                while let Ok(first) = rx.recv().await {
+                    let _ = weak.update(cx, |desk, cx| {
+                        let mut repaint = false;
+                        for (id, event) in std::iter::once(first)
+                            .chain(std::iter::from_fn(|| rx.try_recv().ok()).take(512))
+                        {
+                            repaint |= desk.handle_event(id, event, cx);
+                        }
+                        if repaint && (desk.main.is_some() || !desk.detached.is_empty()) {
+                            cx.notify();
+                        }
+                    });
+                    // Let fast writers coalesce while keeping interactive latency low.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(4))
+                        .await;
+                }
+            })
+            .detach();
+            desk.watch_files(cx);
+            desk
+        });
+        let owner = workspace.clone();
+        cx.on_window_closed(move |cx, id| {
+            owner.update(cx, |desk, cx| desk.window_closed(id, cx));
+        })
+        .detach();
+        Ok(workspace)
+    }
+
+    pub fn metrics(&self) -> Metrics {
+        self.fonts
+            .metrics(self.font_size, self.settings.line_height)
+    }
+
+    pub fn apply(&mut self, settings: Settings, theme: Theme, cx: &App) {
+        if self.settings.font != settings.font {
+            self.fonts.select(&settings.font, cx);
+        }
+        if self.settings.font_size != settings.font_size {
+            self.font_size = settings.font_size as f32;
+        }
+        if self.settings.motion != settings.motion {
+            self.reduced_motion = settings.motion == crate::settings::Motion::Off;
+        }
+        if self.settings.vertical_tabs != settings.vertical_tabs {
+            self.sidebar = settings.vertical_tabs;
+        }
+        for t in self.terms.values_mut() {
+            if self.theme != theme {
+                t.set_theme(theme);
+            }
+            if self.settings.cursor != settings.cursor
+                || self.settings.scrollback != settings.scrollback
+            {
+                t.configure(settings.terminal_options());
+            }
+        }
+        self.theme = theme;
+        self.settings = settings;
+    }
+
+    fn keys_path() -> PathBuf {
+        crate::settings::config_dir().join("keys.toml")
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.alert.as_deref().or(self.file_error.as_deref())
+    }
+
+    pub fn dismiss_message(&mut self) -> bool {
+        self.alert.take().is_some() || self.file_error.take().is_some()
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        // These are independent documents. A typo in either one should keep
+        // its last working version without blocking edits to the other.
+        let mut error = None;
+        match Bindings::load(&Self::keys_path()) {
+            Ok(bindings) if bindings != self.bindings => {
+                self.bindings = bindings;
+                cx.notify();
+            }
+            Ok(_) => {}
+            Err(e) => error = Some(e.to_string()),
+        }
+        if self.editing.is_none() {
+            let result = Settings::load().and_then(|next| {
+                // Watch the requested theme even if it hasn't been created yet.
+                self.watched_theme = next.theme_path();
+                let theme = next.palette()?;
+                if self.settings != next || self.theme != theme {
+                    self.apply(next, theme, cx);
+                    cx.notify();
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                error = Some(e.to_string());
+            }
+        }
+        if self.file_error != error {
+            self.file_error = error;
+            cx.notify();
+        }
+    }
+
+    fn watched_files(&self) -> Vec<PathBuf> {
+        let mut files = vec![Settings::path(), Self::keys_path()];
+        files.extend(self.watched_theme.clone());
+        files
+    }
+
+    fn watch_files(&self, cx: &mut Context<Self>) {
+        use crate::settings::watch;
+        let (notify, events) = async_channel::bounded(1);
+        let mut watcher = watch::start(self.watched_files(), notify.clone());
+        cx.spawn(async move |weak, cx| {
+            while watcher.is_some() && events.recv().await.is_ok() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(95))
+                    .await;
+                while events.try_recv().is_ok() {}
+                let Ok(files) = weak.update(cx, |desk, cx| {
+                    desk.reload(cx);
+                    desk.watched_files()
+                }) else {
+                    break;
+                };
+                watcher = watch::start(files, notify.clone());
+            }
+        })
+        .detach();
+    }
+
+    pub fn add(&mut self, split: Option<Axis>, command: &[String]) -> Result<Id> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut size = Size::default();
+        let mut cwd = self.directory.clone();
+        if !self.layout.tabs.is_empty() {
+            let parent = self.terms.get_mut(&self.layout.focused()).unwrap();
+            parent.refresh_process();
+            if self.settings.inherit_directory && parent.cwd.is_dir() {
+                cwd = parent.cwd.clone();
+            }
+            size = parent.size;
+        }
+        if !cwd.is_dir() {
+            cwd = std::env::home_dir().unwrap_or_else(|| "/".into());
+        }
+        let mut term = Terminal::spawn(id, cwd, command, size, self.theme, self.sender.clone())?;
+        term.configure(self.settings.terminal_options());
+        self.terms.insert(id, term);
+        match split {
+            Some(axis) => self.layout.split(id, axis),
+            None => self.layout.new_tab(id),
+        }
+        Ok(id)
+    }
+
+    pub fn caption(&self, id: Id) -> Caption {
+        let i = self.layout.tab_for(id).expect("a live terminal has a tab");
+        let tab = &self.layout.tabs[i];
+        let t = &self.terms[&id];
+        let path = t.path();
+        let name = path
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("/");
+        let shell = matches!(
+            t.process.as_str(),
+            "bash" | "zsh" | "sh" | "nu" | "fish" | "dash" | "ksh" | "elvish" | "xonsh"
+        );
+        let title = if !tab.name.is_empty() {
+            tab.name.clone()
+        } else if shell && t.label() == t.process {
+            name.to_owned()
+        } else {
+            t.label().to_owned()
+        };
+        let detail = if title == name {
+            t.label().into()
+        } else {
+            path
+        };
+        let number = format!("{:02}", i + 1);
+        Caption {
+            number,
+            title,
+            detail,
+        }
+    }
+
+    pub fn focus(&mut self, id: Id) {
+        self.layout.focus(id);
+        if let Some(t) = self.terms.get_mut(&id) {
+            t.attention = false;
+        }
+    }
+
+    pub fn close(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.terms.remove(&id);
+        self.previews.remove(id);
+        self.layout.remove(id);
+        if let Some(win) = self.detached.remove(&id) {
+            cx.defer(move |cx| {
+                let _ = win.update(cx, |_, w, _| w.remove_window());
+            });
+        }
+        if self.terms.is_empty() {
+            self.quit(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn quit(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
+            session.end();
+        }
+        cx.quit();
+    }
+
+    fn window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
+        if self.main.is_some_and(|h| h.window_id() == id) {
+            self.main = None;
+            self.visible.clear();
+            self.previews.begin();
+            if let Some(tab) = self.layout.tabs.get(self.layout.index)
+                && let Some(t) = self.terms.get(&tab.active)
+            {
+                t.focus(false);
+            }
+        }
+        self.detached.retain(|_, h| h.window_id() != id);
+        if self.main.is_none() && self.detached.is_empty() && self.opening.is_empty() {
+            if self.ephemeral {
+                self.quit(cx);
+            } else if let Some(session) = &self.session {
+                session.last_window_closed(cx);
+            }
+        }
+        if self.editing == Some(id) {
+            self.editing = None;
+            self.reload(cx);
+        }
+        cx.notify();
+    }
+
+    fn handle_event(&mut self, id: Id, event: Event, cx: &mut Context<Self>) -> bool {
+        let Some(term) = self.terms.get_mut(&id) else {
+            return false;
+        };
+        match event {
+            Event::Wakeup => {
+                term.output_changed();
+                if !self.refresh.contains(&id) {
+                    let needs_timer = self.refresh.is_empty();
+                    self.refresh.insert(id);
+                    if needs_timer {
+                        cx.spawn(async move |weak, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(115))
+                                .await;
+                            let _ = weak.update(cx, |desk, cx| {
+                                let mut changed = false;
+                                for id in std::mem::take(&mut desk.refresh) {
+                                    if let Some(t) = desk.terms.get_mut(&id) {
+                                        changed |= t.refresh_process();
+                                    }
+                                    if desk.main.is_some()
+                                        && desk.terms.len() > 1
+                                        && desk.previews.should_warm(id)
+                                    {
+                                        desk.warm_preview(id);
+                                    }
+                                }
+                                if changed {
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                }
+                if self.previews.visible(id) {
+                    self.invalidate_preview(id, cx);
+                }
+                return self.visible.contains(&id) || self.detached.contains_key(&id);
+            }
+            Event::Title(title) => {
+                let title = clean_label(&title);
+                if title == term.title {
+                    return false;
+                }
+                term.title = title;
+            }
+            Event::ResetTitle => {
+                if term.title.is_empty() {
+                    return false;
+                }
+                term.title.clear()
+            }
+            Event::Bell => term.attention = true,
+            Event::Exit => self.close(id, cx),
+            Event::ClipboardStore(kind, text) => {
+                if self.main.is_some() || self.detached.contains_key(&id) {
+                    match kind {
+                        ClipboardType::Clipboard => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text))
+                        }
+                        ClipboardType::Selection => {
+                            cx.write_to_primary(ClipboardItem::new_string(text))
+                        }
+                    }
+                }
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+}

@@ -1,0 +1,199 @@
+//! Time-based, interruptible animation. Targets can change on any frame,
+//! including while a pane is returning to the overview.
+use std::{collections::HashMap, time::Instant};
+
+use crate::layout::{Id, Rect};
+
+#[derive(Hash, Eq, PartialEq, Clone, Copy, Debug)]
+pub enum Key {
+    Pane(Id),
+    Tab(Id, bool),
+    Fan(Id),
+    SideHighlight,
+    SideScroll,
+    Highlight,
+    Strip,
+    Sidebar,
+    Grid,
+    GridFilter,
+    Shade,
+    Card(Id),
+    Hover(Id),
+    Menu,
+    Options,
+    OptionsChoice,
+    Toggle(usize),
+    Segment(usize),
+    Choice,
+    Tooltip,
+    Scroll,
+    Alerts,
+    Drop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub rect: Rect,
+    pub alpha: f32,
+    pub detail: f32,
+}
+
+impl Pose {
+    pub fn new(rect: Rect, alpha: f32, detail: f32) -> Self {
+        Self {
+            rect,
+            alpha,
+            detail,
+        }
+    }
+
+    fn lerp(self, to: Self, t: f32) -> Self {
+        Self::new(
+            self.rect.lerp(to.rect, t),
+            self.alpha + (to.alpha - self.alpha) * t,
+            self.detail + (to.detail - self.detail) * t,
+        )
+    }
+}
+
+struct Track {
+    start: Pose,
+    end: Pose,
+    since: Instant,
+    seconds: f32,
+    touched: bool,
+}
+
+impl Track {
+    fn at(&self, now: Instant) -> (Pose, bool) {
+        let t = now.saturating_duration_since(self.since).as_secs_f32() / self.seconds.max(0.001);
+        if self.start == self.end || t >= 1. || self.seconds <= 0. {
+            return (self.end, false);
+        }
+        // A critically damped step with the endpoint normalized to exactly one.
+        let spring = |x: f32| 1. - (1. + x) * (-x).exp();
+        (
+            self.start.lerp(self.end, spring(7.2 * t) / spring(7.2)),
+            true,
+        )
+    }
+}
+
+pub struct Motion {
+    tracks: HashMap<Key, Track>,
+    pub now: Instant,
+    pub running: bool,
+    pub duration_scale: f32,
+    pub immediate: bool,
+    pub initialized: bool,
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        Self {
+            tracks: HashMap::new(),
+            now: Instant::now(),
+            running: false,
+            duration_scale: 1.,
+            immediate: false,
+            initialized: false,
+        }
+    }
+}
+
+impl Motion {
+    pub fn begin(&mut self, immediate: bool) {
+        self.now = Instant::now();
+        self.running = false;
+        self.immediate = immediate || !self.initialized;
+        self.tracks.retain(|_, t| {
+            let keep = t.touched;
+            t.touched = false;
+            keep
+        });
+        self.initialized = true;
+    }
+
+    pub fn animate(&mut self, key: Key, start: Pose, end: Pose, ms: f32) -> Pose {
+        let ms = ms * self.duration_scale;
+        let t = self.tracks.entry(key).or_insert(Track {
+            start,
+            end,
+            since: self.now,
+            seconds: ms / 1000.,
+            touched: false,
+        });
+        t.touched = true;
+        if self.immediate || ms <= 0. {
+            t.start = end;
+            t.end = end;
+            t.seconds = 0.;
+            return end;
+        }
+        if t.end.rect != end.rect || t.end.alpha != end.alpha || t.end.detail != end.detail {
+            t.start = t.at(self.now).0;
+            t.since = self.now;
+            t.end = end;
+            t.seconds = ms / 1000.;
+        }
+        let (value, running) = t.at(self.now);
+        self.running |= running;
+        value
+    }
+
+    /// Fade a removed search result from its current position. Interrupted
+    /// filters reverse the same track without restarting the tile from above.
+    pub fn retire(&mut self, key: Key, ms: f32) -> Option<Pose> {
+        let track = self.tracks.get(&key)?;
+        let here = track.at(self.now).0;
+        if here.alpha <= 0.002 {
+            return None;
+        }
+        let end = if track.end.alpha == 0. {
+            track.end
+        } else {
+            Pose::new(here.rect.scaled(0.94), 0., 0.)
+        };
+        let pose = self.animate(key, here, end, ms);
+        (pose.alpha > 0.002).then_some(pose)
+    }
+
+    pub fn rect(&mut self, key: Key, start: Rect, end: Rect, ms: f32) -> Rect {
+        self.animate(key, Pose::new(start, 1., 1.), Pose::new(end, 1., 1.), ms)
+            .rect
+    }
+
+    pub fn value(&mut self, key: Key, target: f32, ms: f32) -> f32 {
+        self.animate(
+            key,
+            Pose::new(Rect::default(), 0., 0.),
+            Pose::new(Rect::default(), target, 0.),
+            ms,
+        )
+        .alpha
+    }
+
+    pub fn remove(&mut self, key: Key) {
+        self.tracks.remove(&key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    #[test]
+    fn reversal_is_continuous_and_settles() {
+        let mut m = Motion::default();
+        m.begin(false);
+        assert_eq!(m.value(Key::Shade, 0., 250.), 0.);
+        m.begin(false);
+        assert_eq!(m.value(Key::Shade, 1., 250.), 0.);
+        m.now += Duration::from_millis(65);
+        let x = m.value(Key::Shade, 1., 250.);
+        assert!(x > 0.4 && x < 0.8);
+        assert_eq!(m.value(Key::Shade, 0., 250.), x);
+        m.now += Duration::from_millis(260);
+        assert_eq!(m.value(Key::Shade, 0., 250.), 0.);
+    }
+}

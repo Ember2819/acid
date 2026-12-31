@@ -1,0 +1,904 @@
+use super::*;
+use crate::{
+    icons::Icon,
+    layout::{HEADER, grid},
+    motion::Pose,
+    theme::{dark, mix, rgb24},
+};
+use alacritty_terminal::vte::ansi::NamedColor;
+use gpui::FontWeight as W;
+
+const BAR: f32 = 44.;
+const RADIUS: f32 = 8.;
+const SIDEBAR: f32 = 218.;
+
+#[derive(Clone, Copy)]
+struct Frame {
+    id: Id,
+    rect: Rect,
+    target: Rect,
+    detail: f32,
+    full: bool,
+}
+
+impl View {
+    pub(super) fn draw(&mut self, area: Rect, desk: &mut Workspace, p: &mut Paint) {
+        if area.w < 1. || area.h < 1. {
+            return;
+        }
+        let changed_size = self.size != area;
+        let resizing = matches!(self.drag, Some(Drag::Divider(_) | Drag::Lift(..)));
+        self.motion.duration_scale = if desk.reduced_motion {
+            0.
+        } else {
+            desk.settings.motion.factor().max(0.55)
+        };
+        self.motion
+            .begin(changed_size || desk.reduced_motion || resizing);
+        self.reveal_tab |= changed_size;
+        self.size = area;
+        self.hits.clear();
+        self.tab_slots.clear();
+        self.dividers.clear();
+        self.positions.clear();
+        self.surfaces.clear();
+        if matches!(self.mode, Mode::Grid(i) | Mode::Lift(i,_) if !desk.terms.contains_key(&i)) {
+            self.mode = Mode::Grid(desk.layout.focused());
+        }
+        if matches!(self.menu, Some(Menu::Rename(i) | Menu::Find(i) | Menu::Tab(i) | Menu::Context(i) | Menu::Confirm(i)) if !desk.terms.contains_key(&i))
+        {
+            self.menu = None;
+        }
+        let selected = self.selected(desk);
+        let focused = p.window.is_window_active()
+            && self.menu.is_none()
+            && !matches!(self.mode, Mode::Grid(_))
+            && (self.single.is_some() || !desk.detached.contains_key(&selected));
+        let focus_id = focused.then_some(selected);
+        if self.pty_focus != focus_id {
+            self.pressed.clear();
+            self.modifiers = Default::default();
+            self.mouse_cell = None;
+            if let Some(id) = self.pty_focus
+                && let Some(t) = desk.terms.get(&id)
+            {
+                t.focus(false);
+            }
+            if let Some(id) = focus_id {
+                let t = desk.terms.get_mut(&id).unwrap();
+                t.attention = false;
+                t.focus(true);
+            }
+            self.pty_focus = focus_id;
+        }
+        let title = format!(
+            "{}  —  {}  ·  Multi Term",
+            desk.terms[&selected].label(),
+            desk.name
+        );
+        if self.last_title != title {
+            p.window.set_window_title(&title);
+            self.last_title = title;
+        }
+        if self.single.is_none() {
+            desk.previews.prepare(p.window, self.mode != Mode::Tabs);
+        }
+        p.round(area, 0., p.theme.base());
+        if let Some(id) = self.single {
+            self.draw_pane(
+                Frame {
+                    id,
+                    rect: area,
+                    target: area,
+                    detail: 1.,
+                    full: true,
+                },
+                desk,
+                p,
+            );
+        } else {
+            desk.visible.clear();
+            desk.previews.begin();
+            self.draw_workspace(area, desk, p);
+            self.draw_drag(desk, p);
+        }
+        self.draw_link(p);
+        if self.menu.is_some() {
+            self.draw_menu(desk, p);
+        } else {
+            self.draw_tooltip(desk, p);
+        }
+        self.draw_ime(desk, p);
+        if let Some(message) = desk.message() {
+            let r = area.center((area.w - 28.).min(540.), 40.);
+            let r = Rect::new(r.x, area.bottom() - 60., r.w, r.h);
+            p.panel(r, 11., p.theme.panel(), Some(p.theme.ansi[1]));
+            p.centered(r.inset(6.), message, 13., W::MEDIUM, p.theme.text());
+            self.hit(Target::Alert, r);
+        }
+        if let Some((message, since)) = self.toast.as_ref() {
+            let elapsed = since.elapsed().as_secs_f32();
+            if elapsed < 1.4 {
+                let w = (p.measure(message, 13., W::MEDIUM) + 32.).min(area.w - 24.);
+                let r = Rect::new(area.cx() - w / 2., area.bottom() - 64., w, 34.);
+                let t = self.motion.value(Key::Alerts, 1., 180.);
+                let r = r.offset(0., (1. - t) * 8.);
+                p.alpha = t;
+                p.shadow(r, 17., 9., 0.22);
+                p.panel(r, 17., p.theme.panel(), Some(p.theme.ink(0.18)));
+                p.centered(r, message, 13., W::MEDIUM, p.theme.text());
+                p.alpha = 1.;
+            } else {
+                self.toast = None;
+            }
+        }
+        if let Some(trace) = &mut self.trace {
+            trace.finish(p.window, self.motion.now, self.mode, self.motion.running);
+        }
+        if self.motion.running {
+            p.window.request_animation_frame();
+        }
+    }
+
+    fn draw_workspace(&mut self, area: Rect, desk: &mut Workspace, p: &mut Paint) {
+        let selected = self.selected(desk);
+        let overview = self.mode != Mode::Tabs;
+        let grid_progress = self.motion.value(Key::Grid, overview as u8 as f32, 250.);
+        let side = desk.sidebar && area.w >= 620.;
+        let side_progress = self.motion.value(Key::Sidebar, side as u8 as f32, 235.);
+        let want_strip = self.strip
+            && desk.settings.previews
+            && !overview
+            && !side
+            && desk.layout.tabs.len() > 1;
+        let strip_progress = self.motion.value(Key::Strip, want_strip as u8 as f32, 230.);
+        let preview_h = self.preview_height(self.tab_step);
+        let expanded = preview_h * strip_progress;
+        let toolbar = Rect::new(0., 0., area.w, BAR);
+        let side_w = SIDEBAR.min(area.w * 0.35);
+        let toolbar_rect = if side {
+            Rect::new(0., 0., side_w, area.h)
+        } else {
+            toolbar
+        };
+        self.hit(Target::Move, toolbar_rect);
+        if grid_progress < 0.999 {
+            p.alpha = 1. - grid_progress;
+            if side_progress < 0.999 {
+                p.alpha *= 1. - side_progress;
+                self.draw_toolbar(
+                    desk,
+                    p,
+                    toolbar.offset(0., -BAR * (grid_progress + side_progress)),
+                    expanded,
+                );
+            }
+            if side_progress > 0.001 {
+                p.alpha = side_progress * (1. - grid_progress);
+                self.draw_sidebar(
+                    desk,
+                    p,
+                    Rect::new((side_progress - 1.) * side_w, 0., side_w, area.h),
+                );
+            }
+            p.alpha = 1.;
+        }
+        if !overview
+            && grid_progress < 0.999
+            && (if side {
+                side_progress > 0.001
+            } else {
+                side_progress < 0.999
+            })
+        {
+            self.reveal_tab = false;
+        }
+        let left = if side { side_w } else { 0. };
+        let top = if side { 0. } else { BAR };
+        let body = Rect::new(left, top, area.w - left, area.h - top);
+        let mut panes = Vec::new();
+        if self.zoomed {
+            panes.push((desk.layout.focused(), body));
+        } else {
+            desk.layout
+                .current()
+                .tree
+                .layout(body, &mut panes, &mut self.dividers);
+        }
+        if !overview {
+            self.positions.clone_from(&panes);
+        }
+        let mut overview_cells = Vec::new();
+        if overview || grid_progress > 0. {
+            let ids = self.grid_ids(desk);
+            let gutter = if ids.len() <= 9 {
+                (area.w * 0.042).clamp(14., 78.)
+            } else {
+                16.
+            };
+            let top = BAR + (area.h * 0.034).clamp(6., 32.);
+            let available = Rect::new(
+                gutter,
+                top,
+                area.w - gutter * 2.,
+                area.h - top - if area.h >= 560. { 66. } else { 12. },
+            );
+            let cells = grid(available, ids.len());
+            overview_cells = ids.into_iter().zip(cells).collect();
+            if overview {
+                self.positions.clone_from(&overview_cells);
+            }
+        }
+        if grid_progress > 0.001 {
+            p.alpha = grid_progress;
+            self.grid_toolbar(toolbar.offset(0., (grid_progress - 1.) * BAR), desk, p);
+            p.alpha = 1.;
+        }
+        if self.filtering() && self.positions.len() != desk.terms.len() {
+            // Outgoing previews are decorative and cannot catch clicks.
+            let hit_count = self.hits.len();
+            for id in desk.layout.all() {
+                if !self.positions.iter().any(|(visible, _)| *visible == id)
+                    && let Some(pose) = self.motion.retire(Key::Pane(id), 140.)
+                {
+                    p.alpha = pose.alpha;
+                    self.draw_pane(
+                        Frame {
+                            id,
+                            rect: pose.rect.rounded(),
+                            target: pose.rect,
+                            detail: 0.,
+                            full: false,
+                        },
+                        desk,
+                        p,
+                    );
+                }
+            }
+            self.hits.truncate(hit_count);
+            p.alpha = 1.;
+        }
+        let lifted = matches!(self.mode, Mode::Lift(..));
+        let shade = self.motion.value(Key::Shade, lifted as u8 as f32, 250.);
+        let mut layers = vec![];
+        let iter = if overview || grid_progress > 0. {
+            &overview_cells
+        } else {
+            &panes
+        };
+        for &(id, tile) in iter {
+            let pane = panes.iter().find(|(i, _)| *i == id).map(|(_, r)| *r);
+            let is_lift = matches!(self.mode, Mode::Lift(i,_) if id == i);
+            let target = match self.mode {
+                Mode::Lift(i, r) if id == i => r.clamp_inside(area.inset(8.)),
+                Mode::Grid(_) | Mode::Lift(..) => tile,
+                Mode::Tabs => pane.unwrap_or(tile.scaled(0.8).offset(0., -36.)),
+            };
+            let detail = (!overview || is_lift) as u8 as f32;
+            let alpha = (overview || pane.is_some()) as u8 as f32;
+            let mut initial = target;
+            if overview {
+                initial = Rect::new(
+                    tile.x + tile.w * 0.18,
+                    BAR - 18.,
+                    tile.w * 0.64,
+                    tile.h * 0.45,
+                );
+            }
+            let mut pose = self.motion.animate(
+                Key::Pane(id),
+                Pose::new(initial, if overview { 0. } else { 0.82 }, detail),
+                Pose::new(target, alpha, detail),
+                if overview || grid_progress > 0. {
+                    295.
+                } else {
+                    210.
+                },
+            );
+            if !overview && pane.is_some() {
+                pose.rect = pose.rect.offset(0., expanded);
+            }
+            if pose.alpha > 0.002 {
+                layers.push((id == selected, id, pose, target, is_lift));
+            }
+        }
+        layers.sort_by_key(|(top, _, _, _, _)| *top);
+        for (on_top, id, pose, target, is_lift) in layers {
+            if on_top && shade > 0. {
+                p.alpha = shade * if dark(p.theme.background) { 0.55 } else { 0.27 };
+                p.round(area, 0., 0x020409);
+                p.alpha = 1.;
+                if lifted {
+                    self.hit(Target::Backdrop, area);
+                }
+            }
+            p.alpha = pose.alpha;
+            // Fading tiles are only previews. Never reflow hidden shell buffers.
+            let full = is_lift || (!overview && panes.iter().any(|(pane, _)| *pane == id));
+            let mut r = pose.rect.rounded();
+            if overview && !is_lift {
+                let hot = !lifted
+                    && (matches!(self.hover,Some(Target::Thumbnail(i)|Target::PaneAction(i,_)) if i==id)
+                        || id == selected);
+                let raised = self.motion.value(Key::Card(id), hot as u8 as f32, 145.);
+                r = r.offset(0., -2. * raised).rounded();
+            }
+            if is_lift || (on_top && shade > 0.) {
+                p.shadow(r, RADIUS, 32., 0.55);
+            }
+            self.draw_pane(
+                Frame {
+                    id,
+                    rect: r,
+                    target,
+                    detail: pose.detail,
+                    full,
+                },
+                desk,
+                p,
+            );
+            p.alpha = 1.;
+        }
+        if !overview && expanded < 0.5 {
+            for d in &self.dividers {
+                self.hits.push(Hit {
+                    target: Target::Divider(d.id),
+                    bounds: d.bounds,
+                });
+                if self.hover == Some(Target::Divider(d.id)) {
+                    let r = match d.axis {
+                        Axis::Columns => d.bounds.center(3., 42.),
+                        Axis::Rows => d.bounds.center(42., 3.),
+                    };
+                    p.round(r, 2., p.theme.ink(0.48));
+                }
+            }
+        }
+    }
+
+    fn grid_toolbar(&mut self, bar: Rect, desk: &Workspace, p: &mut Paint) {
+        let theme = p.theme;
+        let offset = (bar.w * 0.042).clamp(14., 78.).round();
+        let y = bar.cy() - 16. + if self.size.h > 500. { 12. } else { 0. };
+        let x = if bar.w < 740. { offset } else { offset - 4. };
+        self.tool(
+            p,
+            Action::Overview,
+            Icon::Back,
+            Rect::new(x - 4., y, 32., 32.),
+            18.,
+        );
+        let end = bar.right() - offset;
+        if self.filtering() {
+            self.draw_filter(Rect::new(x + 38., y, end - x - 79., 32.), desk, p);
+        } else {
+            let nav = Rect::new(x + 38., y, (bar.w - 2. * x - 205.).clamp(46., 230.), 32.);
+            let width = p.text(nav, &desk.name, 15., W::SEMIBOLD, theme.text());
+            let count = desk.terms.len();
+            let label = if count == 1 {
+                "1 terminal".to_owned()
+            } else {
+                format!("{count} terminals")
+            };
+            let x = nav.x + width + 15.;
+            if end - x > 170. {
+                p.round(Rect::new(x, nav.cy() - 7., 1., 14.), 0., theme.ink(0.2));
+                p.text(
+                    Rect::new(x + 15., y, end - x - 102., 32.),
+                    &label,
+                    13.,
+                    W::NORMAL,
+                    theme.ink(0.72),
+                );
+            }
+            self.tool(
+                p,
+                Action::Switch,
+                Icon::Search,
+                Rect::new(end - 65., y, 32., 32.),
+                17.,
+            );
+        }
+        self.tool(
+            p,
+            Action::New,
+            Icon::Plus,
+            Rect::new(end - 26., y, 32., 32.),
+            18.,
+        );
+        if self.size.h >= 560. && self.size.w > 610. {
+            let shortcut = self.filtering().then(|| desk.bindings.label(Action::Float));
+            let enlarge = match shortcut.as_deref() {
+                Some("") => "Click",
+                Some(key) => key,
+                None => "Space",
+            };
+            let entries = [
+                (enlarge, "Enlarge"),
+                ("Enter", "Open tab"),
+                ("Shift + click", "Pop out"),
+                (
+                    "Esc",
+                    if self.filtering() {
+                        "Clear filter"
+                    } else {
+                        "Go back"
+                    },
+                ),
+            ];
+            let width: f32 = entries
+                .iter()
+                .map(|(key, cmd)| {
+                    p.measure(key, 12., W::MEDIUM) + p.measure(cmd, 12., W::NORMAL) + 32.
+                })
+                .sum();
+            let mut x = self.size.cx() - (width - 24.) * 0.5;
+            let y = self.size.bottom() - 48.;
+            for (key, cmd) in entries {
+                x += p.text(
+                    Rect::new(x, y, 120., 22.),
+                    key,
+                    12.,
+                    W::MEDIUM,
+                    theme.ink(0.87),
+                ) + 8.;
+                x += p.text(
+                    Rect::new(x, y, 120., 22.),
+                    cmd,
+                    12.,
+                    W::NORMAL,
+                    theme.ink(0.61),
+                ) + 24.;
+            }
+        }
+    }
+
+    fn draw_pane(&mut self, frame: Frame, desk: &mut Workspace, p: &mut Paint) {
+        let Frame {
+            id,
+            rect: r,
+            target,
+            detail,
+            full,
+        } = frame;
+        if r.w < 5. || r.h < 5. {
+            return;
+        }
+        let native = self.single.is_some();
+        if !native && full {
+            desk.visible.insert(id);
+        }
+        let selected = self.selected(desk) == id;
+        let detached = !native && desk.detached.contains_key(&id);
+        let lift = matches!(self.mode, Mode::Lift(i,_) if i==id);
+        let split = !native && !matches!(desk.layout.current().tree, crate::layout::Tree::Leaf(_));
+        let active = selected && full && !detached;
+        let hot = matches!(self.hover,Some(Target::Thumbnail(i)|Target::Header(i)|Target::PaneAction(i,_)) if i==id);
+        let label = desk.caption(id);
+        let theme = p.theme;
+        let regular = !native && !lift && !split && !detached;
+        let header = if regular {
+            0.
+        } else if native || lift {
+            38.
+        } else {
+            HEADER
+        };
+        let cap = (32.0f32).min(r.h * 0.32);
+        let head_h = cap * (1. - detail) + header * detail;
+        let head = Rect::new(r.x, r.y, r.w, head_h);
+        let outer = if lift { RADIUS } else { 0. };
+        let inset = if native || lift {
+            (desk.settings.padding as f32).clamp(7., 24.)
+        } else if split {
+            (desk.settings.padding as f32 * 0.75).clamp(4., 24.)
+        } else {
+            desk.settings.padding as f32
+        };
+        let pad = (7. * (1. - detail) + inset * detail).min(r.w * 0.1).round();
+        let top_pad =
+            (7. * (1. - detail) + if regular { 12. * detail } else { 4. * detail }).round();
+        let body = Rect::new(
+            r.x + pad,
+            head.bottom() + top_pad,
+            r.w - 2. * pad,
+            r.h - head_h - top_pad - 6.,
+        )
+        .rounded();
+        let dest = Rect::new(
+            0.,
+            0.,
+            target.w - 2. * inset,
+            target.h - header - if regular { 18. } else { 10. },
+        );
+        let metrics = desk.metrics();
+        let t = desk.terms.get_mut(&id).unwrap();
+        let live = full && !detached;
+        if live && dest.w >= 1. && dest.h >= 1. {
+            let size = metrics.fit(dest);
+            if t.size != size && self.menu == Some(Menu::Find(id)) {
+                self.history.reflow();
+                p.window.request_animation_frame();
+            }
+            t.resize(size);
+        }
+        let screen = t.screen();
+        let copy = t.copy_status();
+        let bg = screen.colors[NamedColor::Background]
+            .map(rgb24)
+            .unwrap_or(theme.background);
+        // In overview the caption sits outside the terminal. As it expands, the
+        // surface travels behind that caption and becomes the window's header.
+        let cap_space = (cap * (1. - detail)).round();
+        let surface = Rect::new(r.x, r.y + cap_space, r.w, r.h - cap_space);
+        let radius = RADIUS * (1. - detail) + outer * detail;
+        let line = if !full {
+            Some(if selected || hot {
+                mix(
+                    theme.background,
+                    theme.accent,
+                    if selected { 0.81 } else { 0.41 },
+                )
+            } else {
+                theme.ink(0.125)
+            })
+        } else if lift || native {
+            Some(theme.ink(0.22))
+        } else {
+            None
+        };
+        if !full {
+            p.shadow(surface, radius, if hot { 12. } else { 6. }, 0.2);
+        }
+        p.panel(surface, radius, bg, line);
+        let dim = if !full {
+            if selected || hot { 1. } else { 0.88 }
+        } else if active {
+            1.
+        } else {
+            0.78
+        };
+        let sized =
+            if detail > 0.999 && live && (r.w - target.w).abs() < 1. && (r.h - target.h).abs() < 1.
+            {
+                metrics
+            } else {
+                metrics.preview(body, screen.size)
+            };
+        let close_to_target = (r.w - target.w).abs() < 1. && (r.h - target.h).abs() < 1.;
+        let animate = !native && (!live || !close_to_target || detail < 0.999);
+        // The cached texture stays stable during motion. Once a large
+        // preview comes to rest, render its actual cells at the final scale.
+        let sharp = !full
+            && close_to_target
+            && detail < 0.001
+            && self.positions.len() <= 4
+            && sized.font >= 8.;
+        if sharp {
+            desk.visible.insert(id);
+        }
+        if animate
+            && !sharp
+            && let Some(image) = desk.miniature(id, &screen)
+        {
+            if let Some(trace) = &mut self.trace {
+                trace.previews += 1;
+            }
+            p.preview(body, image, dim, bg);
+        } else {
+            if animate
+                && !sharp
+                && let Some(trace) = &mut self.trace
+            {
+                trace.misses += 1;
+            }
+            p.terminal(body, &screen, sized, self.pty_focus == Some(id), dim);
+        }
+        if live {
+            if !animate && self.menu == Some(Menu::Find(id)) {
+                self.history.highlights(p, body, sized, &screen);
+            }
+            if !animate
+                && self.menu.is_none()
+                && let Some(status) = copy
+            {
+                draw_copy_status(p, body, screen.cursor.1, sized.height, status);
+            }
+            self.hit(Target::Pane(id), r);
+            self.hit(Target::Header(id), head);
+            self.surfaces.push(Surface {
+                id,
+                body,
+                metrics: sized,
+            });
+            if screen.offset > 0 {
+                let thumb = (body.h * screen.size.rows as f32
+                    / (screen.history + screen.size.rows) as f32)
+                    .clamp(16., body.h.max(16.));
+                let y = body.y
+                    + (body.h - thumb) * (1. - screen.offset as f32 / screen.history.max(1) as f32);
+                p.round(Rect::new(r.right() - 7., y, 4., thumb), 2., theme.ink(0.34));
+                self.hit(
+                    Target::Scrollbar(id),
+                    Rect::new(r.right() - 11., y, 10., thumb),
+                );
+            }
+        } else {
+            self.hit(Target::Thumbnail(id), r);
+        }
+
+        if r.w >= 47. && head_h >= 15. {
+            let mut right = r.right() - if full { 9. } else { 0. };
+            let mut buttons = vec![];
+            if native || detached {
+                buttons.push((Action::Dock, Icon::Dock));
+            } else if !full {
+                if hot || selected {
+                    buttons.push((Action::PopOut, Icon::External));
+                    if r.w > 226. {
+                        buttons.push((Action::Zoom, Icon::Zoom));
+                    }
+                }
+            } else if lift {
+                buttons.extend([
+                    (Action::Float, Icon::Dock),
+                    (Action::PopOut, Icon::External),
+                    (Action::Zoom, Icon::Zoom),
+                ]);
+            } else if split {
+                buttons.push((
+                    Action::Zoom,
+                    if self.zoomed {
+                        Icon::Restore
+                    } else {
+                        Icon::Zoom
+                    },
+                ));
+                if hot || active {
+                    buttons.push((Action::PopOut, Icon::External));
+                }
+                if r.w > 248. && (active || hot) {
+                    buttons.push((Action::Split(Axis::Rows), Icon::Rows));
+                }
+            }
+            if r.w > 133. {
+                for (action, icon) in buttons {
+                    let slot = Rect::new(right - 26., head.cy() - 12., 26., 24.);
+                    self.pane_tool(
+                        p,
+                        id,
+                        action,
+                        icon,
+                        slot,
+                        if hot || active { 0.76 } else { 0.62 },
+                    );
+                    right -= 28.;
+                }
+            }
+            let mut x = head.x + if full { pad - 2. } else { 0. };
+            if split && full && !lift && !native {
+                let color = if active {
+                    theme.accent
+                } else {
+                    theme.ink(0.34)
+                };
+                p.round(Rect::new(x, head.cy() - 5., 2., 10.), 1., color);
+                x += 10.;
+            } else if desk.settings.tab_numbers {
+                let number = Rect::new(x, head.y, 18., head.h);
+                p.number(
+                    number,
+                    &label.number,
+                    if active || selected {
+                        theme.accent
+                    } else {
+                        theme.ink(0.6)
+                    },
+                );
+                x += 26.;
+            }
+            let color = if active || hot || selected {
+                theme.text()
+            } else {
+                theme.ink(0.90)
+            };
+            x += p.text(
+                Rect::new(x, head.y, right - x - 5., head.h),
+                &label.title,
+                13.,
+                W::SEMIBOLD,
+                color,
+            ) + 9.;
+            if right - x > 44. && (r.w > 254. || full || detached) {
+                p.text(
+                    Rect::new(x, head.y, right - x - 5., head.h),
+                    if detached {
+                        "In own window"
+                    } else {
+                        &label.detail
+                    },
+                    13.,
+                    W::NORMAL,
+                    theme.ink(0.64),
+                );
+            }
+        }
+        if lift {
+            let h = Rect::new(r.right() - 23., r.bottom() - 23., 21., 21.);
+            if self.hover == Some(Target::Resize) {
+                for i in 0..3 {
+                    p.round(
+                        Rect::new(h.x + 6. + i as f32 * 4., h.y + 14. - i as f32 * 4., 2., 2.),
+                        1.,
+                        theme.ink(0.6),
+                    );
+                }
+            }
+            self.hit(Target::Resize, h.inset(-4.));
+        }
+    }
+    fn pane_tool(
+        &mut self,
+        p: &mut Paint,
+        id: Id,
+        action: Action,
+        icon: Icon,
+        r: Rect,
+        normal: f32,
+    ) {
+        let target = Target::PaneAction(id, action);
+        let hot = self.hover == Some(target);
+        if hot {
+            p.round(r, 7., p.theme.ink(0.11));
+        }
+        p.icon(
+            icon,
+            r,
+            15.,
+            if hot {
+                p.theme.text()
+            } else {
+                p.theme.ink(normal)
+            },
+        );
+        self.hit(target, r);
+    }
+
+    pub(super) fn tool(&mut self, p: &mut Paint, action: Action, icon: Icon, r: Rect, sz: f32) {
+        let target = Target::Action(action);
+        let hot = self.hover == Some(target);
+        if hot {
+            p.round(r, 9., p.theme.ink(0.09));
+        }
+        p.icon(
+            icon,
+            r,
+            sz,
+            if hot {
+                p.theme.text()
+            } else {
+                p.theme.ink(0.84)
+            },
+        );
+        self.hit(target, r);
+    }
+
+    fn draw_tooltip(&mut self, desk: &Workspace, p: &mut Paint) {
+        let Some(target) = self.hover else { return };
+        if self.drag.is_some() || self.hover_since.elapsed() < Duration::from_millis(375) {
+            return;
+        }
+        let Some(hit) = self.hits.iter().rev().find(|h| h.target == target) else {
+            return;
+        };
+        let (Target::Action(action) | Target::PaneAction(_, action)) = target else {
+            return;
+        };
+        let (label, fixed) = match action {
+            Action::New => ("New tab", None),
+            Action::Commands => ("Commands", None),
+            Action::Overview if self.mode != Mode::Tabs => ("Return to tabs", Some("Esc")),
+            Action::Overview => ("All terminals", None),
+            Action::Switch => ("Go to terminal", None),
+            Action::Sessions => ("Switch or create session", None),
+            Action::Sidebar => ("Horizontal tabs", None),
+            Action::Split(Axis::Columns) => ("Split right", None),
+            Action::Split(Axis::Rows) => ("Split down", None),
+            Action::Zoom if matches!(self.mode, Mode::Lift(..)) => ("Open in tab", None),
+            Action::Zoom if self.mode != Mode::Tabs => ("Open in tab", Some("Enter")),
+            Action::Zoom if self.zoomed => ("Restore panes", None),
+            Action::Zoom => ("Zoom pane", None),
+            Action::PopOut => ("Open in floating window", None),
+            Action::Dock => ("Return to main window", None),
+            Action::Float => ("Return to overview", Some("Esc")),
+            _ => return,
+        };
+        let key = fixed
+            .map(str::to_owned)
+            .unwrap_or_else(|| desk.bindings.label(action).replace("Shift", "⇧"));
+        let label = if key.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{label}   {key}")
+        };
+        let a = self.motion.value(Key::Tooltip, 1., 115.);
+        let width = p.measure(&label, 12., W::MEDIUM).ceil() + 18.;
+        let y = if hit.bounds.bottom() + 36. > self.size.bottom() {
+            hit.bounds.y - 33.
+        } else {
+            hit.bounds.bottom() + 6.
+        };
+        let rect = Rect::new(hit.bounds.cx() - width / 2., y + (1. - a) * 3., width, 27.)
+            .clamp_inside(self.size.inset(5.));
+        p.alpha = a;
+        p.shadow(rect, 7., 8., 0.28);
+        p.panel(rect, 7., p.theme.panel(), Some(p.theme.ink(0.18)));
+        p.centered(rect, &label, 12., W::MEDIUM, p.theme.text());
+        p.alpha = 1.;
+    }
+}
+
+/// Keep the status on the opposite edge from the cursor. Never resize the PTY
+/// just to show a temporary editing mode.
+fn draw_copy_status(
+    p: &mut Paint,
+    body: Rect,
+    row: usize,
+    line_height: f32,
+    status: crate::copy_mode::Status,
+) {
+    if body.w < 66. || body.h < 64. {
+        return;
+    }
+    let theme = p.theme;
+    let label = status.label();
+    let hint = status.hint();
+    let offset = format!("{} / {}", status.offset, status.history);
+    let label_w = p.measure(label, 12., W::SEMIBOLD);
+    let hint_w = p.measure(hint, 12., W::NORMAL);
+    let offset_w = p.measure(&offset, 12., W::MEDIUM);
+    let width = body.w - 8.;
+    let mut w = label_w + 24.;
+    let show_hint = w + 16. + hint_w <= width;
+    if show_hint {
+        w += 16. + hint_w;
+    }
+    let show_offset = status.history > 0 && w + 16. + offset_w <= width;
+    if show_offset {
+        w += 16. + offset_w;
+    }
+    let w = w.min(width).ceil();
+    let y = if row as f32 * line_height + line_height > body.h - 44. {
+        body.y + 4.
+    } else {
+        body.bottom() - 34.
+    };
+    let r = Rect::new(body.right() - 4. - w, y, w, 30.).rounded();
+    p.shadow(r, 7., 10., 0.13);
+    p.panel(r, 7., theme.panel(), Some(theme.ink(0.16)));
+    p.text(
+        Rect::new(r.x + 12., y, r.w - 24., r.h),
+        label,
+        12.,
+        W::SEMIBOLD,
+        theme.accent,
+    );
+    if show_hint {
+        p.text(
+            Rect::new(r.x + 28. + label_w, y, hint_w + 1., r.h),
+            hint,
+            12.,
+            W::NORMAL,
+            theme.ink(0.86),
+        );
+    }
+    if show_offset {
+        p.text(
+            Rect::new(r.right() - 12. - offset_w, y, offset_w + 1., r.h),
+            &offset,
+            12.,
+            W::MEDIUM,
+            theme.ink(0.68),
+        );
+    }
+}

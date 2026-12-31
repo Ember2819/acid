@@ -1,0 +1,16 @@
+#!/bin/sh
+# bin/test [--wayland] runs the Rust suite and, optionally, private desktop tests.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
+cd "$root"
+case "${1:-}" in
+    "") cargo test --locked --all-targets ;;
+    --wayland)
+        cargo test --locked --all-targets
+        bin/build
+        app=${CARGO_TARGET_DIR:-target}/release/multi-term
+        bin/test-wayland "$app"
+        bin/test-pointer "$app"
+        ;;
+    *) echo "Usage: bin/test [--wayland]" >&2; exit 2 ;;
+esac

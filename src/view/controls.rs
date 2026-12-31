@@ -1,0 +1,1185 @@
+use super::*;
+use crate::{
+    bindings::Binding,
+    commands::shortcut,
+    copy_mode::{Outcome, Press},
+    input::{key_event, modifiers_changed, mouse_bytes, pasted},
+    layout::{Edge, neighbor},
+};
+use alacritty_terminal::{grid::Scroll, selection::SelectionType, term::TermMode};
+use gpui::{
+    ClipboardItem, KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
+    ScrollEvent,
+};
+
+impl View {
+    pub(super) fn change_tab(&mut self, id: Id, desk: &mut Workspace) {
+        if !desk.terms.contains_key(&id) {
+            return;
+        }
+        if self.mode != Mode::Tabs || desk.layout.tab_for(id) != Some(desk.layout.index) {
+            self.zoomed = false;
+        }
+        if self.filtering() {
+            self.menu = None;
+        }
+        self.mode = Mode::Tabs;
+        self.strip = false;
+        self.reveal_tab = true;
+        desk.focus(id);
+    }
+
+    pub(super) fn lift(&mut self, id: Id) {
+        if self.filtering() {
+            self.menu = None;
+        }
+        let w = (self.size.w * 0.76)
+            .clamp(580., 1240.)
+            .min(self.size.w - 28.);
+        let h = (self.size.h * 0.76)
+            .clamp(360., 860.)
+            .min(self.size.h - 36.);
+        self.mode = Mode::Lift(id, self.size.center(w, h).rounded());
+        self.strip = false;
+    }
+
+    pub(super) fn invoke(
+        &mut self,
+        action: Action,
+        w: &mut Window,
+        desk: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    ) {
+        use Action::*;
+        let id = self.selected(desk);
+        if self.single.is_some()
+            && matches!(
+                action,
+                New | Overview
+                    | Split(_)
+                    | BreakOut
+                    | JoinNext
+                    | Balance
+                    | Resize(_)
+                    | Zoom
+                    | Float
+                    | Sessions
+                    | Session(_)
+                    | CreateSession
+                    | SaveLayout
+                    | Layouts
+                    | ApplyLayout(_)
+                    | Preferences
+                    | Sidebar
+                    | Switch
+                    | History
+                    | Next
+                    | Previous
+                    | MoveLeft
+                    | MoveRight
+                    | Detach
+                    | Focus(_)
+            )
+        {
+            return;
+        }
+        self.strip = false;
+        self.drag = None;
+        self.menu = None;
+        self.hover_timer = None;
+        match action {
+            New | Split(_) => {
+                let split = if let Split(axis) = action {
+                    Some(axis)
+                } else {
+                    None
+                };
+                let grid = matches!(self.mode, Mode::Grid(_)) && action == New;
+                self.change_tab(id, desk);
+                self.zoomed = false;
+                match desk.add(split, &[]) {
+                    Ok(new) if grid => self.mode = Mode::Grid(new),
+                    Ok(_) => {}
+                    Err(e) => desk.alert = Some(format!("{e:#}")),
+                }
+                self.reveal_tab = true;
+            }
+            Overview => match self.mode {
+                Mode::Tabs => self.mode = Mode::Grid(id),
+                _ => self.change_tab(desk.layout.focused(), desk),
+            },
+            Float => match self.mode {
+                Mode::Lift(..) => self.mode = Mode::Grid(id),
+                _ => self.lift(id),
+            },
+            BreakOut | JoinNext | Balance | Resize(_) => {
+                self.change_tab(id, desk);
+                self.zoomed = false;
+                match action {
+                    BreakOut => {
+                        if !desk.layout.break_out(id) {
+                            self.flash("Already in its own tab", cx);
+                        }
+                    }
+                    JoinNext => {
+                        let total = desk.layout.tabs.len();
+                        if total > 1 {
+                            let target = desk.layout.tabs[(desk.layout.index + 1) % total].active;
+                            desk.layout.move_pane(id, target, Edge::Right);
+                            desk.focus(id);
+                        } else {
+                            self.flash("Open another tab to join", cx);
+                        }
+                    }
+                    Balance => desk.layout.equalize(),
+                    Resize(edge) => self.move_divider(desk, id, edge),
+                    _ => unreachable!(),
+                }
+                self.reveal_tab = true;
+            }
+            Zoom => {
+                if self.mode != Mode::Tabs {
+                    self.change_tab(id, desk);
+                } else if desk.layout.current().tree.ids().len() > 1 {
+                    self.zoomed = !self.zoomed;
+                } else {
+                    self.lift(id);
+                }
+            }
+            Focus(target) => {
+                self.change_tab(target, desk);
+                if let Some(handle) = desk.detached.get(&target).copied() {
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, w, _| w.activate_window());
+                    });
+                }
+            }
+            PopOut | Dock => {
+                if self.single.is_some() {
+                    if desk.main.is_none() {
+                        open_later(desk, cx, None);
+                    }
+                    w.remove_window();
+                } else if let Some(win) = desk.detached.get(&id).copied() {
+                    cx.defer(move |cx| {
+                        let _ = win.update(cx, |_, w, _| w.remove_window());
+                    });
+                } else if action == PopOut {
+                    if self.mode != Mode::Tabs {
+                        self.mode = Mode::Grid(id);
+                    }
+                    open_later(desk, cx, Some(id));
+                }
+            }
+            Sidebar => {
+                if self.size.w < 620. && !desk.sidebar {
+                    self.flash("Widen the window to use vertical tabs", cx);
+                } else {
+                    desk.sidebar = !desk.sidebar;
+                    self.tab_offset = 0.;
+                    self.reveal_tab = true;
+                    self.motion.remove(Key::Scroll);
+                    self.motion.remove(Key::Highlight);
+                }
+            }
+            Next | Previous | MoveLeft | MoveRight => {
+                let n = desk.layout.tabs.len();
+                let index = desk.layout.index;
+                let next = if matches!(action, Next | MoveRight) {
+                    (index + 1) % n
+                } else {
+                    (index + n - 1) % n
+                };
+                if matches!(action, MoveLeft | MoveRight) {
+                    desk.layout.move_tab(index, next);
+                }
+                self.change_tab(desk.layout.tabs[next].active, desk);
+            }
+            Commands => self.show_menu(Menu::Commands, desk),
+            Preferences => self.start_preferences(desk, w),
+            Sessions | Layouts | SaveLayout => {
+                let source = if action == Sessions {
+                    crate::launch::sessions().map_err(anyhow::Error::from)
+                } else {
+                    crate::blueprint::Blueprint::names()
+                };
+                match source {
+                    Ok(names) => {
+                        self.names = names;
+                        self.show_menu(
+                            match action {
+                                Sessions => Menu::Sessions,
+                                Layouts => Menu::Layouts,
+                                _ => Menu::SaveLayout,
+                            },
+                            desk,
+                        );
+                    }
+                    Err(e) => desk.alert = Some(e.to_string()),
+                }
+            }
+            Session(index) => {
+                if let Some(name) = self.names.get(index) {
+                    desk.show_session(name.clone(), false, cx);
+                }
+            }
+            CreateSession => desk.show_session(self.edit.value().trim().to_owned(), true, cx),
+            ApplyLayout(index) => {
+                if let Some(name) = self.names.get(index) {
+                    match desk.load_layout(name) {
+                        Ok(count) => {
+                            self.zoomed = false;
+                            self.change_tab(desk.layout.focused(), desk);
+                            self.flash(
+                                format!(
+                                    "Opened {count} {}",
+                                    if count == 1 { "terminal" } else { "terminals" }
+                                ),
+                                cx,
+                            );
+                        }
+                        Err(e) => desk.alert = Some(e.to_string()),
+                    }
+                }
+            }
+            Switch => self.show_menu(Menu::Switch, desk),
+            Rename => self.show_menu(Menu::Rename(id), desk),
+            History => self.show_menu(Menu::History, desk),
+            Find => {
+                if matches!(self.mode, Mode::Grid(_)) {
+                    self.lift(id);
+                }
+                self.show_menu(Menu::Find(id), desk);
+            }
+            CopyMode => {
+                if matches!(self.mode, Mode::Grid(_)) {
+                    self.lift(id);
+                }
+                self.pressed.clear();
+                desk.terms.get_mut(&id).unwrap().toggle_copy();
+            }
+            Copy => {
+                if let Some(text) = desk.terms[&id].selection() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.flash("Copied", cx);
+                }
+            }
+            Paste if desk.terms[&id].copy_status().is_some() => {
+                self.flash("Leave copy mode to paste", cx);
+            }
+            Paste => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    if matches!(self.mode, Mode::Grid(_)) {
+                        self.lift(id);
+                    }
+                    let t = desk.terms.get_mut(&id).unwrap();
+                    t.input(pasted(&text, t.mode()));
+                }
+            }
+            SelectAll => desk.terms.get_mut(&id).unwrap().select_all(),
+            Bigger | Smaller | ResetFont => {
+                desk.font_size = match action {
+                    Bigger => desk.font_size + 1.,
+                    Smaller => desk.font_size - 1.,
+                    _ => desk.settings.font_size as f32,
+                }
+                .clamp(9., 36.);
+                self.flash(format!("{} px", desk.font_size), cx);
+            }
+            Motion => {
+                desk.reduced_motion = !desk.reduced_motion;
+            }
+            Close => {
+                if desk.terms[&id].busy() {
+                    self.show_menu(Menu::Confirm(id), desk);
+                } else {
+                    desk.close(id, cx);
+                }
+            }
+            Detach if !desk.ephemeral => w.remove_window(),
+            Detach | Quit => self.show_menu(Menu::Quit, desk),
+            Fullscreen => w.toggle_fullscreen(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let press = self
+            .repeats
+            .down(&event.keystroke.key, event.is_held, Instant::now());
+        if press == Press::Muted {
+            cx.stop_propagation();
+            return;
+        }
+        self.last_lifted_click = None;
+        self.ime.key_down(&event.keystroke);
+        let workspace = self.workspace.clone();
+        workspace.update(cx, |desk, cx| {
+            if desk.terms.is_empty() {
+                return;
+            }
+            let k = &event.keystroke;
+            let m = k.modifiers;
+            let key = k.key.as_str();
+            let id = self.selected(desk);
+            if !desk.terms.contains_key(&id) {
+                return;
+            }
+            if self.menu.is_some() {
+                self.menu_key(k, w, desk, cx);
+                return;
+            }
+            if key == "escape" && matches!(self.drag, Some(Drag::Arrange { .. } | Drag::Tab(..))) {
+                if let Some(Drag::Tab(d)) = self.drag
+                    && let Some(from) = desk.layout.tabs.iter().position(|t| t.id == d.id)
+                {
+                    desk.layout.move_tab(from, d.original);
+                    self.reveal_tab = true;
+                }
+                self.drag = None;
+                return;
+            }
+            let binding = desk.bindings.resolve(k);
+            let action = match binding {
+                Binding::Default => shortcut(k),
+                Binding::Action(a) => Some(a),
+                Binding::Pass => None,
+                Binding::Tab(n) => match desk.layout.tabs.get(n - 1) {
+                    Some(tab) if self.single.is_none() => Some(Action::Focus(tab.active)),
+                    _ => return,
+                },
+            };
+            if action.is_none()
+                && !matches!(self.mode, Mode::Grid(_))
+                && (self.single.is_some() || !desk.detached.contains_key(&id))
+            {
+                match desk
+                    .terms
+                    .get_mut(&id)
+                    .unwrap()
+                    .copy_key(k, press == Press::Repeat)
+                {
+                    Some(Outcome::Exit(text)) => {
+                        self.repeats.mute();
+                        if let Some(text) = text {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            self.flash("Copied", cx);
+                        }
+                        return;
+                    }
+                    Some(Outcome::Handled) => return,
+                    Some(Outcome::Unhandled) | None => {}
+                }
+            }
+            if binding == Binding::Default && key == "escape" {
+                if desk.dismiss_message() {
+                    cx.notify();
+                    return;
+                }
+                if self.strip {
+                    self.strip = false;
+                    return;
+                }
+                match self.mode {
+                    Mode::Grid(_) => {
+                        self.change_tab(desk.layout.focused(), desk);
+                        return;
+                    }
+                    Mode::Lift(i, _) if !desk.terms[&i].mode().contains(TermMode::ALT_SCREEN) => {
+                        self.mode = Mode::Grid(i);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(action) = action {
+                if event.is_held
+                    && matches!(
+                        action,
+                        Action::New
+                            | Action::Split(_)
+                            | Action::Close
+                            | Action::Quit
+                            | Action::PopOut
+                            | Action::CopyMode
+                    )
+                {
+                    return;
+                }
+                self.invoke(action, w, desk, cx);
+                return;
+            }
+            if binding == Binding::Default
+                && self.single.is_none()
+                && m.alt
+                && !m.control
+                && !m.shift
+                && !m.platform
+                && let Ok(n @ 1..=9) = key.parse::<usize>()
+                && let Some(tab) = desk.layout.tabs.get(n - 1)
+            {
+                self.invoke(Action::Focus(tab.active), w, desk, cx);
+                return;
+            }
+            if matches!(self.mode, Mode::Grid(_)) {
+                match key {
+                    "enter" => self.invoke(Action::Focus(id), w, desk, cx),
+                    "space" => self.lift(id),
+                    "tab" => {
+                        let ids = desk.layout.all();
+                        let i = ids.iter().position(|i| *i == id).unwrap_or(0);
+                        let step = if m.shift { ids.len() - 1 } else { 1 };
+                        self.mode = Mode::Grid(ids[(i + step) % ids.len()]);
+                    }
+                    _ if direction(key).is_some() => {
+                        let (dx, dy) = direction(key).unwrap();
+                        if let Some(i) = neighbor(&self.positions, id, dx, dy) {
+                            self.mode = Mode::Grid(i);
+                        }
+                    }
+                    _ if !m.control && !m.alt && !m.platform && k.key_char.is_some() => {
+                        self.show_menu(Menu::Switch, desk);
+                        self.menu_key(k, w, desk, cx);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if binding == Binding::Default
+                && self.single.is_none()
+                && m.alt
+                && m.control
+                && let Some((dx, dy)) = direction(key)
+            {
+                if let Some(i) = neighbor(&self.positions, id, dx, dy) {
+                    if m.shift {
+                        desk.layout.swap_panes(id, i);
+                        self.change_tab(id, desk);
+                    } else {
+                        self.change_tab(i, desk);
+                    }
+                }
+                return;
+            }
+            if self.single.is_none() && desk.detached.contains_key(&id) {
+                self.invoke(Action::Focus(id), w, desk, cx);
+                return;
+            }
+            let t = desk.terms.get_mut(&id).unwrap();
+            if t.copy_status().is_some() {
+                return;
+            }
+            if binding == Binding::Default && m.shift && !m.control && !m.alt && !m.platform {
+                match key {
+                    "pageup" => return t.scroll(Scroll::PageUp),
+                    "pagedown" => return t.scroll(Scroll::PageDown),
+                    "home" => return t.scroll(Scroll::Top),
+                    "end" => return t.scroll(Scroll::Bottom),
+                    "insert" => {
+                        if let Some(text) = cx.read_from_primary().and_then(|c| c.text()) {
+                            t.input(pasted(&text, t.mode()));
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mode = t.mode();
+            let bytes = key_event(k, mode, event.is_held, false);
+            if !bytes.is_empty() && mode.contains(TermMode::REPORT_EVENT_TYPES) {
+                self.pressed.insert(k.key.clone(), id);
+            }
+            t.input(bytes);
+        });
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn key_up(
+        &mut self,
+        event: &gpui::KeyUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let k = &event.keystroke;
+        self.repeats.up(&k.key, Instant::now());
+        let Some(id) = self.pressed.remove(&k.key) else {
+            return;
+        };
+        if self.pty_focus == Some(id)
+            && let Some(t) = self.workspace.read(cx).terms.get(&id)
+        {
+            t.write(key_event(k, t.mode(), false, true));
+        }
+    }
+
+    pub(super) fn modifiers_changed(
+        &mut self,
+        event: &gpui::ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = std::mem::replace(&mut self.modifiers, event.modifiers);
+        if old.control != event.modifiers.control {
+            cx.notify();
+        }
+        if let Some(id) = self.pty_focus
+            && let Some(t) = self.workspace.read(cx).terms.get(&id)
+        {
+            t.write(modifiers_changed(old, event.modifiers, t.mode()));
+        }
+    }
+
+    pub(super) fn mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (x, y) = (event.position.x.into(), event.position.y.into());
+        let lifted = self.last_lifted_click.take();
+        if event.click_count == 2
+            && event.button == MouseButton::Left
+            && self.menu.is_none()
+            && let Some(id) = lifted
+            && matches!(self.mode,Mode::Lift(i,_) if i==id)
+        {
+            // The first click already raised the tile. The second can land on
+            // its body, title or backdrop depending on animation progress.
+            self.workspace
+                .clone()
+                .update(cx, |desk, _| self.change_tab(id, desk));
+            cx.notify();
+            return;
+        }
+        let Some(target) = self.at(x, y) else { return };
+        let workspace = self.workspace.clone();
+        workspace.update(cx, |desk, cx| {
+            if desk.terms.is_empty() {
+                return;
+            }
+            if let Target::Pane(id)
+            | Target::Header(id)
+            | Target::Thumbnail(id)
+            | Target::PaneAction(id, _)
+            | Target::Scrollbar(id) = target
+                && !desk.terms.contains_key(&id)
+            {
+                return;
+            }
+            self.drag = None;
+            let button = event.button;
+            if let Target::Pane(id) = target
+                && let Some(surface) = self.surface(id)
+                && let Some(t) = desk.terms.get(&id)
+            {
+                let mode = t.mode();
+                if self.single.is_none() && self.mode == Mode::Tabs {
+                    desk.focus(id);
+                }
+                let t = desk.terms.get_mut(&id).unwrap();
+                let (col, row, side) = surface.cell(x, y);
+                if button == MouseButton::Left
+                    && event.modifiers.control
+                    && !event.modifiers.alt
+                    && !event.modifiers.shift
+                    && surface.body.contains(x, y)
+                    && let Some(link) = t.link(col, row)
+                {
+                    // Don't follow a destination which changed beneath the cursor.
+                    if self
+                        .link
+                        .as_ref()
+                        .is_none_or(|(hovered, shown)| *hovered == id && shown.url == link.url)
+                    {
+                        cx.open_url(&link.url);
+                    }
+                    return;
+                }
+                if t.copy_status().is_some() && button == MouseButton::Middle {
+                    return;
+                }
+                if t.copy_status().is_none()
+                    && mode.intersects(TermMode::MOUSE_MODE)
+                    && !event.modifiers.shift
+                {
+                    t.write(mouse_bytes(
+                        mode,
+                        button_code(button),
+                        col.min(t.size.columns - 1),
+                        row.min(t.size.rows - 1),
+                        false,
+                        event.modifiers,
+                    ));
+                    self.drag = Some(Drag::Report(surface, button, col, row));
+                    return;
+                }
+                match button {
+                    MouseButton::Left => {
+                        let kind = if event.modifiers.alt {
+                            SelectionType::Block
+                        } else {
+                            match event.click_count {
+                                2 => SelectionType::Semantic,
+                                3 => SelectionType::Lines,
+                                _ => SelectionType::Simple,
+                            }
+                        };
+                        t.select(col, row, side, Some(kind));
+                        self.drag = Some(Drag::Select(surface));
+                    }
+                    MouseButton::Middle => {
+                        if let Some(text) = cx.read_from_primary().and_then(|c| c.text()) {
+                            t.input(pasted(&text, mode));
+                        }
+                    }
+                    MouseButton::Right => {
+                        self.menu_anchor = (x, y);
+                        self.show_menu(Menu::Context(id), desk);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            let double = event.click_count == 2;
+            if let Target::Tab(tab_id) | Target::TabMenu(tab_id) | Target::Preview(tab_id) = target
+            {
+                let Some(tab) = desk.layout.tabs.iter().find(|t| t.id == tab_id) else {
+                    return;
+                };
+                let id = tab.active;
+                self.change_tab(id, desk);
+                if button == MouseButton::Right || matches!(target, Target::TabMenu(_)) {
+                    self.menu_anchor = (x, y);
+                    self.show_menu(Menu::Tab(id), desk);
+                } else if button == MouseButton::Middle {
+                    self.invoke(Action::Close, w, desk, cx);
+                } else if double {
+                    self.show_menu(Menu::Rename(id), desk);
+                } else if button == MouseButton::Left && !matches!(target, Target::Preview(_)) {
+                    let original = desk.layout.index;
+                    if let Some(&(_, frame)) = self.tab_slots.iter().find(|(i, _)| *i == original) {
+                        self.drag = Some(Drag::Tab(tabs::TabDrag {
+                            id: tab_id,
+                            original,
+                            frame,
+                            vertical: desk.sidebar && self.size.w >= 620.,
+                            start: (x, y),
+                            current: (x, y),
+                            moved: false,
+                        }));
+                    }
+                }
+                return;
+            }
+            if button == MouseButton::Right
+                && let Target::Header(id) | Target::Thumbnail(id) = target
+            {
+                if self.mode == Mode::Tabs {
+                    desk.focus(id);
+                } else {
+                    self.mode = Mode::Grid(id);
+                }
+                self.menu_anchor = (x, y);
+                self.show_menu(Menu::Tab(id), desk);
+                return;
+            }
+            if button != MouseButton::Left {
+                return;
+            }
+            match target {
+                Target::ScrollTabs(forward) => {
+                    let step = if forward {
+                        self.tab_step
+                    } else {
+                        -self.tab_step
+                    };
+                    self.tab_offset = (self.tab_offset + step).clamp(0., self.max_offset);
+                    self.wheel = 0.;
+                }
+                Target::Action(action) => self.invoke(action, w, desk, cx),
+                Target::PaneAction(id, action) => {
+                    if self.single.is_none() {
+                        if matches!(self.mode, Mode::Grid(_)) {
+                            self.mode = Mode::Grid(id);
+                        } else if self.mode == Mode::Tabs {
+                            desk.focus(id);
+                        }
+                    }
+                    self.invoke(action, w, desk, cx);
+                }
+                Target::Thumbnail(id) => {
+                    if desk.detached.contains_key(&id) {
+                        self.invoke(Action::Focus(id), w, desk, cx);
+                    } else if event.modifiers.shift {
+                        self.mode = Mode::Grid(id);
+                        self.invoke(Action::PopOut, w, desk, cx);
+                    } else if double || event.modifiers.control {
+                        self.change_tab(id, desk);
+                    } else {
+                        self.drag = Some(Drag::Arrange {
+                            source: id,
+                            origin: (x, y),
+                            x,
+                            y,
+                            moved: false,
+                        });
+                    }
+                }
+                Target::Header(id) => {
+                    if self.single.is_some() {
+                        if double {
+                            w.zoom_window();
+                        } else {
+                            w.start_window_move();
+                        }
+                    } else if let Mode::Lift(_, r) = self.mode {
+                        if double {
+                            self.change_tab(id, desk);
+                        } else {
+                            self.drag = Some(Drag::Lift(id, r, x, y, false));
+                        }
+                    } else {
+                        desk.focus(id);
+                        if double {
+                            self.invoke(Action::Zoom, w, desk, cx);
+                        } else {
+                            self.drag = Some(Drag::Arrange {
+                                source: id,
+                                origin: (x, y),
+                                x,
+                                y,
+                                moved: false,
+                            });
+                        }
+                    }
+                }
+                Target::Move => {
+                    if double {
+                        w.zoom_window();
+                    } else {
+                        w.start_window_move();
+                    }
+                }
+                Target::Divider(id) => {
+                    if let Some(d) = self.dividers.iter().find(|d| d.id == id) {
+                        if double {
+                            desk.layout.tabs[desk.layout.index].tree.set_ratio(id, 0.5);
+                        } else {
+                            self.drag = Some(Drag::Divider(*d));
+                        }
+                    }
+                }
+                Target::Resize => {
+                    if let Mode::Lift(id, r) = self.mode {
+                        self.drag = Some(Drag::Lift(id, r, x, y, true));
+                    }
+                }
+                Target::Backdrop => {
+                    if let Mode::Lift(id, _) = self.mode {
+                        self.mode = Mode::Grid(id);
+                    }
+                }
+                Target::Dismiss | Target::Cancel if self.menu == Some(Menu::Preferences) => {
+                    self.finish_preferences(false, desk, cx)
+                }
+                Target::Dismiss | Target::Cancel => self.hide_menu(desk),
+                Target::Preference(i, step) => self.change_preference(i, step, desk, cx),
+                Target::Option(i) => self.select_option(i, desk, cx),
+                Target::CloseOptions => self.close_options(),
+                Target::MenuItem(i) => {
+                    self.choice = i;
+                    self.accept_menu(w, desk, cx);
+                }
+                Target::Confirm => self.accept_menu(w, desk, cx),
+                Target::FindNext(back) => self.step_search(back, desk),
+                Target::Regex => self.toggle_regex(desk),
+                Target::SearchScope => self.toggle_scope(desk),
+                Target::Alert => {
+                    desk.dismiss_message();
+                }
+                Target::Scrollbar(id) => {
+                    if let Some(s) = self.surface(id) {
+                        let offset = desk.terms.get_mut(&id).unwrap().screen().offset;
+                        self.drag = Some(Drag::Scrollbar(s, y, offset));
+                    }
+                }
+                _ => {}
+            }
+        });
+        cx.notify();
+    }
+
+    fn surface(&self, id: Id) -> Option<Surface> {
+        self.surfaces.iter().find(|s| s.id == id).copied()
+    }
+
+    pub(super) fn mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (x, y) = (event.position.x.into(), event.position.y.into());
+        let target = self.at(x, y);
+        let changed = self.hover != target;
+        self.hover_changed(target, cx);
+        if event.modifiers.control || self.link.is_some() {
+            cx.notify();
+        }
+        if changed
+            && self.single.is_none()
+            && self.mode == Mode::Tabs
+            && self.menu.is_none()
+            && event.pressed_button.is_none()
+            && let Some(Target::Pane(id)) = target
+            && self.workspace.read(cx).settings.focus_follows_mouse
+        {
+            self.workspace.update(cx, |desk, cx| {
+                if desk.layout.tab_for(id) == Some(desk.layout.index) && desk.layout.focused() != id
+                {
+                    desk.focus(id);
+                    cx.notify();
+                }
+            });
+        }
+        if let Some(Target::Option(i)) = target {
+            self.hover_option(i);
+        }
+        if let Some(Target::MenuItem(i)) = target {
+            self.choice = i;
+        }
+        if event.pressed_button.is_none() {
+            self.drag = None;
+            if let Some(Target::Pane(id)) = target
+                && let Some(s) = self.surface(id)
+                && let Some(t) = self.workspace.read(cx).terms.get(&id)
+            {
+                let mode = t.mode();
+                if mode.contains(TermMode::MOUSE_MOTION) && !event.modifiers.shift {
+                    let (col, row, _) = s.cell(x, y);
+                    let cell = Some((id, col, row));
+                    if !changed && self.mouse_cell == cell {
+                        return;
+                    }
+                    self.mouse_cell = cell;
+                    t.write(mouse_bytes(
+                        mode,
+                        35,
+                        col.min(t.size.columns - 1),
+                        row.min(t.size.rows - 1),
+                        false,
+                        event.modifiers,
+                    ));
+                }
+            }
+            return;
+        }
+        let Some(drag) = self.drag else {
+            return;
+        };
+        let workspace = self.workspace.clone();
+        workspace.update(cx, |desk, _| match drag {
+            Drag::Select(s) => {
+                if let Some(t) = desk.terms.get_mut(&s.id) {
+                    if y < s.body.y {
+                        t.scroll(Scroll::Delta(1));
+                    }
+                    if y > s.body.bottom() {
+                        t.scroll(Scroll::Delta(-1));
+                    }
+                    let (col, row, side) = s.cell(x, y);
+                    t.select(col, row, side, None);
+                }
+            }
+            Drag::Report(s, b, c, r) => {
+                if let Some(t) = desk.terms.get(&s.id) {
+                    let mode = t.mode();
+                    let (col, row, _) = s.cell(x, y);
+                    if (col, row) != (c, r)
+                        && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
+                    {
+                        t.write(mouse_bytes(
+                            mode,
+                            32 + button_code(b),
+                            col.min(t.size.columns - 1),
+                            row.min(t.size.rows - 1),
+                            false,
+                            event.modifiers,
+                        ));
+                        self.drag = Some(Drag::Report(s, b, col, row));
+                    }
+                }
+            }
+            Drag::Tab(mut d) => {
+                d.moved |= (x - d.start.0).hypot(y - d.start.1) > 5.;
+                d.current = (x, y);
+                if d.moved {
+                    self.strip = false;
+                    if let Some(&(to, _)) = self.tab_slots.iter().find(|(_, r)| r.contains(x, y))
+                        && let Some(from) = desk.layout.tabs.iter().position(|t| t.id == d.id)
+                    {
+                        desk.layout.move_tab(from, to);
+                    }
+                }
+                self.drag = Some(Drag::Tab(d));
+            }
+            Drag::Arrange {
+                source,
+                origin,
+                moved,
+                ..
+            } => {
+                let moved = moved || (x - origin.0).hypot(y - origin.1) > 5.;
+                self.drag = Some(Drag::Arrange {
+                    source,
+                    origin,
+                    x,
+                    y,
+                    moved,
+                });
+            }
+            Drag::Divider(d) => {
+                if let Some(tab) = desk.layout.tabs.get_mut(desk.layout.index) {
+                    tab.tree.set_ratio(d.id, d.ratio(x, y));
+                }
+            }
+            Drag::Lift(id, r, sx, sy, resize) => {
+                let rect = if resize {
+                    Rect::new(
+                        r.x,
+                        r.y,
+                        (r.w + x - sx).max(300.).min(self.size.w - r.x - 8.),
+                        (r.h + y - sy).max(180.).min(self.size.h - r.y - 8.),
+                    )
+                } else {
+                    r.offset(x - sx, y - sy)
+                };
+                self.mode = Mode::Lift(id, rect.clamp_inside(self.size.inset(8.)).rounded());
+            }
+            Drag::Scrollbar(s, sy, offset) => {
+                if let Some(t) = desk.terms.get_mut(&s.id) {
+                    let screen = t.screen();
+                    let lines = ((sy - y) / s.body.h * (screen.history + screen.size.rows) as f32)
+                        .round() as i32;
+                    t.scroll(Scroll::Delta(offset as i32 + lines - screen.offset as i32));
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn mouse_up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let (x, y) = (e.position.x.into(), e.position.y.into());
+        let workspace = self.workspace.clone();
+        workspace.update(cx, |desk, cx| match drag {
+            Drag::Select(s) => {
+                if let Some(text) = desk.terms.get(&s.id).and_then(|t| t.selection()) {
+                    if desk.settings.copy_on_select {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    }
+                    cx.write_to_primary(ClipboardItem::new_string(text));
+                }
+            }
+            Drag::Report(s, b, _, _) => {
+                if let Some(t) = desk.terms.get(&s.id) {
+                    let (col, row, _) = s.cell(x, y);
+                    t.write(mouse_bytes(
+                        t.mode(),
+                        button_code(b),
+                        col.min(t.size.columns - 1),
+                        row.min(t.size.rows - 1),
+                        true,
+                        e.modifiers,
+                    ));
+                }
+            }
+            Drag::Arrange { source, moved, .. } if desk.terms.contains_key(&source) => {
+                if moved {
+                    self.drop_pane(source, x, y, desk);
+                } else if matches!(self.mode, Mode::Grid(_)) {
+                    self.lift(source);
+                    self.last_lifted_click = Some(source);
+                }
+            }
+            Drag::Tab(d)
+                if d.detached(x, y)
+                    && !desk.layout.tabs.is_empty()
+                    && desk.layout.current().id == d.id =>
+            {
+                self.invoke(Action::PopOut, w, desk, cx);
+            }
+            _ => {}
+        });
+        cx.notify();
+    }
+
+    pub(super) fn scroll(&mut self, event: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let (x, y) = (event.position.x.into(), event.position.y.into());
+        let target = self.at(x, y);
+        let line = match target {
+            Some(Target::Pane(id) | Target::Scrollbar(id)) => {
+                self.surface(id).map_or(20., |s| s.metrics.height)
+            }
+            Some(Target::Tab(_) | Target::TabMenu(_) | Target::Strip | Target::Preview(_))
+                if self.tab_step > 0. =>
+            {
+                12.
+            }
+            _ => 28.,
+        };
+        let delta = event.delta.pixel_delta(gpui::px(line));
+        let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+        let dominant = if dx.abs() > dy.abs() { dx } else { dy };
+        if self.menu == Some(Menu::Preferences) {
+            self.scroll_preferences(-dominant);
+            cx.notify();
+            return;
+        }
+        if self.menu.is_some() {
+            let i = self.choice as i32 - dominant.signum() as i32;
+            self.choice = (i.max(0) as usize).min(self.menu_len.saturating_sub(1));
+            cx.notify();
+            return;
+        }
+        if matches!(
+            target,
+            Some(
+                Target::Tab(_)
+                    | Target::TabMenu(_)
+                    | Target::Strip
+                    | Target::Preview(_)
+                    | Target::ScrollTabs(_)
+            )
+        ) {
+            if self.tab_step > 0. {
+                self.wheel -= dominant;
+                let steps = (self.wheel / 36.).trunc();
+                self.wheel -= steps * 36.;
+                self.tab_offset =
+                    (self.tab_offset + steps * self.tab_step).clamp(0., self.max_offset);
+            } else {
+                self.tab_offset = (self.tab_offset - dominant).clamp(0., self.max_offset);
+            }
+            cx.notify();
+            return;
+        }
+        let Some(Target::Pane(id) | Target::Scrollbar(id)) = target else {
+            return;
+        };
+        let Some(s) = self.surface(id) else {
+            return;
+        };
+        let workspace = self.workspace.clone();
+        workspace.update(cx, |desk, cx| {
+            if event.modifiers.control {
+                self.invoke(
+                    if dy > 0. {
+                        Action::Bigger
+                    } else {
+                        Action::Smaller
+                    },
+                    w,
+                    desk,
+                    cx,
+                );
+                return;
+            }
+            let Some(t) = desk.terms.get_mut(&id) else {
+                return;
+            };
+            let mode = t.mode();
+            let m = event.modifiers;
+            let horizontal = t.copy_status().is_none()
+                && dx.abs() > dy.abs()
+                && mode.intersects(TermMode::MOUSE_MODE)
+                && !m.shift;
+            t.scroll_pixels += if horizontal { dx } else { dy };
+            let lines = (t.scroll_pixels / s.metrics.height)
+                .trunc()
+                .clamp(-100., 100.) as i32;
+            t.scroll_pixels %= s.metrics.height;
+            if lines == 0 {
+                return;
+            }
+            if t.copy_status().is_some() {
+                t.scroll(Scroll::Delta(lines));
+            } else if mode.intersects(TermMode::MOUSE_MODE) && !m.shift {
+                let (col, row, _) = s.cell(x, y);
+                let bytes = mouse_bytes(
+                    mode,
+                    if horizontal {
+                        if lines > 0 { 66 } else { 67 }
+                    } else if lines > 0 {
+                        64
+                    } else {
+                        65
+                    },
+                    col.min(t.size.columns - 1),
+                    row.min(t.size.rows - 1),
+                    false,
+                    m,
+                );
+                t.write(bytes.repeat(lines.unsigned_abs() as usize));
+            } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !m.shift {
+                let seq = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
+                t.write(seq.repeat(lines.unsigned_abs() as usize));
+            } else {
+                t.scroll(Scroll::Delta(lines));
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn pinch(&mut self, e: &PinchEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.pinch += e.delta;
+        if self.pinch.abs() < 0.09 {
+            return;
+        }
+        let action = if self.pinch > 0. {
+            Action::Bigger
+        } else {
+            Action::Smaller
+        };
+        self.pinch = 0.;
+        self.workspace
+            .clone()
+            .update(cx, |desk, cx| self.invoke(action, w, desk, cx));
+    }
+}
+
+fn open_later(desk: &mut Workspace, cx: &mut Context<Workspace>, id: Option<Id>) {
+    // Reserve it now. This window may close, or the key repeat, before it opens.
+    if desk.opening.insert(id) {
+        let desk = cx.entity();
+        cx.defer(move |cx| open_reserved(desk, id, cx));
+    }
+}
+
+fn button_code(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 0,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+        MouseButton::Navigate(gpui::NavigationDirection::Back) => 128,
+        MouseButton::Navigate(gpui::NavigationDirection::Forward) => 129,
+    }
+}
+
+pub(super) fn direction(key: &str) -> Option<(f32, f32)> {
+    match key {
+        "left" => Some((-1., 0.)),
+        "right" => Some((1., 0.)),
+        "up" => Some((0., -1.)),
+        "down" => Some((0., 1.)),
+        _ => None,
+    }
+}

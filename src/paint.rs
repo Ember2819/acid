@@ -1,0 +1,1140 @@
+//! GPUI draws both the window chrome and terminal glyphs. All geometry here is
+//! in logical pixels. GPUI handles monitor scale, rasterization and GPU atlases.
+use alacritty_terminal::{
+    index::{Column, Line, Point},
+    term::{
+        cell::{Cell, Flags},
+        color::Colors,
+    },
+    vte::ansi::{CursorShape, NamedColor},
+};
+use gpui::{
+    App, Bounds, BoxShadow, ContentMask, Font, FontFeatures, FontId, FontWeight, GlyphId, Hsla,
+    LineLayout, Pixels, ScaledPixels, ShapedLine, SharedString, StrikethroughStyle, TextAlign,
+    TextRun, TransformationMatrix, UnderlineStyle, Window, checkerboard, fill, font, point, px,
+    rgb, size, underline_y_offset,
+};
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
+
+mod boxes;
+mod underlines;
+
+use crate::{
+    icons::Icon,
+    layout::Rect,
+    terminal::{Screen, Size},
+    theme::{Theme, mix, rgb24},
+};
+use underlines::Style;
+
+#[derive(Clone)]
+pub struct Fonts {
+    pub ui: Font,
+    pub mono: Font,
+    pub families: Arc<Vec<String>>,
+    cell_ratio: f32,
+    /// Shared by clones. Selecting a family starts a new one.
+    glyphs: Rc<RefCell<GlyphCache>>,
+}
+
+impl Fonts {
+    pub fn load(cx: &App, preferred: &str) -> Self {
+        let faces: &[&'static [u8]] = &[
+            include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+            include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+            include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+        ];
+        if let Err(e) = cx.text_system().add_fonts(
+            faces
+                .iter()
+                .map(|&bytes| std::borrow::Cow::Borrowed(bytes))
+                .collect(),
+        ) {
+            eprintln!("Could not load the interface fonts: {e}");
+        }
+        let available = cx.text_system().all_font_names();
+        let choose = |names: &[&'static str]| {
+            names
+                .iter()
+                .copied()
+                .find(|n| available.iter().any(|s| s == n))
+                .unwrap_or(names[names.len() - 1])
+        };
+        let ui = font(choose(&[
+            "Inter",
+            "Adwaita Sans",
+            "Noto Sans",
+            ".SystemUIFont",
+        ]));
+        let default = choose(&[
+            "JetBrainsMono Nerd Font",
+            "JetBrains Mono",
+            "Iosevka",
+            "Adwaita Mono",
+            "DejaVu Sans Mono",
+            "Liberation Mono",
+            "monospace",
+        ]);
+        let mut families: Vec<String> = available
+            .into_iter()
+            .filter(|s| {
+                let n = s.to_lowercase();
+                n.contains("mono")
+                    || n.contains("iosevka")
+                    || n.contains("code")
+                    || n.contains("inconsolata")
+                    || n.contains("anonymous pro")
+                    || n.contains("hack")
+                    || n.contains("consolas")
+                    || n.contains("cascadia")
+                    || n.contains("menlo")
+            })
+            .collect();
+        families.sort();
+        families.dedup();
+        families.retain(|s| s != default);
+        families.insert(0, default.into());
+        let mut fonts = Self {
+            ui,
+            mono: font(default),
+            families: Arc::new(families),
+            cell_ratio: 0.6,
+            glyphs: Rc::default(),
+        };
+        fonts.select(preferred, cx);
+        fonts
+    }
+
+    pub fn select(&mut self, preferred: &str, cx: &App) {
+        let family = if preferred.is_empty() {
+            &self.families[0]
+        } else {
+            preferred
+        };
+        let mut mono = font(family.to_owned());
+        mono.features = FontFeatures(Arc::new(vec![("calt".into(), 0), ("liga".into(), 0)]));
+        let sys = cx.text_system();
+        let id = sys.resolve_font(&mono);
+        self.cell_ratio = sys
+            .ch_advance(id, px(100.))
+            .map(|n| f32::from(n) / 100.)
+            .unwrap_or(0.6)
+            .clamp(0.4, 1.);
+        self.mono = mono;
+        self.glyphs = Rc::default();
+    }
+
+    fn styled(&self, style: Flags) -> Font {
+        let mut font = self.mono.clone();
+        if style.contains(Flags::BOLD) {
+            font = font.bold();
+        }
+        if style.contains(Flags::ITALIC) {
+            font = font.italic();
+        }
+        font
+    }
+
+    pub fn metrics(&self, size: f32, height: f32) -> Metrics {
+        Metrics {
+            font: size,
+            width: (size * self.cell_ratio).round().max(1.),
+            height: (size * height).round(),
+        }
+    }
+}
+
+/// How to draw one character in one style. Sizes don't matter: GPUI shapes
+/// without hinting, so glyphs only scale.
+#[derive(Clone, Copy)]
+enum Glyph {
+    Blank,
+    Single(FontId, GlyphId, bool),
+    /// Several glyphs, or one away from the pen. Shaped on each use, for which
+    /// GPUI caches the layouts of the last frame.
+    Shaped,
+}
+
+/// Characters outside ASCII that are remembered, over all styles.
+const MAX_GLYPHS: usize = 4096;
+/// Below this font size, words are drawn as bars.
+const SMALLEST_TEXT: f32 = 3.2;
+/// A cell without anything to draw in the foreground.
+const NO_INK: u32 = u32::MAX;
+
+/// Which glyph the shaper picks for a character on its own, so that new text
+/// made of known characters needs no shaping at all.
+struct GlyphCache {
+    ascii: [[Option<Glyph>; 128]; 4],
+    other: HashMap<(char, u8), Glyph>,
+    /// The foreground of each visible cell. Only kept to reuse the memory.
+    inks: Vec<u32>,
+}
+
+impl Default for GlyphCache {
+    fn default() -> Self {
+        Self {
+            ascii: [[None; 128]; 4],
+            other: HashMap::new(),
+            inks: Vec::new(),
+        }
+    }
+}
+
+impl GlyphCache {
+    fn get(&mut self, c: char, style: Flags, shape: impl FnOnce() -> Arc<LineLayout>) -> Glyph {
+        let i = usize::from(style.contains(Flags::BOLD))
+            | usize::from(style.contains(Flags::ITALIC)) << 1;
+        let known = match self.ascii[i].get(c as usize) {
+            Some(glyph) => *glyph,
+            None => self.other.get(&(c, i as u8)).copied(),
+        };
+        if let Some(glyph) = known {
+            return glyph;
+        }
+        let layout = shape();
+        let mut glyphs = layout
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|glyph| (run.font_id, glyph)));
+        let glyph = match (glyphs.next(), glyphs.next()) {
+            (None, _) => Glyph::Blank,
+            (Some((font, glyph)), None)
+                if glyph.position.x.abs() < px(0.01) && glyph.position.y.abs() < px(0.01) =>
+            {
+                Glyph::Single(font, glyph.id, glyph.is_emoji)
+            }
+            _ => Glyph::Shaped,
+        };
+        if let Some(slot) = self.ascii[i].get_mut(c as usize) {
+            *slot = Some(glyph);
+        } else {
+            if self.other.len() >= MAX_GLYPHS {
+                self.other.clear();
+            }
+            self.other.insert((c, i as u8), glyph);
+        }
+        glyph
+    }
+}
+
+/// Letters that change shape or order next to each other: Hebrew and Arabic,
+/// Indic scripts, and Myanmar and Khmer.
+fn joins(c: char) -> bool {
+    c >= '\u{590}'
+        && matches!(c,
+            '\u{590}'..='\u{dff}' | '\u{f00}'..='\u{109f}' | '\u{1780}'..='\u{18af}'
+            | '\u{a840}'..='\u{abff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'
+            | '\u{10800}'..='\u{11fff}')
+}
+
+fn regional(c: char) -> bool {
+    matches!(c, '\u{1f1e6}'..='\u{1f1ff}')
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Metrics {
+    pub font: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Metrics {
+    pub fn fit(self, r: Rect) -> Size {
+        Size {
+            columns: (r.w / self.width).floor().clamp(2., 2048.) as usize,
+            rows: (r.h / self.height).floor().clamp(1., 1024.) as usize,
+            width: self.width as u16,
+            height: self.height as u16,
+        }
+    }
+
+    pub fn scaled(self, factor: f32) -> Self {
+        Self {
+            font: self.font * factor,
+            width: self.width * factor,
+            height: self.height * factor,
+        }
+    }
+
+    pub fn preview(self, bounds: Rect, size: Size) -> Self {
+        let scale = (bounds.w / (self.width * size.columns as f32))
+            .min(bounds.h / (self.height * size.rows as f32))
+            .clamp(0.02, 1.);
+        self.scaled(scale)
+    }
+}
+
+pub fn bounds(r: Rect) -> Bounds<Pixels> {
+    Bounds::new(point(px(r.x), px(r.y)), size(px(r.w), px(r.h)))
+}
+
+pub fn ink(color: u32, alpha: f32) -> Hsla {
+    let mut c: Hsla = rgb(color).into();
+    c.a = alpha.clamp(0., 1.);
+    c
+}
+
+pub struct Paint<'a> {
+    pub window: &'a mut Window,
+    pub cx: &'a mut App,
+    pub fonts: &'a Fonts,
+    pub theme: Theme,
+    pub alpha: f32,
+}
+
+impl Paint<'_> {
+    pub fn clip(&mut self, area: Rect, draw: impl FnOnce(&mut Paint)) {
+        if area.w < 0.5 || area.h < 0.5 {
+            return;
+        }
+        let mask = ContentMask {
+            bounds: bounds(area),
+        };
+        self.window.with_content_mask(Some(mask), |w| {
+            draw(&mut Paint {
+                window: w,
+                cx: self.cx,
+                fonts: self.fonts,
+                theme: self.theme,
+                alpha: self.alpha,
+            });
+        });
+    }
+
+    pub fn round(&mut self, r: Rect, radius: f32, color: u32) {
+        self.panel(r, radius, color, None);
+    }
+
+    pub fn panel(&mut self, r: Rect, radius: f32, color: u32, border: Option<u32>) {
+        if r.w < 0.5 || r.h < 0.5 || self.alpha < 0.001 {
+            return;
+        }
+        let mut q = fill(bounds(r), ink(color, self.alpha))
+            .corner_radii(px(radius.min(r.w.min(r.h) * 0.5)));
+        if let Some(c) = border {
+            q = q.border_widths(px(1.)).border_color(ink(c, self.alpha));
+        }
+        self.window.paint_quad(q);
+    }
+
+    pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32, strength: f32) {
+        let shadow = BoxShadow::new(
+            px(0.),
+            px(blur * 0.43),
+            ink(0x000003, self.alpha * strength),
+        )
+        .blur_radius(px(blur));
+        self.window
+            .paint_drop_shadows(bounds(r), px(radius).into(), &[shadow]);
+    }
+
+    pub fn icon(&mut self, icon: Icon, area: Rect, sz: f32, color: u32) {
+        if self.alpha <= 0.01 || sz < 1. {
+            return;
+        }
+        let (key, svg) = icon.svg();
+        let _ = self.window.paint_svg(
+            bounds(area.center(sz, sz).rounded()),
+            key.into(),
+            Some(svg.as_bytes()),
+            TransformationMatrix::unit(),
+            ink(color, self.alpha),
+            self.cx,
+        );
+    }
+
+    fn shape(&self, text: &str, sz: f32, weight: FontWeight, color: u32) -> ShapedLine {
+        let mut font = self.fonts.ui.clone();
+        font.weight = weight;
+        let run = TextRun {
+            len: text.len(),
+            font,
+            color: ink(color, self.alpha),
+            ..Default::default()
+        };
+        self.window
+            .text_system()
+            .shape_line(text.to_owned().into(), px(sz), &[run], None)
+    }
+
+    pub fn number(&mut self, r: Rect, text: &str, color: u32) {
+        let run = TextRun {
+            len: text.len(),
+            font: self.fonts.mono.clone(),
+            color: ink(color, self.alpha),
+            ..Default::default()
+        };
+        let line =
+            self.window
+                .text_system()
+                .shape_line(text.to_owned().into(), px(12.), &[run], None);
+        let origin = point(
+            px((r.cx() - f32::from(line.width) * 0.5).round()),
+            px((r.cy() - 10.).round()),
+        );
+        let _ = line.paint(origin, px(20.), TextAlign::Left, None, self.window, self.cx);
+    }
+
+    pub fn measure(&self, text: &str, sz: f32, weight: FontWeight) -> f32 {
+        f32::from(self.shape(text, sz, weight, 0).width)
+    }
+
+    /// Returns the actual advance so adjacent secondary labels don't need
+    /// hard-coded offsets. Elide at the last whole glyph that fits.
+    pub fn text(&mut self, r: Rect, text: &str, sz: f32, weight: FontWeight, color: u32) -> f32 {
+        if r.w < 2. || r.h < 1. || text.is_empty() || self.alpha < 0.01 {
+            return 0.;
+        }
+        let mut line = self.shape(text, sz, weight, color);
+        if line.width > px(r.w) {
+            let space = r.w - self.measure("…", sz, weight);
+            if space < 0. {
+                return 0.;
+            }
+            let offset = line.index_for_x(px(space)).unwrap_or(text.len());
+            let truncated = format!("{}…", &text[..text.floor_char_boundary(offset)]);
+            line = self.shape(&truncated, sz, weight, color);
+        }
+        let origin = point(px(r.x.round()), px((r.cy() - sz).round()));
+        let _ = line.paint(
+            origin,
+            px(sz * 2.),
+            TextAlign::Left,
+            None,
+            self.window,
+            self.cx,
+        );
+        f32::from(line.width).min(r.w)
+    }
+
+    pub fn centered(&mut self, r: Rect, text: &str, sz: f32, weight: FontWeight, color: u32) {
+        let w = self.measure(text, sz, weight).ceil().min(r.w);
+        self.text(r.center(w, r.h), text, sz, weight, color);
+    }
+
+    /// Paint the same GPU atlas tile while a pane grows, shrinks or moves.
+    pub fn preview(&mut self, area: Rect, image: Arc<gpui::RenderImage>, dim: f32, bg: u32) {
+        if area.w < 1. || area.h < 1. || self.alpha < 0.025 {
+            return;
+        }
+        let source = image.size(0);
+        let (w, h) = (source.width.0 as f32, source.height.0 as f32);
+        if w < 1. || h < 1. {
+            return;
+        }
+        let scale = (area.w / w).min(area.h / h);
+        let image_area = Rect::new(area.x, area.y, w * scale, h * scale).rounded();
+        let placement = bounds(image_area);
+        let _ = self
+            .window
+            .paint_image(placement, placement, px(0.).into(), image, 0, false);
+        let opacity = dim * self.alpha;
+        if opacity < 0.999 {
+            self.window.paint_quad(fill(
+                placement,
+                ink(mix(self.theme.base(), bg, self.alpha), 1. - opacity),
+            ));
+        }
+    }
+
+    pub fn terminal(
+        &mut self,
+        area: Rect,
+        screen: &Screen,
+        metrics: Metrics,
+        focused: bool,
+        dim: f32,
+    ) {
+        if area.w < 2. || area.h < 2. || self.alpha < 0.01 {
+            return;
+        }
+        self.clip(area, |p| p.draw_grid(area, screen, metrics, focused, dim));
+    }
+
+    /// GPUI draws a layer by kind: fills, then lines, then glyphs. So a whole
+    /// terminal needs one step in the drawing order, not one for each row.
+    fn layer(&mut self, draw: impl FnOnce(&mut Paint)) {
+        self.window.paint_layer(|w| {
+            draw(&mut Paint {
+                window: w,
+                cx: self.cx,
+                fonts: self.fonts,
+                theme: self.theme,
+                alpha: self.alpha,
+            });
+        });
+    }
+
+    fn draw_grid(&mut self, area: Rect, screen: &Screen, m: Metrics, focused: bool, dim: f32) {
+        let theme = self.theme;
+        let default_bg = screen.colors[NamedColor::Background]
+            .map(rgb24)
+            .unwrap_or(theme.background);
+        let cursor = screen.colors[NamedColor::Cursor]
+            .map(rgb24)
+            .unwrap_or(theme.cursor);
+        let (cx, cy, shape) = screen.cursor;
+        let cell_w = m.width;
+        let cell_h = m.height;
+        let cache = self.fonts.glyphs.clone();
+        let cache = &mut *cache.borrow_mut();
+        self.layer(|p| {
+            let block = (focused && shape == CursorShape::Block).then_some((cx, cy, cursor));
+            p.draw_backgrounds(area, screen, m, default_bg, block, dim, &mut cache.inks);
+            if m.font >= SMALLEST_TEXT {
+                p.draw_text(area, screen, m, default_bg, dim, cache);
+            }
+        });
+        if cy < screen.size.rows && shape != CursorShape::Hidden {
+            let r = Rect::new(
+                area.x + cx as f32 * cell_w,
+                area.y + cy as f32 * cell_h,
+                cell_w,
+                cell_h,
+            );
+            let color = mix(default_bg, cursor, dim);
+            if !focused || shape == CursorShape::HollowBlock {
+                self.window.paint_quad(
+                    fill(bounds(r), ink(0, 0.))
+                        .border_widths(px(1.))
+                        .border_color(ink(color, self.alpha * 0.68)),
+                );
+            } else if shape == CursorShape::Beam {
+                self.round(Rect::new(r.x, r.y, 2., r.h), 0., color);
+            } else if shape == CursorShape::Underline {
+                self.round(Rect::new(r.x, r.bottom() - 2., r.w, 2.), 0., color);
+            }
+        }
+    }
+
+    /// Fills the backgrounds, and finds the foreground of every visible cell.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_backgrounds(
+        &mut self,
+        area: Rect,
+        screen: &Screen,
+        m: Metrics,
+        default_bg: u32,
+        block: Option<(usize, usize, u32)>,
+        dim: f32,
+        inks: &mut Vec<u32>,
+    ) {
+        let theme = self.theme;
+        let cell_w = m.width;
+        let cell_h = m.height;
+        let simple = m.font < SMALLEST_TEXT;
+        let cols = visible(area.w, cell_w, screen.size.columns);
+        inks.clear();
+        // Neighbors mostly share their colors.
+        let mut last = None;
+
+        for (y, row) in screen.cells.chunks(screen.size.columns).enumerate() {
+            let top = area.y + y as f32 * cell_h;
+            if top >= area.bottom() {
+                break;
+            }
+            let mut span_start = 0;
+            let mut span_bg = default_bg;
+            let mut tiny = None;
+            let mut tiny_color = 0;
+
+            for (x, cell) in row.iter().take(cols).enumerate() {
+                let flags = cell.flags & (Flags::INVERSE | Flags::DIM | Flags::HIDDEN);
+                let source = (cell.fg, cell.bg, flags);
+                let (mut fg, mut bg) = match last {
+                    Some((key, colors)) if key == source => colors,
+                    _ => {
+                        let mut fg = theme.color(cell.fg, &screen.colors);
+                        let mut bg = theme.color(cell.bg, &screen.colors);
+                        if flags.contains(Flags::INVERSE) {
+                            std::mem::swap(&mut fg, &mut bg);
+                        }
+                        if flags.contains(Flags::DIM) {
+                            fg = mix(bg, fg, 0.58);
+                        }
+                        if flags.contains(Flags::HIDDEN) {
+                            fg = NO_INK;
+                        }
+                        last = Some((source, (fg, bg)));
+                        (fg, bg)
+                    }
+                };
+                if screen.selection.is_some_and(|s| {
+                    s.contains(Point::new(Line(y as i32 - screen.offset as i32), Column(x)))
+                }) {
+                    bg = theme.selection;
+                    fg = theme.selection_text;
+                }
+                if let Some((cx, cy, cursor)) = block
+                    && (x, y) == (cx, cy)
+                {
+                    fg = default_bg;
+                    bg = cursor;
+                }
+                if span_bg != bg {
+                    if span_bg != default_bg {
+                        self.round(
+                            Rect::new(
+                                area.x + span_start as f32 * cell_w,
+                                top,
+                                (x - span_start) as f32 * cell_w,
+                                cell_h,
+                            ),
+                            0.,
+                            mix(default_bg, span_bg, dim),
+                        );
+                    }
+                    span_start = x;
+                    span_bg = bg;
+                }
+
+                if !simple {
+                    inks.push(fg);
+                    continue;
+                }
+                let ch = if fg == NO_INK
+                    || cell.c.is_control()
+                    || cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                {
+                    ' '
+                } else {
+                    cell.c
+                };
+                if tiny.is_some() && (ch == ' ' || fg != tiny_color) {
+                    let start = tiny.take().unwrap();
+                    self.round(
+                        Rect::new(
+                            area.x + start as f32 * cell_w,
+                            top + cell_h * 0.25,
+                            (x - start) as f32 * cell_w,
+                            (cell_h * 0.45).max(0.65),
+                        ),
+                        0.2,
+                        mix(default_bg, tiny_color, dim * 0.76),
+                    );
+                }
+                if ch != ' ' && tiny.is_none() {
+                    tiny = Some(x);
+                    tiny_color = fg;
+                }
+            }
+            if span_bg != default_bg {
+                self.round(
+                    Rect::new(
+                        area.x + span_start as f32 * cell_w,
+                        top,
+                        (cols - span_start) as f32 * cell_w,
+                        cell_h,
+                    ),
+                    0.,
+                    mix(default_bg, span_bg, dim),
+                );
+            }
+            if let Some(start) = tiny {
+                self.round(
+                    Rect::new(
+                        area.x + start as f32 * cell_w,
+                        top + cell_h * 0.25,
+                        (cols - start) as f32 * cell_w,
+                        (cell_h * 0.45).max(0.65),
+                    ),
+                    0.2,
+                    mix(default_bg, tiny_color, dim * 0.76),
+                );
+            }
+        }
+    }
+
+    /// Every glyph is placed on its own cell. Text is only shaped to find out
+    /// which glyphs that takes, never to lay out a row.
+    fn draw_text(
+        &mut self,
+        area: Rect,
+        screen: &Screen,
+        m: Metrics,
+        default_bg: u32,
+        dim: f32,
+        cache: &mut GlyphCache,
+    ) {
+        let theme = self.theme;
+        let cell_w = m.width;
+        let cell_h = m.height;
+        let cols = visible(area.w, cell_w, screen.size.columns);
+        let scale = self.window.scale_factor();
+        let stroke = (m.font * scale * 0.08).round().max(1.) as i32;
+        // One baseline for all rows, whichever fonts they fall back to.
+        let base = self.layout("0", m.font, Flags::empty(), None);
+        let padding = (px(cell_h) - base.ascent - base.descent) / 2.;
+        let baseline = f32::from(padding + base.ascent);
+        let underline = f32::from(underline_y_offset(px(cell_h), base.ascent, base.descent));
+        let strikeout = (f32::from(base.ascent) * 0.5 + baseline) * 0.5;
+        let pen = underlines::Pen::new(m.font, cell_w, cell_h, scale);
+        // The edges that GPUI rounds a background to, as in `draw_box`.
+        let edge = |v: f32| (v * scale - 0.5).ceil() as i32;
+        let column = |x: usize| edge(area.x + x as f32 * cell_w);
+        let mut text = String::new();
+        let mut last = (NO_INK, ink(0, 0.));
+        let inks = std::mem::take(&mut cache.inks);
+
+        for (y, (row, inks)) in screen
+            .cells
+            .chunks(screen.size.columns)
+            .zip(inks.chunks(cols))
+            .enumerate()
+        {
+            let row = &row[..inks.len()];
+            let top = area.y + y as f32 * cell_h;
+            let mut lines = Flags::empty();
+            let mut next = 0;
+            while next < row.len() {
+                let x = next;
+                let cell = &row[x];
+                next += 1;
+                lines |= cell.flags;
+                let marks = marks_of(cell);
+                if inks[x] == NO_INK
+                    || (cell.c == ' ' && marks.is_none())
+                    || cell.c.is_control()
+                    || cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                if last.0 != inks[x] {
+                    last = (inks[x], ink(mix(default_bg, inks[x], dim), self.alpha));
+                }
+                let color = last.1;
+                let style = cell.flags & Flags::BOLD_ITALIC;
+                let left = area.x + x as f32 * cell_w;
+                let same =
+                    |i: usize| inks[i] == inks[x] && row[i].flags & Flags::BOLD_ITALIC == style;
+
+                if marks.is_none() {
+                    if matches!(cell.c, '\u{2500}'..='\u{259f}') {
+                        if boxes::stretches(cell.c) {
+                            while next < row.len()
+                                && row[next].c == cell.c
+                                && inks[next] == inks[x]
+                                && marks_of(&row[next]).is_none()
+                            {
+                                lines |= row[next].flags;
+                                next += 1;
+                            }
+                        }
+                        let right = area.x + next as f32 * cell_w;
+                        let r = Rect::new(left, top, right - left, cell_h);
+                        if self.draw_box(cell.c, r, stroke, color) {
+                            continue;
+                        }
+                        next = x + 1;
+                    }
+                    if !joins(cell.c) && !regional(cell.c) {
+                        let glyph = cache.get(cell.c, style, || {
+                            self.layout(cell.c.encode_utf8(&mut [0; 4]), m.font, style, None)
+                        });
+                        match glyph {
+                            Glyph::Blank => continue,
+                            Glyph::Single(font, id, emoji) => {
+                                let origin = point(px(left), px(top + baseline));
+                                self.draw_glyph(origin, font, id, emoji, m.font, color);
+                                continue;
+                            }
+                            Glyph::Shaped => {}
+                        }
+                    }
+                }
+
+                // The cells that have to be shaped together.
+                let mut end = next;
+                let mut forced = None;
+                if joins(cell.c) {
+                    let mut i = next;
+                    while i < row.len() && same(i) && (joins(row[i].c) || row[i].c == ' ') {
+                        i += 1;
+                        if row[i - 1].c != ' ' {
+                            end = i;
+                        }
+                    }
+                } else if regional(cell.c)
+                    && marks.is_none()
+                    && row.get(next).is_some_and(|cell| regional(cell.c))
+                {
+                    end += 1;
+                    forced = Some(px(cell_w));
+                }
+                text.clear();
+                for cell in &row[x..end] {
+                    text.push(cell.c);
+                    text.extend(cell.zerowidth().into_iter().flatten());
+                    lines |= cell.flags;
+                }
+                next = end;
+                let layout = self.layout(&text, m.font, style, forced);
+                for run in &layout.runs {
+                    for glyph in &run.glyphs {
+                        let origin = point(
+                            px(left) + glyph.position.x,
+                            px(top + baseline) + glyph.position.y,
+                        );
+                        self.draw_glyph(
+                            origin,
+                            run.font_id,
+                            glyph.id,
+                            glyph.is_emoji,
+                            m.font,
+                            color,
+                        );
+                    }
+                }
+            }
+
+            if lines.intersects(Flags::ALL_UNDERLINES) {
+                let (y, bottom) = (edge(top + underline), edge(top + cell_h));
+                let key = |i: usize| {
+                    let cell = &row[i];
+                    let style = underline_style(cell.flags).filter(|_| inks[i] != NO_INK)?;
+                    Some((style, underline_color(cell, theme, &screen.colors, inks[i])))
+                };
+                for (run, (style, color)) in runs(row.len(), key) {
+                    let color = ink(mix(default_bg, color, dim), self.alpha);
+                    let run = column(run.start)..column(run.end);
+                    pen.draw(style, column(0), run, y, bottom, |shape| {
+                        draw_underline(self.window, shape, scale, color);
+                    });
+                }
+            }
+            if lines.contains(Flags::STRIKEOUT) {
+                let key = |i: usize| {
+                    let struck = row[i].flags.contains(Flags::STRIKEOUT);
+                    (struck && inks[i] != NO_INK).then_some(inks[i])
+                };
+                for (run, color) in runs(row.len(), key) {
+                    let origin = point(px(area.x + run.start as f32 * cell_w), px(top + strikeout));
+                    let width = px(run.len() as f32 * cell_w);
+                    let style = StrikethroughStyle {
+                        thickness: px(1.),
+                        color: Some(ink(mix(default_bg, color, dim), self.alpha)),
+                    };
+                    self.window.paint_strikethrough(origin, width, &style);
+                }
+            }
+        }
+        cache.inks = inks;
+    }
+
+    fn layout(&self, text: &str, sz: f32, style: Flags, cell: Option<Pixels>) -> Arc<LineLayout> {
+        let run = TextRun {
+            len: text.len(),
+            font: self.fonts.styled(style),
+            ..Default::default()
+        };
+        self.window.text_system().layout_line(
+            SharedString::from(text.to_owned()),
+            px(sz),
+            &[run],
+            cell,
+        )
+    }
+
+    fn draw_glyph(
+        &mut self,
+        origin: gpui::Point<Pixels>,
+        font: FontId,
+        id: GlyphId,
+        emoji: bool,
+        sz: f32,
+        color: Hsla,
+    ) {
+        let _ = if emoji {
+            self.window.paint_emoji(origin, font, id, px(sz))
+        } else {
+            self.window.paint_glyph(origin, font, id, px(sz), color)
+        };
+    }
+
+    /// Returns false if the font has to draw this character.
+    fn draw_box(&mut self, c: char, cell: Rect, stroke: i32, color: Hsla) -> bool {
+        // The edges that GPUI rounds a background to, so that cells meet.
+        let scale = self.window.scale_factor();
+        let edge = |v: f32| (v * scale - 0.5).ceil() as i32;
+        let (x, y) = (edge(cell.x), edge(cell.y));
+        let (w, h) = (edge(cell.right()) - x, edge(cell.bottom()) - y);
+        if !boxes::supports(c, w, h, stroke) {
+            return false;
+        }
+        let place = |[left, top, right, bottom]: boxes::Edges| {
+            let at = |v: i32| px(v as f32 / scale);
+            Bounds::from_corners(
+                point(at(x + left), at(y + top)),
+                point(at(x + right), at(y + bottom)),
+            )
+        };
+        let window = &mut *self.window;
+        boxes::draw(c, w, h, stroke, |shape| match shape {
+            boxes::Shape::Fill(edges) => window.paint_quad(fill(place(edges), color)),
+            boxes::Shape::Shade(edges, opacity) => {
+                window.paint_quad(fill(place(edges), color.opacity(opacity)));
+            }
+            boxes::Shape::Arc(edges, radius) => {
+                let mask = ContentMask {
+                    bounds: place([0, 0, w, h]),
+                };
+                let device = |v: i32| px(v as f32 / scale);
+                let arc = fill(place(edges), ink(0, 0.))
+                    .corner_radii(device(radius))
+                    .border_widths(device(stroke))
+                    .border_color(color);
+                window.with_content_mask(Some(mask), |window| window.paint_quad(arc));
+            }
+        });
+        true
+    }
+}
+
+/// Combining characters. Alacritty keeps an underline color in the same place,
+/// and then returns an empty list, which must not look like text to shape.
+fn marks_of(cell: &Cell) -> Option<&[char]> {
+    cell.zerowidth().filter(|marks| !marks.is_empty())
+}
+
+/// The color that a program chose for underlines, or that of the text.
+/// Selecting or inverting text keeps the former, so that errors stay red.
+fn underline_color(cell: &Cell, theme: Theme, colors: &Colors, text: u32) -> u32 {
+    let Some(color) = cell.underline_color() else {
+        return text;
+    };
+    let color = theme.color(color, colors);
+    if !cell.flags.contains(Flags::DIM) {
+        return color;
+    }
+    let inverse = cell.flags.contains(Flags::INVERSE);
+    let bg = if inverse { cell.fg } else { cell.bg };
+    mix(theme.color(bg, colors), color, 0.58)
+}
+
+fn underline_style(flags: Flags) -> Option<Style> {
+    if !flags.intersects(Flags::ALL_UNDERLINES) {
+        return None;
+    }
+    Some(if flags.contains(Flags::UNDERCURL) {
+        Style::Curly
+    } else if flags.contains(Flags::DOUBLE_UNDERLINE) {
+        Style::Double
+    } else if flags.contains(Flags::DOTTED_UNDERLINE) {
+        Style::Dotted
+    } else if flags.contains(Flags::DASHED_UNDERLINE) {
+        Style::Dashed
+    } else {
+        Style::Single
+    })
+}
+
+/// Neighbors with the same key, without those that have none.
+fn runs<K: PartialEq>(
+    count: usize,
+    key: impl Fn(usize) -> Option<K>,
+) -> impl Iterator<Item = (Range<usize>, K)> {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        while next < count {
+            let start = next;
+            next += 1;
+            if let Some(found) = key(start) {
+                while next < count && key(next).as_ref() == Some(&found) {
+                    next += 1;
+                }
+                return Some((start..next, found));
+            }
+        }
+        None
+    })
+}
+
+/// Paints one primitive. Patterns start at their origin and are clipped to the
+/// run, and the renderer skips the part outside.
+fn draw_underline(window: &mut Window, shape: underlines::Shape, scale: f32, color: Hsla) {
+    let at = |v: f32| px(v / scale);
+    let line = |thickness: i32, wavy| UnderlineStyle {
+        thickness: at(thickness as f32),
+        color: Some(color),
+        wavy,
+    };
+    match shape {
+        underlines::Shape::Fill([left, top, right, bottom]) => window.paint_underline(
+            point(at(left as f32), at(top as f32)),
+            at((right - left) as f32),
+            &line(bottom - top, false),
+        ),
+        underlines::Shape::Dashes {
+            area: [left, top, right, bottom],
+            origin,
+            length,
+        } => {
+            let place = |left: i32, inset: f32| {
+                Bounds::from_corners(
+                    point(at(left as f32 + inset), at(top as f32 + inset)),
+                    point(at(right as f32 - inset), at(bottom as f32 - inset)),
+                )
+            };
+            let dashes = fill(place(origin, 0.), checkerboard(color, length as f32));
+            // GPUI rounds a mask outward, so stay clear of the next pixel.
+            let mask = ContentMask {
+                bounds: place(left, 0.25),
+            };
+            window.with_content_mask(Some(mask), |window| window.paint_quad(dashes));
+        }
+        underlines::Shape::Wave {
+            area: [left, top, right, _],
+            origin,
+            stroke,
+        } => window.paint_underline_with_exclusions(
+            point(at(origin as f32), at(top as f32)),
+            at((right - origin) as f32),
+            &line(stroke, true),
+            &[ScaledPixels(origin as f32)..ScaledPixels(left as f32)],
+        ),
+    }
+}
+
+/// The number of cells, at least partly inside of a pane that may be smaller
+/// than its grid while it changes size.
+fn visible(space: f32, cell: f32, count: usize) -> usize {
+    ((space / cell).ceil() as usize).clamp(1, count.max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alacritty_terminal::vte::ansi::Color;
+    use gpui::{ShapedGlyph, ShapedRun};
+
+    fn layout(glyphs: &[(u32, f32)]) -> Arc<LineLayout> {
+        Arc::new(LineLayout {
+            runs: vec![ShapedRun {
+                font_id: FontId(7),
+                glyphs: glyphs
+                    .iter()
+                    .map(|&(id, x)| ShapedGlyph {
+                        id: GlyphId(id),
+                        position: point(px(x), px(0.)),
+                        index: 0,
+                        is_emoji: false,
+                    })
+                    .collect(),
+            }],
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn characters_are_shaped_once_per_style_and_the_cache_is_bounded() {
+        let mut cache = GlyphCache::default();
+        let calls = std::cell::Cell::new(0);
+        let mut get = |c, style, glyphs: &[(u32, f32)]| {
+            cache.get(c, style, || {
+                calls.set(calls.get() + 1);
+                layout(glyphs)
+            })
+        };
+        for _ in 0..2 {
+            for (i, style) in [
+                Flags::empty(),
+                Flags::BOLD,
+                Flags::ITALIC,
+                Flags::BOLD_ITALIC,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for c in ['a', '字'] {
+                    let glyph = get(c, style, &[(i as u32, 0.)]);
+                    assert!(
+                        matches!(glyph, Glyph::Single(FontId(7), GlyphId(id), false) if id == i as u32)
+                    );
+                }
+            }
+        }
+        assert_eq!(calls.get(), 8);
+        assert!(matches!(get('b', Flags::empty(), &[]), Glyph::Blank));
+        assert!(matches!(
+            get('c', Flags::empty(), &[(1, 3.)]),
+            Glyph::Shaped
+        ));
+        assert!(matches!(
+            get('d', Flags::empty(), &[(1, 0.), (2, 0.)]),
+            Glyph::Shaped
+        ));
+        for c in ('\u{4e00}'..).take(MAX_GLYPHS * 2) {
+            get(c, Flags::empty(), &[(1, 0.)]);
+        }
+        assert!(cache.other.len() <= MAX_GLYPHS);
+    }
+
+    #[test]
+    fn only_cells_inside_the_pane_are_visited() {
+        assert_eq!(visible(80., 8., 10), 10);
+        assert_eq!(visible(81., 8., 20), 11);
+        assert_eq!(visible(400., 8., 20), 20);
+        assert_eq!(visible(0., 8., 20), 1);
+    }
+
+    #[test]
+    fn an_underline_color_is_not_a_combining_character() {
+        let mut cell = Cell::default();
+        assert_eq!(marks_of(&cell), None);
+        cell.set_underline_color(Some(Color::Indexed(1)));
+        assert_eq!(cell.zerowidth(), Some(&[][..]));
+        assert_eq!(marks_of(&cell), None);
+        cell.push_zerowidth('\u{301}');
+        assert_eq!(marks_of(&cell), Some(&['\u{301}'][..]));
+    }
+
+    #[test]
+    fn every_underline_has_its_style() {
+        for (flag, style) in [
+            (Flags::UNDERLINE, Style::Single),
+            (Flags::DOUBLE_UNDERLINE, Style::Double),
+            (Flags::DOTTED_UNDERLINE, Style::Dotted),
+            (Flags::DASHED_UNDERLINE, Style::Dashed),
+            (Flags::UNDERCURL, Style::Curly),
+        ] {
+            assert_eq!(underline_style(flag | Flags::BOLD), Some(style));
+        }
+        assert_eq!(underline_style(Flags::STRIKEOUT | Flags::BOLD), None);
+    }
+
+    #[test]
+    fn underlines_have_their_own_color() {
+        let (theme, colors) = (Theme::default(), Colors::default());
+        let mut cell = Cell::default();
+        assert_eq!(underline_color(&cell, theme, &colors, 0x123456), 0x123456);
+        cell.set_underline_color(Some(Color::Indexed(196)));
+        for flags in [Flags::empty(), Flags::INVERSE] {
+            cell.flags = flags;
+            assert_eq!(underline_color(&cell, theme, &colors, 0x123456), 0xff0000);
+        }
+        for (flags, bg) in [
+            (Flags::DIM, theme.color(cell.bg, &colors)),
+            (Flags::DIM | Flags::INVERSE, theme.color(cell.fg, &colors)),
+        ] {
+            cell.flags = flags;
+            let color = underline_color(&cell, theme, &colors, 0x123456);
+            assert_eq!(color, mix(bg, 0xff0000, 0.58));
+        }
+    }
+
+    #[test]
+    fn neighbors_with_the_same_key_form_one_run() {
+        let keys = [None, Some(1), Some(1), Some(2), None, None, Some(2)];
+        let found: Vec<_> = runs(keys.len(), |i| keys[i]).collect();
+        assert_eq!(found, [(1..3, 1), (3..4, 2), (6..7, 2)]);
+        assert_eq!(runs(0, |_| Some(0)).count(), 0);
+        assert_eq!(runs(3, |_| Some(0)).collect::<Vec<_>>(), [(0..3, 0)]);
+    }
+
+    #[test]
+    fn scripts_that_need_their_neighbors() {
+        assert!("שمनখကខ".chars().all(joins));
+        assert!(!"aéжλ漢かไ한😀─\u{e0b0}".chars().any(joins));
+    }
+}

@@ -1,0 +1,812 @@
+"""Integration tests for Multi Term on native Wayland.
+
+Each test starts its own randomly named session in a private headless Sway (see
+harness.py), types with a virtual keyboard, and checks facts that do not depend
+on rendering: files written by the shells, their kernel terminal sizes, process
+identity, and the compositor's window tree.
+"""
+import argparse
+import os
+import signal
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+from harness import Desktop, Process, check, descendants, equal
+
+DEFAULT_BINARY = Path(__file__).resolve().parents[2] / "target/debug/multi-term"
+TESTS = []
+
+
+def test(function):
+    TESTS.append(function)
+    return function
+
+
+def sizes(shells):
+    return [s.size() for s in shells]
+
+
+@test
+def tabs_keep_their_shells(desk):
+    """New, next, previous and numbered tabs each reach their own unchanged shell."""
+    app = desk.app()
+    [one] = app.launch()
+    work = desk.dirs["home"] / "work dir"
+    work.mkdir(exist_ok=True)
+    app.run("cd 'work dir'; MARK=one")
+    app.expect_shell(one, "one", "at startup")
+
+    app.press("ctrl+shift+t")
+    _, two = app.wait_shells(2)
+    app.wait_selected(two)
+    app.run("MARK=two")
+    info = app.expect_shell(two, "two", "after opening tab 2")
+    equal(info["cwd"], str(work), "Directory inherited by a new tab")
+
+    app.press("ctrl+shift+t")
+    _, _, three = app.wait_shells(3)
+    app.wait_selected(three)
+    app.run("MARK=three")
+    equal(len({s.pid for s in (one, two, three)}), 3, "Distinct shells")
+
+    app.press("alt+1")
+    app.expect_shell(one, "one", "after Alt+1")
+    app.press("ctrl+Tab")
+    app.expect_shell(two, "two", "after Ctrl+Tab")
+    app.press("ctrl+shift+Tab", "ctrl+shift+Tab")
+    app.expect_shell(three, "three", "after going back past the first tab")
+
+    # An idle shell closes without a question, and only that one.
+    app.press("alt+2", "ctrl+shift+w")
+    equal(app.wait_shells(2), [one, three], "Shells left after closing tab 2")
+    app.press("alt+1")
+    app.expect_shell(one, "one", "after closing tab 2")
+    app.press("alt+2")
+    app.expect_shell(three, "three", "in the renumbered tab 2")
+
+
+@test
+def overview_and_lift(desk):
+    """The overview selects without typing or resizing. A lifted terminal is usable."""
+    app = desk.app("--tabs", "3")
+    one, two, three = app.launch()
+    # A background tab gets its real size when first shown.
+    for shell, key in ((two, "alt+2"), (three, "alt+3"), (one, "alt+1")):
+        app.press(key)
+        app.wait_selected(shell)
+    desk.until("all tabs to have the same size", lambda: len(set(sizes([one, two, three]))) == 1)
+    before = sizes([one, two, three])
+
+    app.press("ctrl+shift+o", "Tab")
+    app.wait_selected(two)
+    # Typing here filters terminals. It must not reach a shell.
+    app.type("rec leaked", enter=False)
+    app.press("Escape")
+    app.wait_selected(two)
+    equal(sizes([one, two, three]), before, "Terminal sizes in the overview")
+
+    app.press("space")
+    desk.until("the lifted terminal to shrink", lambda: two.size() < before[1])
+    app.run("MARK=lifted")
+    app.expect_shell(two, "lifted", "while lifted")
+    equal([one.size(), three.size()], [before[0], before[2]], "Sizes of the terminals behind it")
+
+    # Back to the grid, across to the next terminal, and open it as a tab.
+    app.press("Escape", "Tab")
+    app.wait_selected(three)
+    app.press("Return")
+    app.expect_shell(three, where="after opening a tab from the overview")
+    app.press("alt+2")
+    app.expect_shell(two, "lifted", "in its tab after being lifted")
+    desk.until("the lifted terminal to regain its size", lambda: two.size() == before[1])
+    check(app.file("rec-leaked") is None, "Text typed in the overview ran in a shell")
+
+
+@test
+def overview_filter(desk):
+    """Narrow the grid, open a multi-word title and pop out a numbered match."""
+    app = desk.app("--tabs", "3")
+    one, two, three = app.launch()
+    app.press("alt+2")
+    app.wait_selected(two)
+    app.run("printf '\\033]2;Build server\\007'; MARK=build; echo ready > $MT_DIR/set")
+    app.wait_file("set")
+    app.press("alt+1")
+    app.wait_selected(one)
+    before = sizes([one, two, three])
+    app.press("ctrl+shift+o")
+    app.type("build server")
+    desk.until("a live filtered result", lambda: app.main()["name"].startswith("Build server "))
+    equal(sizes([one, two, three]), before, "Filtering must keep PTY sizes")
+    app.press("Return")
+    app.expect_shell(two, "build", "in the only matching terminal")
+
+    # A missing result must keep the search active and the shell protected.
+    app.press("ctrl+shift+o", "ctrl+shift+k")
+    app.type("rec leaked", enter=True)
+    app.press("ctrl+a")
+    app.type("#3")
+    app.press("ctrl+alt+Return")
+    app.wait_floating()
+    app.expect_shell(three, where="in the numbered result's pop-out")
+    app.press("ctrl+alt+Return")
+    app.wait_main()
+    check(app.file("rec-leaked") is None, "An unmatched query ran in a shell")
+    app.press("ctrl+shift+k")
+    app.type("#1")
+    app.press("ctrl+shift+space")
+    app.expect_shell(one, where="after enlarging a filtered preview")
+
+
+@test
+def native_popout_and_dock(desk):
+    """Ctrl+Alt+Enter moves a running shell to a floating window and back."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.press("alt+2")
+    app.wait_selected(two)
+    app.run("MARK=popped; count job &")
+    app.wait_progress("job")
+    docked = two.size()
+
+    app.press("ctrl+alt+Return")
+    window = app.wait_floating()
+    check(app.main(), "The main window disappeared")
+    equal(len(app.windows()), 2, "Windows after popping out")
+    app.wait_selected(two)
+    app.expect_shell(two, "popped", "in the floating window")
+    desk.until("the terminal to fit its window", lambda: two.size() != docked)
+    app.wait_progress("job")
+
+    app.press("ctrl+alt+Return")
+    desk.until("the floating window to close", lambda: not app.floating())
+    app.wait_main()
+    app.wait_selected(two)
+    app.expect_shell(two, "popped", "after docking")
+    desk.until("the docked terminal to regain its size", lambda: two.size() == docked)
+
+    # Closing the native window docks too. It must not end the shell.
+    app.press("ctrl+alt+Return")
+    again = app.wait_floating()
+    check(again["id"] != window["id"], "Expected a new window")
+    desk.swaymsg(f"[con_id={again['id']}] kill")
+    desk.until("the floating window to close", lambda: not app.floating())
+    app.wait_main()
+    app.wait_selected(two)
+    app.expect_shell(two, "popped", "after closing the floating window")
+    app.wait_progress("job")
+    app.press("alt+1")
+    app.expect_shell(one, where="in the tab that was never popped out")
+
+
+@test
+def splits_and_dividers(desk):
+    """Panes are separate shells, and each divider moves only its own panes."""
+    app = desk.app()
+    [left] = app.launch()
+    app.run("MARK=left")
+    app.expect_shell(left, "left", "before splitting")
+    full = left.size()
+
+    app.press("ctrl+shift+d")
+    _, top = app.wait_shells(2)
+    app.expect_shell(top, "", "after splitting right")
+    desk.until("columns to be shared", lambda: left.size()[0] < full[0] * 0.6 and top.size()[0] < full[0] * 0.6)
+    app.press("ctrl+shift+e")
+    _, _, bottom = app.wait_shells(3)
+    app.expect_shell(bottom, "", "after splitting down")
+    panes = [left, top, bottom]
+    desk.until("rows to be shared", lambda: top.size()[1] < left.size()[1] * 0.6)
+    desk.until("equal rows", lambda: abs(top.size()[1] - bottom.size()[1]) <= 1)
+    start = sizes(panes)
+
+    # The horizontal divider concerns only the two right panes.
+    app.press("ctrl+alt+k", "ctrl+alt+k")
+    desk.until("the lower pane to grow", lambda: bottom.size()[1] > start[2][1] + 1)
+    app.expect_shell(bottom, "", "after resizing")
+    rows = sizes(panes)
+    equal(rows[0], start[0], "Size of the left pane after moving the right side's divider")
+    check(rows[1][1] < start[1][1], "The upper pane did not shrink")
+    equal([s[0] for s in rows], [s[0] for s in start], "Columns after moving the horizontal divider")
+
+    # The vertical one changes columns on both sides and no rows.
+    app.press("ctrl+alt+Left")
+    app.expect_shell(left, "left", "after moving focus left")
+    app.press("ctrl+alt+l", "ctrl+alt+l")
+    desk.until("the left pane to grow", lambda: left.size()[0] > rows[0][0] + 2)
+    app.expect_shell(left, "left", "after resizing")
+    columns = sizes(panes)
+    check(columns[1][0] < rows[1][0], "The right side did not shrink")
+    equal(columns[1][0], columns[2][0], "Columns of the two right panes")
+    equal([s[1] for s in columns], [s[1] for s in rows], "Rows after moving the vertical divider")
+
+    # Zooming gives one pane all the space, then restores the same layout.
+    app.press("ctrl+shift+Return")
+    desk.until("the zoomed pane to fill the tab", lambda: left.size()[0] > full[0] * 0.9)
+    equal(sizes([top, bottom]), columns[1:], "Sizes of the hidden panes")
+    app.press("ctrl+shift+Return")
+    desk.until("the layout to be restored", lambda: sizes(panes) == columns)
+
+    app.press("ctrl+shift+w")
+    equal(app.wait_shells(2), [top, bottom], "Panes left after closing one")
+    desk.until("the others to take its space", lambda: top.size()[0] > full[0] * 0.9)
+
+
+@test
+def panes_move_between_tabs(desk):
+    """Breaking a pane out and joining it again keeps the running shell."""
+    app = desk.app()
+    [one] = app.launch()
+    app.expect_shell(one)
+    full = one.size()
+    app.press("ctrl+shift+d")
+    _, two = app.wait_shells(2)
+    app.wait_selected(two)
+    app.run("MARK=moved")
+    app.expect_shell(two, "moved", "in the split")
+    desk.until("the split to be laid out", lambda: two.size()[0] < full[0] * 0.6)
+
+    app.press("ctrl+shift+y")
+    app.expect_shell(two, "moved", "in its new tab")
+    desk.until("the pane to fill its tab", lambda: two.size() == full)
+    app.press("alt+1")
+    app.expect_shell(one, where="in the tab it left")
+    desk.until("the other pane to fill its tab", lambda: one.size() == full)
+
+    app.press("alt+2", "ctrl+shift+j")
+    app.expect_shell(two, "moved", "after joining the first tab")
+    desk.until("both panes to share a tab", lambda: all(s[0] < full[0] * 0.6 for s in sizes([one, two])))
+    equal(app.shells(), [one, two], "Running shells")
+
+
+@test
+def detach_and_reopen(desk):
+    """With no window left, jobs continue and a second launch shows the same session."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.run("MARK=kept; count job")  # In the foreground.
+    app.wait_progress("job")
+
+    def reopen():
+        client = desk.spawn(app.args, log=app.log, env=app.env)
+        desk.until("the second launch to return", lambda: client.poll() is not None)
+        equal(client.returncode, 0, "Exit code of the second launch")
+        app.wait_main()
+        equal(len(app.windows()), 1, "Windows after reopening")
+        equal(app.shells(), [one, two], "Shells after reopening")
+
+    app.press("ctrl+shift+b")
+    desk.until("the window to close", lambda: not app.windows())
+    app.wait_progress("job", by=10)
+    check(app.identity.alive(), "Detaching ended the session")
+    # Listing must neither open the window nor name sessions of other displays.
+    listed = desk.run([desk.binary, "--list-sessions"]).decode().split()
+    equal(listed, [app.name], "Listed sessions")
+    check(not app.windows(), "Listing sessions opened a window")
+    reopen()
+
+    # Closing the window natively is the same as detaching.
+    desk.swaymsg(f"[con_id={app.main()['id']}] kill")
+    desk.until("the window to close", lambda: not app.windows())
+    # Leave enough time to release the display server connection.
+    app.wait_progress("job", by=31)
+    reopen()
+
+    app.press("ctrl+c")
+    app.expect_shell(one, "kept", "after interrupting the job")
+    app.press("alt+2")
+    app.expect_shell(two, where="in the second tab")
+
+
+@test
+def closing_a_busy_terminal_asks(desk):
+    """A running program is ended only after confirmation, without its neighbours."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.run("(echo $BASHPID > $MT_DIR/busy; exec sleep 600)")
+    job = Process(int(app.wait_file("busy")))
+    app.press("ctrl+shift+w", "Escape")
+    # Reaching the other tab proves that both keys were handled.
+    app.press("alt+2")
+    app.expect_shell(two, where="after cancelling")
+    check(job.alive() and one.alive(), "Cancelling ended the terminal")
+
+    app.press("alt+1")
+    app.wait_selected(one)
+    app.press("ctrl+shift+w", "Return")
+    equal(app.wait_shells(1), [two], "Shells left")
+    desk.until("the program to end", lambda: not job.alive())
+    app.expect_shell(two, where="after its neighbour ended")
+
+
+@test
+def quit_after_confirmation(desk):
+    """Quitting asks first, then ends every shell and job and exits cleanly."""
+    app = desk.app("--tabs", "2")
+    shells = app.launch()
+    app.run("(echo $BASHPID > $MT_DIR/busy; exec sleep 600)")
+    job = Process(int(app.wait_file("busy")))
+    app.press("alt+2")
+    app.wait_selected(shells[1])
+
+    app.press("ctrl+shift+q", "Escape")
+    app.expect_shell(shells[1], where="after cancelling")
+    check(job.alive(), "Cancelling ended a job")
+
+    app.press("ctrl+shift+q", "Return")
+    equal(app.wait_exit(), 0, "Exit code")
+    for process in [*shells, job]:
+        desk.until("every shell and job to end", lambda p=process: not p.alive())
+    equal(app.windows(), [], "Windows left")
+    equal(desk.run([desk.binary, "--list-sessions"]), b"", "Sessions left")
+
+
+@test
+def close_protects_shell_jobs(desk):
+    """A background job, stopped job or exec'd program needs confirmation."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.run("(echo $BASHPID > $MT_DIR/background; exec sleep 300) &")
+    background = Process(int(app.wait_file("background")))
+    app.expect_shell(one)
+    app.press("ctrl+shift+w", "Escape")
+    app.expect_shell(one, where="after keeping the background job")
+    check(background.alive(), "Background job killed")
+    app.run("kill %1; wait")
+    desk.until("background job to end", lambda: not background.alive())
+    app.run("(echo $BASHPID > $MT_DIR/foreground; exec sleep 300)")
+    stopped = Process(int(app.wait_file("foreground")))
+    app.press("ctrl+z")
+    app.expect_shell(one)
+    app.press("ctrl+shift+w", "Escape")
+    app.expect_shell(one, where="after keeping the stopped job")
+    check(stopped.alive(), "Suspended job killed")
+    app.press("alt+2")
+    app.wait_selected(two)
+    app.run("exec sleep 300")
+    desk.until("replacement program", lambda: Path(f"/proc/{two.pid}/comm").read_text().strip() == "sleep")
+    app.press("ctrl+shift+w", "Escape", "alt+1")
+    app.wait_selected(one)
+    check(two.alive(), "Replacement program killed")
+    app.press("alt+2", "ctrl+shift+w", "Return")
+    equal(app.wait_shells(1), [one], "Only the confirmed terminal should end")
+
+
+@test
+def dock_last_ephemeral_window(desk):
+    """Closing the main window and docking its only pop-out preserves all jobs."""
+    app = desk.app("--ephemeral", "--tabs", "2")
+    one, two = app.launch()
+    app.run("count busy")
+    app.wait_progress("busy")
+    app.press("alt+2")
+    app.wait_selected(two)
+    app.press("ctrl+alt+Return")
+    app.wait_floating()
+    desk.swaymsg(f"[con_id={app.main()['id']}] kill")
+    desk.until("the main window to close", lambda: not app.main())
+    floating = app.wait_floating()
+    desk.swaymsg(f"[con_id={floating['id']}] kill")
+    app.wait_progress("busy", by=5)
+    app.press("Escape", "ctrl+alt+Return")
+    app.wait_main()
+    app.wait_progress("busy")
+    app.expect_shell(two, where="after docking the last floating window")
+    equal(app.shells(), [one, two], "Shells kept after docking")
+
+
+@test
+def copy_and_safe_paste(desk):
+    """Copying uses the native clipboard. Pasted text waits for Enter."""
+    app = desk.app()
+    [shell] = app.launch()
+    app.run("printf 'copy-%s\\n' $((6 * 7)); echo done > $MT_DIR/printed")
+    app.wait_file("printed")
+    app.press("ctrl+shift+a", "ctrl+shift+c")
+    desk.until("the copied text", lambda: "copy-42" in desk.clipboard().splitlines())
+
+    # Several lines, then an attempt to end the bracketed paste early.
+    desk.copy("rec first\nrec second\x1b[201~\nrec third\n")
+    app.press("ctrl+shift+v")
+    app.press("ctrl+c")
+    app.expect_shell(shell, where="after abandoning a paste")
+    for name in ("first", "second", "third"):
+        check(app.file(f"rec-{name}") is None, f"Pasting ran '{name}' without Enter")
+
+    desk.copy("rec pasted")
+    app.press("ctrl+shift+v", "Return")
+    check(f"pid={shell.pid}\n" in app.wait_file("rec-pasted"), "The paste reached another shell")
+
+
+@test
+def copy_mode_find_and_yank(desk):
+    """Find an older line, keep reading while more output arrives, then yank it."""
+    app = desk.app()
+    [shell] = app.launch()
+    app.run("MARK=copy; seq -f 'job-%03g' 160; echo ready > $MT_DIR/index")
+    app.wait_file("index")
+    app.press("ctrl+shift+f")
+    app.type("job-077")
+    app.press("ctrl+shift+c")
+    desk.until("the correct line", lambda: desk.clipboard() == "job-077")
+    app.press("ctrl+shift+m", "shift+v", "j", "j", "y")
+    desk.until("three complete lines", lambda: desk.clipboard() == "job-077\njob-078\njob-079\n")
+    app.expect_shell(shell, "copy", "after yanking keyboard selection")
+    app.run("count tracked & (for i in {1..100}; do seq 10; sleep .05; done) &")
+    app.wait_progress("tracked")
+    app.press("ctrl+shift+m", "g", "g", "Down", "shift+v", "Down")
+    app.wait_progress("tracked", by=6)
+    app.press("y")
+    desk.until("the original two lines while scrolling", lambda: desk.clipboard() == "job-001\njob-002\n")
+    app.expect_shell(shell, "copy", "after copying during live output")
+
+
+@test
+def copy_mode_per_pane(desk):
+    """Panes keep their mode across switches. Pasting and typing cannot reach a protected shell."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.run("MARK=original; echo done > $MT_DIR/ready")
+    app.wait_file("ready")
+    desk.copy("rec leaked")
+    app.press("ctrl+shift+m", "alt+2")
+    app.expect_shell(two, where="in a different terminal")
+    app.press("alt+1")
+    app.wait_selected(one)
+    app.press("ctrl+shift+v", "Escape", "Return")
+    app.expect_shell(one, "original", "after leaving copy mode")
+    check(app.file("rec-leaked") is None, "A paste reached the shell while copy mode was active")
+    app.press("ctrl+shift+o", "space", "ctrl+shift+m")
+    app.type("xz")
+    app.press("Escape")
+    app.expect_shell(one, "original", "after exiting copy mode in a floating preview")
+
+
+@test
+def search_keeps_keys_from_the_shell(desk):
+    """The find bar takes the keyboard, then gives it back."""
+    app = desk.app()
+    [shell] = app.launch()
+    app.run("MARK=found; seq 200")
+    app.press("ctrl+shift+f")
+    app.type("rec leaked", enter=True)
+    app.press("Escape")
+    app.expect_shell(shell, "found", "after closing the find bar")
+    check(app.file("rec-leaked") is None, "Text typed in the find bar ran in the shell")
+
+
+@test
+def search_workspace_and_copy(desk):
+    """Jump to a hidden terminal, find a regex, and copy the actual grid selection."""
+    app = desk.app("--tabs", "3")
+    one, two, _ = app.launch()
+    app.press("alt+2")
+    app.wait_selected(two)
+    app.run("MARK=job; seq -f 'runner-%04g' 5000; echo ready > $MT_DIR/index")
+    app.wait_file("index")
+    app.press("alt+1")
+    app.wait_selected(one)
+    app.press("ctrl+shift+h")
+    # Accept immediately, before the background index has necessarily finished.
+    app.type("runner-3350", enter=True)
+    app.wait_selected(two)
+    app.press("ctrl+shift+c")
+    desk.until("selection copied from tab 2", lambda: desk.clipboard() == "runner-3350")
+    app.press("alt+r", "ctrl+a")
+    app.type("^runner-49[0-9]7$")
+    app.press("ctrl+shift+c")
+    desk.until("last regex match", lambda: desk.clipboard() == "runner-4997")
+    app.press("shift+Return", "ctrl+shift+c")
+    desk.until("previous regex match", lambda: desk.clipboard() == "runner-4987")
+    app.press("Escape")
+    app.expect_shell(two, "job", "in the selected result's terminal")
+
+
+@test
+def search_during_output(desk):
+    """Matches still refer to their original text after scrollback grows."""
+    app = desk.app()
+    [shell] = app.launch()
+    app.run("printf 'MATCH-%d\\n' 10 20 30; count tracked & "
+            "(for i in {1..100}; do seq 30; sleep .04; done) &")
+    app.wait_progress("tracked")
+    app.press("ctrl+shift+f", "alt+r")
+    app.type("^MATCH-[0-9]+$")
+    app.press("ctrl+shift+c")
+    desk.until("newest match", lambda: desk.clipboard() == "MATCH-30")
+    app.wait_progress("tracked", by=5)
+    app.press("Up", "ctrl+shift+c")
+    desk.until("match before more output", lambda: desk.clipboard() == "MATCH-20")
+    app.press("Escape")
+    app.expect_shell(shell)
+
+
+@test
+def settings_apply_live(desk):
+    """Saving config.toml resizes running terminals. A mistake leaves them alone."""
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    config.parent.mkdir()
+    config.write_text("font_size = 14\n")
+    app = desk.app()
+    [shell] = app.launch()
+    app.expect_shell(shell)
+    before = shell.size()
+
+    def save(text):
+        temporary = config.with_suffix(".new")
+        temporary.write_text(text)
+        temporary.rename(config)
+
+    save("font_size = 28\n")
+    desk.until("larger text to leave fewer columns", lambda: shell.size()[0] < before[0] * 0.6)
+    large = shell.size()
+    save("font_size = 'huge'\n")
+    app.expect_shell(shell, where="after an invalid setting")
+    equal(shell.size(), large, "Size after an invalid setting")
+    save("font_size = 14\n")
+    desk.until("the original size", lambda: shell.size() == before)
+
+
+@test
+def settings_and_keys_recover_independently(desk):
+    """Recover after a missing path, symlinked dotfile and bad shortcut edits."""
+    app = desk.app()
+    [one] = app.launch()
+    app.expect_shell(one, where="after the first window is laid out")
+    before = one.size()
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    config.parent.mkdir()
+    keys = config.with_name("keys.toml")
+    keys.write_text('ctrl-shift-n = "misspelt"\n')
+    real = desk.dirs["home"] / "repo/theme/config.toml"
+    config.symlink_to(real)
+    app.expect_shell(one)
+    # The target directory did not exist when we last armed the watcher.
+    real.parent.mkdir(parents=True)
+    real.write_text("font_size = 28\n")
+    desk.until("larger type despite bad keys", lambda: one.size()[0] < before[0] * 0.7)
+    replacement = real.with_suffix(".new")
+    replacement.write_text("font_size = 11\n")
+    replacement.replace(real)
+    desk.until("the changed symlink target", lambda: one.size()[0] > before[0])
+    small = one.size()
+    real.write_text("font_size = false\n")
+    keys.write_text('ctrl-shift-n = "new-tab"\n')
+    app.expect_shell(one)
+    app.press("ctrl+shift+n")
+    _, two = app.wait_shells(2)
+    app.wait_selected(two)
+    app.expect_shell(two, where="after a shortcut change with invalid config")
+    equal(two.size(), small, "Previous font size after invalid config")
+    config.unlink()
+    desk.until("default font size after unlink", lambda: two.size() == before)
+
+
+@test
+def keyboard_hotplug(desk):
+    """Sway may send modifiers before a valid keymap at startup."""
+    desk.attach_keyboard()
+    desk.wtype("-k", "x")
+    desk.until("a single remaining keyboard", lambda: len(desk.keyboards()) == 1)
+    app = desk.app(attach_keyboard=False, trace=True)
+    [one] = app.launch()
+    app.expect_shell(one)
+    # Drop the last long-lived keyboard, so that each use of the keyboard below is
+    # a hotplug. The first is gone again before the floating window is created.
+    desk.keyboard.kill()
+    desk.keyboard.wait()
+    desk.keyboard = None
+    app.hotplug(*app.chords("ctrl+alt+Return"), unplug_first=True)
+    app.wait_floating()
+    app.expect_shell(one, where="after losing keyboard focus during pop-out", hotplug=True)
+    app.hotplug(*app.chords("ctrl+alt+Return"))
+    app.wait_main()
+    app.expect_shell(one, where="after restoring the main window", hotplug=True)
+
+
+@test
+def custom_shortcuts(desk):
+    """An atomic key file reload updates actions and keeps the last valid mapping."""
+    keys = desk.dirs["config"] / "multi-term/keys.toml"
+    keys.parent.mkdir()
+    keys.write_text('ctrl-shift-n = "new-tab"\nctrl-shift-t = "passthrough"\n')
+    app = desk.app()
+    [one] = app.launch()
+    app.press("ctrl+shift+n")
+    _, two = app.wait_shells(2)
+    app.expect_shell(two)
+    app.press("ctrl+shift+t")
+    app.press("ctrl+u")
+    app.expect_shell(two, where="after a disabled shortcut")
+    equal(app.shells(), [one, two], "Number of shells")
+    temp = keys.with_suffix(".new")
+    temp.write_text('ctrl-shift-n = "tab-1"\n')
+    temp.replace(keys)
+    app.expect_shell(two)
+    app.press("ctrl+shift+n")
+    app.expect_shell(one, where="after remapping")
+    temp.write_text('ctrl-shift-n = "nonexistent"\n')
+    temp.replace(keys)
+    app.press("alt+2")
+    app.expect_shell(two)
+    app.press("ctrl+shift+n")
+    app.expect_shell(one, where="after a rejected mapping")
+    keys.unlink()
+    app.expect_shell(one)
+    app.press("ctrl+shift+t")
+    _, _, three = app.wait_shells(3)
+    app.expect_shell(three, where="after removing the overrides")
+
+
+@test
+def international_input(desk):
+    """A committed Unicode string reaches the PTY exactly once."""
+    app = desk.app()
+    app.launch()
+    value = "café東京π🙂"
+    app.run(f"echo '{value}' > \"$MT_DIR/unicode\"")
+    equal(app.wait_file("unicode"), value + "\n", "Typed Unicode")
+
+
+@test
+def independent_command(desk):
+    """`-- COMMAND` runs one program with its exact arguments, then exits."""
+    script = 'printf "%s|" "$@" > "$MT_DIR/arguments"; read -r line; echo "$line" > "$MT_DIR/line"'
+    app = desk.app(command=["--", "bash", "-c", script, "bash", "two words", "$HOME", ""])
+    app.wait_main()
+    equal(app.wait_file("arguments"), "two words|$HOME||", "Arguments")
+    app.run("typed input")
+    equal(app.wait_exit(), 0, "Exit code")
+    equal(app.file("line"), "typed input\n", "Input read by the program")
+
+
+@test
+def stale_display(desk):
+    """A stale Wayland socket produces a launch error before any command runs."""
+    log = "stale-display.log"
+    marker = desk.root / "executed"
+    env = desk.env | {"WAYLAND_DISPLAY": str(desk.dirs["run"] / "missing-socket")}
+    process = desk.spawn([desk.binary, "--ephemeral", "--", "touch", marker], log=log, env=env)
+    desk.until("a clean failure", lambda: process.poll() is not None)
+    equal(process.returncode, 1, "Exit status without a compositor")
+    check("Could not connect to the display" in desk.log(log), "Missing display error")
+    check(not marker.exists(), "A command ran in an invisible window")
+
+
+@test
+def detached_compositor_restart(desk):
+    """After detachment, the same shell reconnects to a fresh display on the same socket path."""
+    app = desk.app()
+    [one] = app.launch()
+    app.run("MARK=kept; count running")
+    app.wait_progress("running")
+    app.press("ctrl+shift+b")
+    desk.until("a detached session", lambda: not app.windows())
+    app.wait_progress("running", by=34)
+
+    # Desktop.start() verified the identities of our two private sockets.
+    # Never stop an unrelated compositor, even if the original has already exited.
+    original = desk.display
+    leader = desk.sway
+    check(leader in descendants(os.getpid()), "Private Sway no longer running")
+    os.kill(leader, signal.SIGTERM)
+    desk.until("the private compositor to exit", lambda: not original.exists() and not desk.ipc.exists())
+    desk.keyboard.terminate()
+    desk.keyboard.wait(timeout=desk.timeout)
+    desk.keyboard = None
+    desk.env.pop("WAYLAND_DISPLAY")
+    desk.env.pop("DBUS_SESSION_BUS_ADDRESS")
+    app.wait_progress("running", by=8)
+    desk.start()
+    equal(desk.display, original, "Display address after the restart")
+    desk.attach_keyboard()
+    client = desk.spawn(app.args, log=app.log, env=app.env)
+    desk.until("the second launch to return", lambda: client.poll() is not None)
+    equal(client.returncode, 0, "Exit code of the second launch")
+    app.wait_main()
+    app.press("ctrl+c")
+    app.expect_shell(one, "kept", "after the compositor restarted")
+
+
+# Running ---------------------------------------------------------------------
+
+
+def report_failure(desk, name, artifacts):
+    """Save what is needed to diagnose a failure outside the temporary directory."""
+    directory = artifacts / name
+    directory.mkdir(parents=True, exist_ok=True)
+    traceback.print_exc(limit=-3)
+    try:
+        for app in desk.apps:
+            print(f"    app {'running' if app.process.poll() is None else app.process.returncode}, "
+                  f"shells {[(s, s.size()) for s in app.shells()]}")
+            for w in app.windows():
+                kind = "floating" if w["is_floating"] else "main"
+                print(f"    {kind} window {w['name']!r}, focused={w['focused']}")
+            if log := desk.log(app.log):
+                print("    app log:\n" + log)
+                (directory / "app.log").write_text(log)
+        desk.screenshot(directory / "screen.png")
+        print(f"    saved in {directory}")
+    except Exception as error:  # Diagnosis must not hide the failure itself.
+        print(f"    could not collect everything: {error}")
+
+
+def run_once(options, tests, artifacts):
+    desk = Desktop(options.binary, options.timeout)
+    failed = []
+    try:
+        desk.start()
+        print(f"Binary {options.binary} ({desk.digest}), private desktop {desk.root}", flush=True)
+        for function in tests:
+            name = function.__name__
+            began = time.monotonic()
+            try:
+                function(desk)
+                for app in desk.apps:
+                    check(not (p := app.panicked()), p and p.group(0))
+            except Exception:
+                failed.append(name)
+                print(f"FAIL  {name}", flush=True)
+                report_failure(desk, name, artifacts)
+            else:
+                print(f"ok    {name}  {time.monotonic() - began:.1f}s", flush=True)
+            desk.finish_test()
+    finally:
+        desk.close(keep=options.keep)
+        if options.keep:
+            print(f"Kept {desk.root}")
+    return failed
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="test-wayland", description=__doc__)
+    parser.add_argument("binary", nargs="?", type=Path, default=DEFAULT_BINARY)
+    parser.add_argument("-k", metavar="TEXT", action="append", help="only run tests whose name contains TEXT")
+    parser.add_argument("-r", "--repeat", type=int, default=1, help="run again, each time on a new desktop")
+    parser.add_argument("-t", "--timeout", type=float, default=15, help="seconds to wait for each condition")
+    parser.add_argument("-l", "--list", action="store_true", help="list the tests")
+    parser.add_argument("--keep", action="store_true", help="keep the temporary directory")
+    options = parser.parse_args()
+    tests = [t for t in TESTS if not options.k or any(k in t.__name__ for k in options.k)]
+    if options.list:
+        for t in tests:
+            print(f"{t.__name__}: {t.__doc__}")
+        return 0
+    if not tests:
+        parser.error("no test has such a name")
+    if not options.binary.is_file():
+        parser.error(f"{options.binary} does not exist. Build it, or pass a path")
+    options.binary = options.binary.resolve()
+
+    def stop(number, _frame):
+        raise SystemExit(128 + number)
+
+    # Turn signals into exceptions so that cleanup always runs.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, stop)
+
+    artifacts = Path(tempfile.gettempdir()) / f"mt-wayland-failures-{os.getpid()}"
+    failed = []
+    began = time.monotonic()
+    for i in range(options.repeat):
+        if options.repeat > 1:
+            print(f"Run {i + 1} of {options.repeat}")
+        failed += run_once(options, tests, artifacts)
+    total = len(tests) * options.repeat
+    print(f"{total - len(failed)} of {total} passed in {time.monotonic() - began:.0f}s")
+    if failed:
+        print("Failed: " + ", ".join(failed))
+    return bool(failed)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except RuntimeError as error:
+        sys.exit(f"Could not run the tests: {error}")

@@ -1,0 +1,541 @@
+mod arrange;
+mod controls;
+mod draw;
+mod grid_find;
+mod history;
+mod ime;
+mod links;
+mod menu;
+mod preferences;
+mod tabs;
+mod trace;
+
+use std::{
+    io::Write,
+    time::{Duration, Instant},
+};
+
+use alacritty_terminal::index::Side;
+use gpui::{
+    App, AppContext, Bounds, Context, CursorStyle, Entity, FocusHandle, IntoElement, MouseButton,
+    Render, Window, WindowBounds, WindowDecorations, WindowKind, WindowOptions, canvas, div,
+    prelude::*, px, size,
+};
+
+use crate::{
+    commands::Action,
+    layout::{Axis, Divider, Id, Rect},
+    motion::{Key, Motion},
+    paint::{Metrics, Paint},
+    workspace::Workspace,
+};
+
+pub fn open(workspace: Entity<Workspace>, pane: Option<Id>, cx: &mut App) {
+    let desk = workspace.read(cx);
+    let existing = match pane {
+        None => desk.main,
+        Some(id) => desk.detached.get(&id).copied(),
+    };
+    if let Some(handle) = existing {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        cx.activate(true);
+        return;
+    }
+    if workspace.update(cx, |desk, _| desk.opening.insert(pane)) {
+        open_reserved(workspace, pane, cx);
+    }
+}
+
+/// Opens a window already listed in `Workspace::opening`.
+fn open_reserved(workspace: Entity<Workspace>, pane: Option<Id>, cx: &mut App) {
+    let floating = pane.is_some();
+    let window_size = if floating {
+        let screen = cx
+            .primary_display()
+            .map(|d| d.bounds().size)
+            .unwrap_or(size(px(1280.), px(800.)));
+        size(
+            (screen.width * 0.72).clamp(px(320.), px(970.)),
+            (screen.height * 0.72).clamp(px(200.), px(640.)),
+        )
+    } else {
+        size(px(1180.), px(760.))
+    };
+    let options = WindowOptions {
+        titlebar: None,
+        app_id: Some("multi-term".into()),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            window_size,
+            cx,
+        ))),
+        window_min_size: Some(size(px(320.), px(200.))),
+        window_decorations: Some(WindowDecorations::Client),
+        kind: if floating {
+            WindowKind::Floating
+        } else {
+            WindowKind::Normal
+        },
+        ..Default::default()
+    };
+    let owner = workspace.clone();
+    let task = cx.open_window(options, move |window, cx| {
+        workspace.update(cx, |desk, cx| {
+            desk.opening.remove(&pane);
+            desk.opened = true;
+            if let Some(id) = pane {
+                desk.detached.insert(id, window.window_handle());
+            } else {
+                desk.main = Some(window.window_handle());
+            }
+            cx.notify();
+        });
+        cx.new(|cx| View::new(workspace, pane, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        if let Err(error) = task.await {
+            // Unlike eprintln, this can't panic once the launching terminal is gone.
+            let _ = writeln!(std::io::stderr(), "Could not open the window: {error:#}");
+            owner.update(cx, |desk, cx| {
+                desk.opening.remove(&pane);
+                desk.alert = Some(format!("Window unavailable · {error}"));
+                // A detached session keeps its terminals, and can try again.
+                if desk.main.is_none()
+                    && desk.detached.is_empty()
+                    && (desk.ephemeral || !desk.opened)
+                {
+                    desk.quit(cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        }
+    })
+    .detach();
+    cx.activate(true);
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Mode {
+    #[default]
+    Tabs,
+    Grid(Id),
+    Lift(Id, Rect),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Menu {
+    Commands,
+    Preferences,
+    Sessions,
+    SaveLayout,
+    ReplaceLayout,
+    Layouts,
+    Switch,
+    Rename(Id),
+    Find(Id),
+    History,
+    Confirm(Id),
+    Quit,
+    Context(Id),
+    Tab(Id),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Action(Action),
+    PaneAction(Id, Action),
+    Tab(Id),
+    Pane(Id),
+    Header(Id),
+    Thumbnail(Id),
+    Preview(Id),
+    Divider(Id),
+    Move,
+    Resize,
+    Dismiss,
+    Backdrop,
+    MenuItem(usize),
+    Preference(usize, i8),
+    Option(usize),
+    CloseOptions,
+    Menu,
+    Confirm,
+    Cancel,
+    FindNext(bool),
+    Regex,
+    SearchScope,
+    TabMenu(Id),
+    Alert,
+    Strip,
+    ScrollTabs(bool),
+    Scrollbar(Id),
+}
+
+impl Target {
+    fn cursor(self) -> CursorStyle {
+        match self {
+            Self::Pane(_) => CursorStyle::IBeam,
+            Self::Header(_)
+            | Self::Move
+            | Self::Strip
+            | Self::Menu
+            | Self::Backdrop
+            | Self::Dismiss
+            | Self::CloseOptions => CursorStyle::Arrow,
+            Self::Resize => CursorStyle::ResizeUpLeftDownRight,
+            _ => CursorStyle::PointingHand,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Hit {
+    target: Target,
+    bounds: Rect,
+}
+
+#[derive(Clone, Copy)]
+struct Surface {
+    id: Id,
+    body: Rect,
+    metrics: Metrics,
+}
+
+impl Surface {
+    fn cell(self, x: f32, y: f32) -> (usize, usize, Side) {
+        let col = ((x - self.body.x) / self.metrics.width).max(0.);
+        let row = ((y - self.body.y) / self.metrics.height).max(0.);
+        (
+            col as usize,
+            row as usize,
+            if col.fract() < 0.5 {
+                Side::Left
+            } else {
+                Side::Right
+            },
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Drag {
+    Select(Surface),
+    Report(Surface, MouseButton, usize, usize),
+    Divider(Divider),
+    Arrange {
+        source: Id,
+        origin: (f32, f32),
+        x: f32,
+        y: f32,
+        moved: bool,
+    },
+    Tab(tabs::TabDrag),
+    Lift(Id, Rect, f32, f32, bool),
+    Scrollbar(Surface, f32, usize),
+}
+
+struct View {
+    workspace: Entity<Workspace>,
+    focus: FocusHandle,
+    single: Option<Id>,
+    mode: Mode,
+    zoomed: bool,
+    pty_focus: Option<Id>,
+    repeats: crate::copy_mode::Repeats,
+    pressed: std::collections::HashMap<String, Id>,
+    modifiers: gpui::Modifiers,
+    mouse_cell: Option<(Id, usize, usize)>,
+    size: Rect,
+    hits: Vec<Hit>,
+    surfaces: Vec<Surface>,
+    dividers: Vec<Divider>,
+    positions: Vec<(Id, Rect)>,
+    motion: Motion,
+    trace: Option<trace::Frames>,
+    drag: Option<Drag>,
+    hover: Option<Target>,
+    hover_since: Instant,
+    hover_timer: Option<gpui::Task<()>>,
+    strip: bool,
+    tab_slots: Vec<(usize, Rect)>,
+    last_lifted_click: Option<Id>,
+    tab_offset: f32,
+    tab_step: f32,
+    wheel: f32,
+    max_offset: f32,
+    reveal_tab: bool,
+    menu: Option<Menu>,
+    preferences: Option<preferences::Original>,
+    edit: menu::Editor,
+    ime: ime::Composition,
+    choice: usize,
+    history: history::Search,
+    link: Option<(Id, crate::text_index::Link)>,
+    menu_anchor: (f32, f32),
+    menu_len: usize,
+    names: Vec<String>,
+    toast: Option<(String, Instant)>,
+    last_title: String,
+    pinch: f32,
+}
+
+impl View {
+    fn new(
+        workspace: Entity<Workspace>,
+        single: Option<Id>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.pressed.clear();
+                this.modifiers = Default::default();
+                this.strip = false;
+                this.hover = None;
+                this.drag = None;
+                this.ime.clear();
+                if let Some(id) = this.pty_focus.take()
+                    && let Some(t) = this.workspace.read(cx).terms.get(&id)
+                {
+                    t.focus(false);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        let mode = workspace.update(cx, |desk, _| {
+            if single.is_none() && std::mem::take(&mut desk.overview_on_open) {
+                Mode::Grid(desk.layout.focused())
+            } else {
+                Mode::Tabs
+            }
+        });
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |this, cx| {
+                let desk = this.workspace.read(cx);
+                let windows = desk.main.is_some() as usize + desk.detached.len();
+                if desk.ephemeral
+                    && windows <= 1
+                    && desk.opening.is_empty()
+                    && (desk.terms.len() > 1 || desk.terms.values().any(|t| t.busy()))
+                {
+                    this.show_menu(Menu::Quit, desk);
+                    cx.notify();
+                    return false;
+                }
+                true
+            })
+            .unwrap_or(true)
+        });
+        Self {
+            workspace,
+            focus,
+            single,
+            mode,
+            zoomed: false,
+            pty_focus: None,
+            repeats: Default::default(),
+            pressed: Default::default(),
+            modifiers: Default::default(),
+            mouse_cell: None,
+            size: Rect::default(),
+            hits: vec![],
+            surfaces: vec![],
+            dividers: vec![],
+            positions: vec![],
+            motion: Motion::default(),
+            trace: trace::Frames::from_env(),
+            drag: None,
+            hover: None,
+            hover_since: Instant::now(),
+            hover_timer: None,
+            strip: false,
+            tab_slots: Vec::new(),
+            last_lifted_click: None,
+            tab_offset: 0.,
+            tab_step: 0.,
+            wheel: 0.,
+            max_offset: 0.,
+            reveal_tab: true,
+            menu: None,
+            preferences: None,
+            edit: menu::Editor::default(),
+            ime: ime::Composition::default(),
+            choice: 0,
+            history: history::Search::default(),
+            link: None,
+            menu_anchor: (0., 0.),
+            menu_len: 0,
+            names: Vec::new(),
+            toast: None,
+            last_title: String::new(),
+            pinch: 0.,
+        }
+    }
+
+    fn selected(&self, desk: &Workspace) -> Id {
+        self.single.unwrap_or_else(|| match self.mode {
+            Mode::Grid(id) | Mode::Lift(id, _) if desk.terms.contains_key(&id) => id,
+            _ => desk.layout.focused(),
+        })
+    }
+
+    fn hit(&mut self, target: Target, bounds: Rect) {
+        if bounds.w > 0. && bounds.h > 0. {
+            self.hits.push(Hit { target, bounds });
+        }
+    }
+
+    fn at(&self, x: f32, y: f32) -> Option<Target> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| h.bounds.contains(x, y))
+            .map(|h| h.target)
+    }
+
+    fn cursor(&self) -> CursorStyle {
+        if matches!(
+            self.drag,
+            Some(Drag::Arrange { moved: true, .. } | Drag::Tab(tabs::TabDrag { moved: true, .. }))
+        ) {
+            return CursorStyle::ClosedHand;
+        }
+        if let Some(Target::Divider(id)) = self.hover
+            && let Some(d) = self.dividers.iter().find(|d| d.id == id)
+        {
+            return match d.axis {
+                Axis::Rows => CursorStyle::ResizeUpDown,
+                Axis::Columns => CursorStyle::ResizeLeftRight,
+            };
+        }
+        if self.link.is_some() {
+            return CursorStyle::PointingHand;
+        }
+        self.hover.map(Target::cursor).unwrap_or_default()
+    }
+
+    fn hover_changed(&mut self, target: Option<Target>, cx: &mut Context<Self>) {
+        if self.hover == target {
+            return;
+        }
+        self.hover = target;
+        self.hover_since = Instant::now();
+        self.hover_timer = None;
+        if !matches!(
+            target,
+            Some(Target::Tab(_) | Target::Preview(_) | Target::TabMenu(_) | Target::Strip)
+        ) {
+            self.strip = false;
+        }
+        if matches!(
+            target,
+            Some(Target::Tab(_) | Target::TabMenu(_) | Target::Action(_) | Target::PaneAction(..))
+        ) {
+            let delay = if matches!(target, Some(Target::Tab(_) | Target::TabMenu(_))) {
+                self.workspace.read(cx).settings.preview_delay
+            } else {
+                400
+            };
+            self.hover_timer = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    if matches!(this.hover, Some(Target::Tab(_) | Target::TabMenu(_)))
+                        && this.menu.is_none()
+                        && this.drag.is_none()
+                        && this.mode == Mode::Tabs
+                        && this.workspace.read(cx).settings.previews
+                        && !this.workspace.read(cx).sidebar
+                    {
+                        this.strip = true;
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    fn flash(&mut self, text: impl Into<String>, cx: &mut Context<Workspace>) {
+        self.toast = Some((text.into(), Instant::now()));
+        cx.spawn(async |_, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1450))
+                .await;
+            cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
+    }
+}
+
+impl Render for View {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        self.schedule_search(cx);
+        self.refresh_link(window, cx);
+        let cursor = self.cursor();
+        let bg = self.workspace.read(cx).theme.base();
+        let size = window.viewport_size();
+        let area = Rect::new(0., 0., size.width.into(), size.height.into());
+        div()
+            .size_full()
+            .overflow_hidden()
+            .bg(gpui::rgb(bg))
+            .cursor(cursor)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            .on_any_mouse_down(cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_up(
+                MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(Self::mouse_up),
+            )
+            .on_mouse_up(
+                MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                cx.listener(Self::mouse_up),
+            )
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_scroll(cx.listener(Self::scroll))
+            .on_pinch(cx.listener(Self::pinch))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        ime::register(&view, bounds, window, cx);
+                        view.update(cx, |this, cx| {
+                            let workspace = this.workspace.clone();
+                            workspace.update(cx, |desk, cx| {
+                                if desk.terms.is_empty() {
+                                    return;
+                                }
+                                if this.single.is_some_and(|id| !desk.terms.contains_key(&id)) {
+                                    return;
+                                }
+                                let fonts = desk.fonts.clone();
+                                let mut paint = Paint {
+                                    window,
+                                    cx,
+                                    fonts: &fonts,
+                                    theme: desk.theme,
+                                    alpha: 1.,
+                                };
+                                this.draw(area, desk, &mut paint);
+                            });
+                        });
+                    },
+                )
+                .size_full(),
+            )
+    }
+}

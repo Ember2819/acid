@@ -1,0 +1,686 @@
+use std::{
+    fs::{self, File},
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use alacritty_terminal::{
+    Term,
+    event::{Event, EventListener, WindowSize},
+    event_loop::{EventLoop, EventLoopSender, Msg},
+    grid::{Dimensions, Scroll},
+    index::{Column, Line, Point, Side},
+    selection::{Selection, SelectionRange, SelectionType},
+    sync::FairMutex,
+    term::{Config, TermMode, cell::Cell, color::Colors},
+    tty,
+    vte::ansi::{CursorShape, NamedColor},
+};
+use anyhow::{Context, Result};
+use async_channel::Sender;
+
+use crate::{
+    copy_mode::{CopyMode, Outcome, Status},
+    layout::Id,
+    text_index::{Hit, Link, TextIndex, link_in_grid},
+    theme::{Theme, ansi_rgb},
+};
+
+pub type Notice = (Id, Event);
+
+#[derive(Clone)]
+struct Proxy {
+    id: Id,
+    sender: Sender<Notice>,
+    replies: Sender<Event>,
+    pending: Arc<AtomicBool>,
+}
+
+impl EventListener for Proxy {
+    fn send_event(&self, event: Event) {
+        match event {
+            Event::PtyWrite(_) | Event::TextAreaSizeRequest(_) | Event::ColorRequest(..) => {
+                let _ = self.replies.try_send(event);
+                return;
+            }
+            Event::MouseCursorDirty | Event::CursorBlinkingChange | Event::ChildExit(_) => return,
+            // The grid already contains the output. Only one wakeup per pane
+            // needs to wait in the UI queue, even during a large build.
+            Event::Wakeup if self.pending.swap(true, Ordering::AcqRel) => return,
+            _ => {}
+        }
+        let _ = self.sender.try_send((self.id, event));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    pub columns: usize,
+    pub rows: usize,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Default for Size {
+    fn default() -> Self {
+        Self {
+            columns: 110,
+            rows: 32,
+            width: 9,
+            height: 20,
+        }
+    }
+}
+
+impl Size {
+    fn winsize(self) -> WindowSize {
+        WindowSize {
+            num_cols: self.columns as u16,
+            num_lines: self.rows as u16,
+            cell_width: self.width,
+            cell_height: self.height,
+        }
+    }
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+    fn columns(&self) -> usize {
+        self.columns
+    }
+}
+
+/// Immutable snapshot. GPUI can paint a tab, a preview and a floating window
+/// from the same screen without holding the parser's lock during text shaping.
+pub struct Screen {
+    pub size: Size,
+    pub cells: Vec<Cell>,
+    pub cursor: (usize, usize, CursorShape),
+    pub colors: Colors,
+    pub offset: usize,
+    pub history: usize,
+    pub selection: Option<SelectionRange>,
+}
+
+impl Screen {
+    fn capture(term: &Term<Proxy>, size: Size) -> Self {
+        let content = term.renderable_content();
+        let point = content.cursor.point;
+        Self {
+            size,
+            cells: content.display_iter.map(|i| i.cell.clone()).collect(),
+            cursor: (
+                point.column.0,
+                content
+                    .display_offset
+                    .saturating_add_signed(point.line.0 as isize),
+                content.cursor.shape,
+            ),
+            colors: *content.colors,
+            offset: content.display_offset,
+            history: term.history_size(),
+            selection: content.selection,
+        }
+    }
+}
+
+/// Cheap handle for extracting history on a background executor. Only the
+/// conversion to plain text holds the PTY lock. Regex compilation, matching
+/// and snippet construction never do.
+pub struct SearchSource(Arc<FairMutex<Term<Proxy>>>);
+
+impl SearchSource {
+    pub fn capture(&self) -> TextIndex {
+        TextIndex::capture(self.0.lock().grid())
+    }
+}
+
+pub struct Terminal {
+    term: Arc<FairMutex<Term<Proxy>>>,
+    tx: EventLoopSender,
+    pending: Arc<AtomicBool>,
+    settings: Arc<Mutex<(Size, Theme)>>,
+    master: File,
+    pid: u32,
+    shell: Option<(u64, u64)>,
+    cache: Option<Arc<Screen>>,
+    copy: Option<CopyMode>,
+    pub size: Size,
+    pub process: String,
+    pub cwd: PathBuf,
+    pub title: String,
+    pub attention: bool,
+    pub custom_command: bool,
+    pub scroll_pixels: f32,
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Shutdown);
+    }
+}
+
+impl Terminal {
+    pub fn spawn(
+        id: Id,
+        cwd: PathBuf,
+        command: &[String],
+        size: Size,
+        theme: Theme,
+        sender: Sender<Notice>,
+    ) -> Result<Self> {
+        let pending = Arc::new(AtomicBool::new(false));
+        let (replies, requests) = async_channel::unbounded();
+        let proxy = Proxy {
+            replies,
+            id,
+            sender,
+            pending: pending.clone(),
+        };
+        let term = Arc::new(FairMutex::new(Term::new(
+            Config {
+                kitty_keyboard: true,
+                ..Config::default()
+            },
+            &size,
+            proxy.clone(),
+        )));
+        let shell = command
+            .split_first()
+            .map(|(bin, args)| tty::Shell::new(bin.clone(), args.to_vec()));
+        let options = tty::Options {
+            working_directory: Some(cwd.clone()),
+            shell,
+            env: [
+                ("TERM".into(), "xterm-256color".into()),
+                ("COLORTERM".into(), "truecolor".into()),
+                ("TERM_PROGRAM".into(), "multi-term".into()),
+                (
+                    "TERM_PROGRAM_VERSION".into(),
+                    env!("CARGO_PKG_VERSION").into(),
+                ),
+                ("MULTI_TERM_PANE".into(), id.to_string()),
+            ]
+            .into(),
+            drain_on_exit: true,
+        };
+        let pty = tty::new(&options, size.winsize(), id).context("Could not start the terminal")?;
+        let pid = pty.child().id();
+        let master = pty.file().try_clone()?;
+        let driver = EventLoop::new(term.clone(), proxy, pty, true, false)?;
+        let tx = driver.channel();
+        let settings = Arc::new(Mutex::new((size, theme)));
+        // A TUI may query colors and cursor position before the GPU window has
+        // opened. Handle requests in order, independently of GPUI frame timing.
+        // The parser sends events *under* the terminal lock, so responding in
+        // send_event itself would deadlock when resolving dynamic colors.
+        let style = settings.clone();
+        let grid = Arc::downgrade(&term);
+        let output = tx.clone();
+        smol::spawn(async move {
+            while let Ok(event) = requests.recv().await {
+                let (size, theme) = *style.lock().unwrap();
+                let reply = match event {
+                    Event::PtyWrite(s) => s,
+                    Event::TextAreaSizeRequest(format) => format(size.winsize()),
+                    Event::ColorRequest(i, format) if i <= NamedColor::DimForeground as usize => {
+                        let Some(term) = grid.upgrade() else { break };
+                        let color = term.lock().colors()[i];
+                        format(color.unwrap_or_else(|| ansi_rgb(theme.indexed(i))))
+                    }
+                    _ => continue,
+                };
+                if output.send(Msg::Input(reply.into_bytes().into())).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        driver.spawn();
+        let mut terminal = Self {
+            term,
+            tx,
+            pending,
+            settings,
+            master,
+            pid,
+            shell: exe_id(pid),
+            cache: None,
+            copy: None,
+            size,
+            cwd,
+            process: String::new(),
+            title: String::new(),
+            attention: false,
+            custom_command: !command.is_empty(),
+            scroll_pixels: 0.,
+        };
+        terminal.refresh_process();
+        Ok(terminal)
+    }
+
+    pub fn output_changed(&mut self) {
+        self.pending.store(false, Ordering::Release);
+        self.cache = None;
+    }
+
+    pub fn screen(&mut self) -> Arc<Screen> {
+        if let Some(snapshot) = &self.cache {
+            return snapshot.clone();
+        }
+        let mut term = self.term.lock();
+        if let Some(mode) = &mut self.copy {
+            mode.sync(&mut term);
+        }
+        let snapshot = Arc::new(Screen::capture(&term, self.size));
+        self.cache = Some(snapshot.clone());
+        snapshot
+    }
+
+    pub fn copy_status(&self) -> Option<Status> {
+        self.copy.as_ref().map(CopyMode::status)
+    }
+
+    pub fn toggle_copy(&mut self) {
+        let mut term = self.term.lock();
+        if let Some(copy) = self.copy.take() {
+            copy.leave(&mut term);
+        } else {
+            self.copy = Some(CopyMode::enter(&mut term));
+        }
+        self.cache = None;
+    }
+
+    pub fn copy_key(&mut self, k: &gpui::Keystroke, repeat: bool) -> Option<Outcome> {
+        let result = self.copy.as_mut()?.key(&mut self.term.lock(), k, repeat);
+        if matches!(result, Outcome::Exit(_)) {
+            self.copy = None;
+        }
+        self.cache = None;
+        Some(result)
+    }
+
+    fn change_selection<R>(&mut self, change: impl FnOnce(&mut Term<Proxy>) -> R) -> R {
+        let mut term = self.term.lock();
+        self.cache = None;
+        match &mut self.copy {
+            Some(mode) => mode.apply(&mut term, change),
+            None => change(&mut term),
+        }
+    }
+
+    pub fn resize(&mut self, size: Size) {
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        self.settings.lock().unwrap().0 = size;
+        self.term.lock().resize(size);
+        self.cache = None;
+        let _ = self.tx.send(Msg::Resize(size.winsize()));
+    }
+
+    fn foreground(&self) -> u32 {
+        // SAFETY: master owns a live PTY file descriptor for this call.
+        let fg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        if fg > 0 { fg as u32 } else { self.pid }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.custom_command
+            || self.foreground() != self.pid
+            || replaced(self.pid, self.shell)
+            || has_jobs(self.pid)
+    }
+
+    pub fn refresh_process(&mut self) -> bool {
+        let pid = self.foreground();
+        let old = (&self.process, &self.cwd);
+        let path = PathBuf::from(format!("/proc/{pid}"));
+        let process = fs::read_to_string(path.join("comm"))
+            .map(|s| clean_label(s.trim()))
+            .unwrap_or_else(|_| self.process.clone());
+        let cwd = fs::read_link(path.join("cwd")).unwrap_or_else(|_| self.cwd.clone());
+        let changed = old != (&process, &cwd);
+        if !process.is_empty() {
+            self.process = process;
+        }
+        self.cwd = cwd;
+        changed
+    }
+
+    pub fn label(&self) -> &str {
+        if !self.title.is_empty() && self.title.len() <= 48 && !self.title.contains('/') {
+            &self.title
+        } else if self.process.is_empty() {
+            "Terminal"
+        } else {
+            &self.process
+        }
+    }
+
+    pub fn path(&self) -> String {
+        short_path(&self.cwd)
+    }
+
+    pub fn mode(&self) -> TermMode {
+        *self.term.lock().mode()
+    }
+
+    /// Keyboard and mouse reports are suspended while the user reads scrollback.
+    pub fn write(&self, bytes: Vec<u8>) {
+        if self.copy.is_none() {
+            self.send(bytes);
+        }
+    }
+
+    fn send(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            let _ = self.tx.send(Msg::Input(bytes.into()));
+        }
+    }
+
+    pub fn input(&mut self, bytes: Vec<u8>) {
+        if self.copy.is_some() || bytes.is_empty() {
+            return;
+        }
+        {
+            let mut term = self.term.lock();
+            if term.selection.take().is_some() {
+                self.cache = None;
+            }
+            if term.grid().display_offset() != 0 {
+                term.scroll_display(Scroll::Bottom);
+                self.cache = None;
+            }
+        }
+        self.write(bytes);
+    }
+
+    pub fn focus(&self, focused: bool) {
+        let mut term = self.term.lock();
+        if term.is_focused == focused {
+            return;
+        }
+        term.is_focused = focused;
+        if term.mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.send(if focused { b"\x1b[I" } else { b"\x1b[O" }.to_vec());
+        }
+    }
+
+    pub fn configure(&mut self, options: Config) {
+        self.term.lock().set_options(options);
+        self.cache = None;
+    }
+
+    pub fn set_theme(&self, theme: Theme) {
+        self.settings.lock().unwrap().1 = theme;
+    }
+
+    pub fn scroll(&mut self, by: Scroll) {
+        self.change_selection(|term| term.scroll_display(by));
+    }
+
+    pub fn select(&mut self, col: usize, row: usize, side: Side, begin: Option<SelectionType>) {
+        let size = self.size;
+        self.change_selection(|term| {
+            let point = Point::new(
+                Line(row.min(size.rows - 1) as i32 - term.grid().display_offset() as i32),
+                Column(col.min(size.columns - 1)),
+            );
+            if let Some(kind) = begin {
+                term.selection = Some(Selection::new(kind, point, side));
+            } else if let Some(s) = term.selection.as_mut() {
+                s.update(point, side);
+            }
+        });
+    }
+
+    pub fn select_all(&mut self) {
+        self.change_selection(|term| {
+            let mut s = Selection::new(
+                SelectionType::Simple,
+                Point::new(term.topmost_line(), Column(0)),
+                Side::Left,
+            );
+            s.update(
+                Point::new(term.bottommost_line(), term.last_column()),
+                Side::Right,
+            );
+            term.selection = Some(s);
+        });
+    }
+
+    pub fn selection(&self) -> Option<String> {
+        self.term
+            .lock()
+            .selection_to_string()
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.change_selection(|term| term.selection = None);
+    }
+
+    pub fn search_source(&self) -> SearchSource {
+        SearchSource(self.term.clone())
+    }
+
+    pub fn reveal(&mut self, hit: &Hit) -> bool {
+        self.change_selection(|term| {
+            let Some(found) = hit.resolve(term.grid()) else {
+                return false;
+            };
+            term.scroll_to_point(*found.start());
+            let mut selection = Selection::new(SelectionType::Simple, *found.start(), Side::Left);
+            selection.update(*found.end(), Side::Right);
+            term.selection = Some(selection);
+            true
+        })
+    }
+
+    pub fn link(&self, col: usize, row: usize) -> Option<Link> {
+        if col >= self.size.columns || row >= self.size.rows {
+            return None;
+        }
+        let term = self.term.lock();
+        let point = Point::new(
+            Line(row as i32 - term.grid().display_offset() as i32),
+            Column(col),
+        );
+        link_in_grid(term.grid(), point)
+    }
+
+    #[cfg(test)]
+    fn contains(&self, text: &str) -> bool {
+        use crate::text_index::{Query, Syntax};
+        let query = Query::new(text, Syntax::Literal).unwrap();
+        self.search_source().capture().search(&query, 1).total > 0
+    }
+}
+
+/// (state, process group, session) of a process.
+fn stat_fields(pid: u32) -> Option<(char, u32, u32)> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name may contain spaces and parentheses.
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let group = fields.nth(1)?.parse().ok()?;
+    Some((state, group, fields.next()?.parse().ok()?))
+}
+
+/// Whether a shell's session has background or suspended jobs. Interactive
+/// shells give each job its own process group. Helpers in the shell's own group,
+/// such as prompt workers, don't count.
+fn has_jobs(shell: u32) -> bool {
+    fs::read_dir("/proc").is_ok_and(|processes| {
+        processes
+            .flatten()
+            .filter_map(|p| p.file_name().to_str()?.parse().ok())
+            .filter_map(stat_fields)
+            .any(|(state, group, session)| {
+                session == shell && group != shell && !matches!(state, 'Z' | 'X')
+            })
+    })
+}
+
+/// Identifies the running program, even if its file has since been replaced.
+fn exe_id(pid: u32) -> Option<(u64, u64)> {
+    let file = fs::metadata(format!("/proc/{pid}/exe")).ok()?;
+    Some((file.dev(), file.ino()))
+}
+
+/// Whether `exec` has replaced the shell that was started as `pid`.
+fn replaced(pid: u32, shell: Option<(u64, u64)>) -> bool {
+    shell.is_some() && exe_id(pid).is_some_and(|now| Some(now) != shell)
+}
+
+pub fn clean_label(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect()
+}
+
+pub fn short_path(path: &Path) -> String {
+    if let Some(home) = std::env::var_os("HOME")
+        && let Ok(tail) = path.strip_prefix(home)
+    {
+        return if tail.as_os_str().is_empty() {
+            "~".into()
+        } else {
+            format!("~/{}", clean_label(&tail.to_string_lossy()))
+        };
+    }
+    clean_label(&path.to_string_lossy())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn tui_queries_work_before_first_window_or_event_poll() {
+        // Emulate the startup exchange used by editors. Do not drain the GPUI
+        // channel until after the child has received every response.
+        let cmd = [
+            "sh".into(),
+            "-c".into(),
+            r#"stty raw -echo min 0 time 10
+printf '\033]11;?\007\033[6n\033[18t'
+reply=$(dd bs=1 count=41 2>/dev/null)
+stty sane
+printf '%s' "$reply" | od -An -tx1 -v | tr -d ' \n'
+printf '\nREADY\n'
+read -r _"#
+                .into(),
+        ];
+        let (tx, _rx) = async_channel::unbounded();
+        let mut t = Terminal::spawn(
+            77,
+            "/tmp".into(),
+            &cmd,
+            Size::default(),
+            Theme::default(),
+            tx,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !t.contains("READY") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let expected = b"\x1b]11;rgb:1313/1616/1d1d\x07\x1b[1;1R\x1b[8;32;110t";
+        let hex: String = expected.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(t.contains(&hex), "missing or reordered terminal replies");
+        t.input(b"\r".to_vec());
+    }
+
+    #[test]
+    fn independent_ptys_input_resize_search_and_exit() {
+        let (tx, rx) = async_channel::unbounded();
+        let command = ["sh".to_string(), "-c".into(), "stty -echo; printf '\\033]2;Ready\\007'; read -r line; printf '\\033[32m%s\\033[0m\\r\\n' \"$line\"; stty size; read -r again".into()];
+        let mut a = Terminal::spawn(
+            1,
+            "/tmp".into(),
+            &command,
+            Size::default(),
+            Theme::default(),
+            tx.clone(),
+        )
+        .unwrap();
+        let mut b = Terminal::spawn(
+            2,
+            "/tmp".into(),
+            &command,
+            Size::default(),
+            Theme::default(),
+            tx,
+        )
+        .unwrap();
+        let mut ready = [false; 2];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut exited = vec![];
+        let mut sent = false;
+        let mut verified = false;
+        while Instant::now() < deadline {
+            let Ok((id, event)) = rx.try_recv() else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            let t = if id == 1 { &mut a } else { &mut b };
+            match event {
+                Event::Title(ref title) if title == "Ready" => ready[id as usize - 1] = true,
+                Event::Exit => exited.push(id),
+                Event::Wakeup => t.output_changed(),
+                _ => {}
+            }
+            if ready == [true, true] && !sent {
+                a.resize(Size {
+                    columns: 80,
+                    rows: 24,
+                    ..Size::default()
+                });
+                a.input(b"orange\r".to_vec());
+                b.input(b"apple\r".to_vec());
+                sent = true;
+            }
+            if sent && !verified && a.contains("24 80") && b.contains("32 110") {
+                use crate::text_index::{Query, Syntax};
+                let query = Query::new("orange", Syntax::Literal).unwrap();
+                let hits = a.search_source().capture().search(&query, 10);
+                assert_eq!(hits.total, 1);
+                assert!(a.reveal(&hits.list[0]));
+                assert_eq!(a.selection().as_deref(), Some("orange"));
+                assert!(!a.contains("apple"));
+                assert!(b.contains("apple"));
+                let screen = a.screen();
+                assert_eq!(screen.cells.len(), 80 * 24);
+                assert_eq!(screen.cells[0].c, 'o');
+                assert_eq!(
+                    screen.cells[0].fg,
+                    alacritty_terminal::vte::ansi::Color::Named(NamedColor::Green)
+                );
+                a.input(b"done\r".to_vec());
+                b.input(b"done\r".to_vec());
+                verified = true;
+            }
+            if exited.len() == 2 {
+                break;
+            }
+        }
+        assert!(verified, "PTY output missing, ready = {ready:?}");
+        exited.sort_unstable();
+        assert_eq!(exited, [1, 2]);
+    }
+}

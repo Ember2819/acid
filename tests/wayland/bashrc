@@ -1,0 +1,34 @@
+# The only startup file read by shells under test. MT_DIR is set by the harness.
+PS1='$ '
+HISTFILE=
+bind 'set bell-style none'
+
+# The app shows a terminal's own title in the native window title, so this lets
+# the tests see in the compositor's tree which terminal is selected.
+printf '\e]2;pane-%s\a' "$MULTI_TERM_PANE"
+
+# rec NAME: write this shell's identity and state, atomically, to a file.
+rec() {
+    {
+        printf 'pid=%s\n' "$$"
+        printf 'pane=%s\n' "$MULTI_TERM_PANE"
+        printf 'tty=%s\n' "$(tty)"
+        printf 'size=%s\n' "$(stty size)"
+        printf 'cwd=%s\n' "$PWD"
+        printf 'mark=%s\n' "$MARK"
+    } > "$MT_DIR/.rec.$$"
+    mv "$MT_DIR/.rec.$$" "$MT_DIR/rec-$1"
+}
+
+# count NAME: a job whose progress can be watched from outside.
+count() {
+    local i=0
+    while :; do
+        printf '%s\n' "$((i += 1))" > "$MT_DIR/.count.$$"
+        mv "$MT_DIR/.count.$$" "$MT_DIR/count-$1"
+        sleep 0.05
+    done
+}
+
+# Announce the shell once it is at a prompt and ready for input.
+PROMPT_COMMAND='PROMPT_COMMAND=; : > "$MT_DIR/shell-$MULTI_TERM_PANE-$$"'
