@@ -1,3 +1,4 @@
+mod file;
 mod palettes;
 pub use palettes::PRESETS;
 
@@ -72,69 +73,6 @@ impl Theme {
                 PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".local/state")
             });
         state.join("omarchy/current/theme/colors.toml")
-    }
-
-    pub fn from_file(path: &std::path::Path) -> anyhow::Result<Theme> {
-        let source = crate::settings::read_document(path)
-            .map_err(|e| anyhow::anyhow!("Cannot load {} · {e}", path.display()))?;
-        let role = |name: &str| {
-            source.lines().any(|line| {
-                line.split_once('=').is_some_and(|(key, value)| {
-                    key.trim() == name && Self::parse_color(value).is_some()
-                })
-            })
-        };
-        anyhow::ensure!(
-            role("foreground") && role("background"),
-            "Palette needs foreground and background colors"
-        );
-        Ok(Self::parse(&source))
-    }
-
-    fn parse_color(value: &str) -> Option<u32> {
-        let hex = value
-            .trim_start()
-            .trim_start_matches(['"', '\'', '#'])
-            .get(..6)?;
-        u32::from_str_radix(hex, 16).ok()
-    }
-
-    fn parse(text: &str) -> Self {
-        let mut theme = Self::default();
-        let mut selection_text = None;
-        let mut cursor = None;
-        for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            let Some(color) = Self::parse_color(value) else {
-                continue;
-            };
-            match key.trim() {
-                "foreground" => theme.foreground = color,
-                "background" => theme.background = color,
-                "accent" => theme.accent = color,
-                "selection_background" => theme.selection = color,
-                "selection_foreground" => selection_text = Some(color),
-                "cursor" => cursor = Some(color),
-                key => {
-                    if let Some(i) = key
-                        .strip_prefix("color")
-                        .and_then(|n| n.parse::<usize>().ok())
-                        && let Some(c) = theme.ansi.get_mut(i)
-                    {
-                        *c = color;
-                    }
-                }
-            }
-        }
-        theme.selection_text = selection_text.unwrap_or(if dark(theme.selection) {
-            0xffffff
-        } else {
-            0x13151b
-        });
-        theme.cursor = cursor.unwrap_or(theme.foreground);
-        theme
     }
 
     pub fn base(self) -> u32 {
@@ -222,18 +160,6 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn reads_quoted_and_bare_theme_with_comments() {
-        let t = Theme::parse(
-            "background = \"#ffffff\" # paper\nforeground='#242424'\naccent = #4477aa\ncolor2 = 004200\ncolor17 = #112233",
-        );
-        assert_eq!(
-            (t.background, t.cursor, t.accent, t.ansi[2]),
-            (0xffffff, 0x242424, 0x4477aa, 0x4200)
-        );
-        assert!(dark(t.text()));
-        assert!(!dark(t.base()));
-    }
     #[test]
     fn xterm_colors() {
         let t = Theme::default();
