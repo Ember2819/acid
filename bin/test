@@ -29,6 +29,7 @@ case "${1:-}" in
         bin/test-wayland "$app"
         bin/test-pointer "$app"
         bin/test-ime "$app"
+        bin/test-control "$app"
         ;;
     *) echo "Usage: bin/test [--install|--shell|--terminal|--platform|--wayland|--files]" >&2; exit 2 ;;
 esac

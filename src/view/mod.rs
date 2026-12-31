@@ -14,6 +14,7 @@ mod menu;
 mod preferences;
 mod radius;
 mod reflow;
+pub mod remote;
 mod restore;
 mod save;
 mod shortcuts;

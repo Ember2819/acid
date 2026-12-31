@@ -82,6 +82,28 @@ Closing the main window of a regular session detaches it. The app keeps the shel
 
 Use **F1 → Save current layout** for a workspace you can reopen after restarting Linux. **Open saved layout** restores tab names, directories, split ratios and focus with fresh shells. Layouts live under `~/.local/state/multi-term/layouts/` by default. They contain no command history or terminal output. Live processes end when the session process exits or the machine restarts.
 
+## Command line
+
+`multi-term COMMAND` controls a running session. Everything in the window is available to scripts and agents.
+
+```sh
+multi-term ls                                 # Tabs, panes and what runs in them
+pane=$(multi-term split --below --no-focus)   # Prints the new pane's ID
+multi-term send -p "$pane" --enter 'cargo test'
+multi-term wait "$pane" --for idle && multi-term capture -p "$pane"
+multi-term run --wait -- make check           # Exits with the program's status
+multi-term do overview                        # Any command from the palette
+multi-term config set theme graphite
+```
+
+`multi-term ui` lists every element on screen. `ui click`, `hover`, `drag`, `scroll`, `drop`, `key` and `type` operate them, including in dialogs and floating windows. Moving or resizing a window itself stays with the compositor.
+
+Run `multi-term help` for all commands and `multi-term COMMAND --help` for one. Add `--json` for complete replies and `-s NAME` to choose a session. Inside a session, commands default to that session and pane. Commands refuse to end a running program without `--force`.
+
+An [agent skill](share/skill/multi-term/SKILL.md) is included. `multi-term skill setup` installs it for the Codex, Claude Code and Antigravity CLIs you use. `multi-term skill remove` takes it out again.
+
+Sessions listen on a socket in `$XDG_RUNTIME_DIR/multi-term`, which only your user account can open. Any program you run as that user can control your sessions, much as with tmux.
+
 ## Appearance and input
 
 **Ctrl+,** opens [Preferences](docs/preferences.png). The System theme follows the current Omarchy palette when available. Choose **Graphite** for the look in the demo. You can also edit `~/.config/multi-term/config.toml` while the app runs.
@@ -141,4 +163,4 @@ Use `PREFIX` for another install location. The configuration and state directori
 
 ## Tests
 
-Run `bin/test` for the application tests. The `--terminal`, `--platform`, `--shell` and `--install` groups check the terminal engine, Linux backend, prompt integration and installer. `bin/test --wayland` exercises the release build inside a private headless Sway session. It includes window, keyboard, pointer and text-input tests. See [the test harness](tests/wayland/harness.py) for the isolation checks and dependencies. Use `bin/test-endurance --help` for longer session tests.
+Run `bin/test` for the application tests. The `--terminal`, `--platform`, `--shell` and `--install` groups check the terminal engine, Linux backend, prompt integration and installer. `bin/test --wayland` exercises the release build inside a private headless Sway session. It includes window, keyboard, pointer, text-input and command-line tests. See [the test harness](tests/wayland/harness.py) for the isolation checks and dependencies. Use `bin/test-endurance --help` for longer session tests.

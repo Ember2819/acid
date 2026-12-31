@@ -1,6 +1,12 @@
 //! Window lifetime is shorter than shell lifetime. Serialize Wayland/X11
 //! connect and disconnect operations so a fast reattach never gets lost.
-use std::{cell::Cell, io::Write, process::ExitCode, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    io::Write,
+    process::ExitCode,
+    rc::Rc,
+    time::Duration,
+};
 
 use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender};
@@ -9,6 +15,7 @@ use gpui_platform_linux::Desktop;
 
 use crate::{
     Workspace,
+    control::{self, Server},
     launch::{self, Instance, Options, Request},
     view,
 };
@@ -22,14 +29,29 @@ pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
     let failed = error.clone();
     let exit = Rc::new(Cell::new(ExitCode::SUCCESS));
     let command_result = exit.clone();
+    let server = Rc::new(RefCell::new(None));
+    let socket = server.clone();
     let (app, desktop) = gpui_platform_linux::application_with_desktop();
     let start = move |result: Result<()>, cx: &mut App| {
         cx.set_global(desktop);
         cx.spawn(async move |cx| {
             let startup = async {
                 result.context("Could not connect to the display")?;
+                let (name, ephemeral) = (options.name.clone(), options.ephemeral);
                 let (workspace, initial) =
                     cx.update(|cx| Workspace::prepare(options, command_result, cx))?;
+                // Before the first shell starts, so that it learns the address.
+                // A session is still useful if nothing else can reach it.
+                let control = match Server::start(&name, ephemeral) {
+                    Ok(server) => Some(server),
+                    Err(error) => {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "The command line cannot reach this session: {error:#}"
+                        );
+                        None
+                    }
+                };
                 cx.update(|cx| view::open(workspace.clone(), Some(initial), cx))
                     .await?;
                 // Leave any concurrent launches queued on the kernel socket until
@@ -37,7 +59,14 @@ pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
                 if let Instance::Owner(listener) = instance {
                     let requests =
                         launch::listen(listener).context("Could not start the session listener")?;
-                    cx.update(|cx| listen(workspace, requests, cx));
+                    cx.update(|cx| listen(workspace.clone(), requests, cx));
+                }
+                if let Some(server) = control {
+                    let requests = server.requests.clone();
+                    let replies = server.replies.clone();
+                    // The socket file goes away with the event loop.
+                    *socket.borrow_mut() = Some(server);
+                    cx.update(|cx| control::listen(workspace, requests, replies, cx));
                 }
                 Ok(())
             }
@@ -67,6 +96,7 @@ pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
                 .detach();
             });
     }
+    drop(server.take());
     error.take().map_or(Ok(exit.get()), Err)
 }
 

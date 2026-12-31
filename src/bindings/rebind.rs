@@ -22,6 +22,11 @@ impl Shortcut {
         keystroke(&pressed.unparse(OperatingSystem::Linux)).map(Self)
     }
 
+    /// The form keys.toml uses, such as `ctrl-shift-t`.
+    pub fn parse(text: &str) -> Result<Self> {
+        keystroke(text).map(Self)
+    }
+
     /// The form shown to people, such as "Ctrl Shift T".
     pub fn label(&self) -> String {
         label(&self.0)
@@ -253,10 +258,7 @@ fn quoted(key: &Shortcut) -> String {
 fn name(target: Binding) -> Result<String> {
     match target {
         Binding::Tab(n @ 1..=9) => Some(format!("tab-{n}")),
-        Binding::Action(action) => ACTIONS
-            .iter()
-            .find(|(_, known)| *known == action)
-            .map(|(name, _)| name.to_string()),
+        Binding::Action(action) => action_name(action),
         _ => None,
     }
     .context("This command cannot have a shortcut")

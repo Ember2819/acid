@@ -54,6 +54,45 @@ fn scroll_lines(remainder: &mut f32, delta: f32, height: f32) -> i32 {
     lines
 }
 
+/// Commands about tabs and splits do nothing in a floating window.
+pub(super) fn main_only(action: Action) -> bool {
+    use Action::*;
+    matches!(
+        action,
+        New | Agents
+            | StartAgent(_)
+            | NewTeam
+            | CloseTab
+            | Manager
+            | Overview
+            | Split(_)
+            | BreakOut
+            | JoinNext
+            | Balance
+            | Resize(_)
+            | Zoom
+            | Float
+            | Sessions
+            | Session(_)
+            | CreateSession
+            | SaveLayout
+            | Layouts
+            | ApplyLayout(_)
+            | Preferences
+            | Sidebar
+            | Switch
+            | NextAlert
+            | History
+            | Next
+            | Previous
+            | MoveLeft
+            | MoveRight
+            | Detach
+            | TabAt(_)
+            | Focus(_)
+    )
+}
+
 impl View {
     pub(super) fn change_tab(&mut self, id: Id, desk: &mut Workspace) {
         if !desk.terms.contains_key(&id) {
@@ -96,42 +135,7 @@ impl View {
         if !desk.terms.contains_key(&id) {
             return;
         }
-        if self.single.is_some()
-            && matches!(
-                action,
-                New | Agents
-                    | StartAgent(_)
-                    | NewTeam
-                    | CloseTab
-                    | Manager
-                    | Overview
-                    | Split(_)
-                    | BreakOut
-                    | JoinNext
-                    | Balance
-                    | Resize(_)
-                    | Zoom
-                    | Float
-                    | Sessions
-                    | Session(_)
-                    | CreateSession
-                    | SaveLayout
-                    | Layouts
-                    | ApplyLayout(_)
-                    | Preferences
-                    | Sidebar
-                    | Switch
-                    | NextAlert
-                    | History
-                    | Next
-                    | Previous
-                    | MoveLeft
-                    | MoveRight
-                    | Detach
-                    | TabAt(_)
-                    | Focus(_)
-            )
-        {
+        if self.single.is_some() && main_only(action) {
             return;
         }
         self.save_draft();

@@ -393,6 +393,23 @@ impl TextIndex {
         Self::capture_lines(grid, grid.topmost_line(), grid.bottommost_line())
     }
 
+    /// The text of whole lines, joining rows that the terminal wrapped unless
+    /// `rows` asks for the screen as it stands. Trailing blank lines are left out.
+    pub fn plain(grid: &Grid<Cell>, top: Line, rows: bool) -> String {
+        let index = Self::capture_lines(grid, top, grid.bottommost_line());
+        let mut text = index.text;
+        if rows {
+            // From the end, so that earlier offsets stay valid.
+            for row in index.rows.iter().skip(1).rev() {
+                if !text[..row.start].ends_with('\n') {
+                    text.insert(row.start, '\n');
+                }
+            }
+        }
+        text.truncate(text.trim_end().len());
+        text
+    }
+
     fn capture_lines(grid: &Grid<Cell>, top: Line, bottom: Line) -> Self {
         let lines = (top.0..=bottom.0).map(|line| &grid[Line(line)][..]);
         Self::from_rows(lines, top, grid.columns(), grid.scroll_origin())

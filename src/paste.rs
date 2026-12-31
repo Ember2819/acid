@@ -279,7 +279,12 @@ impl Workspace {
             }
             Selection::Clipboard => cx.read_from_clipboard_async(),
             // Reserve the position in the input queue at release time.
-            Selection::Files => cx.global::<gpui_platform_linux::Desktop>().dropped_files(),
+            Selection::Files => match self.remote.files.take() {
+                Some(files) => Task::ready(Ok(Some(ClipboardItem {
+                    entries: vec![gpui::ClipboardEntry::ExternalPaths(files)],
+                }))),
+                None => cx.global::<gpui_platform_linux::Desktop>().dropped_files(),
+            },
         };
         t.wait_for_paste(selection, |ticket| {
             cx.spawn(async move |desk, cx| {

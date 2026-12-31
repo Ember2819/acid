@@ -326,6 +326,12 @@ impl SearchSource {
     pub fn capture(&self) -> TextIndex {
         TextIndex::capture(self.term.lock().grid())
     }
+
+    /// The history and the screen, without the breaks of wrapped lines.
+    pub fn text(&self) -> String {
+        let term = self.term.lock();
+        TextIndex::plain(term.grid(), term.topmost_line(), false)
+    }
 }
 
 pub struct Terminal {
@@ -488,6 +494,19 @@ impl Terminal {
         theme: Theme,
         sender: Sender<Id>,
     ) -> Result<Self> {
+        Self::spawn_with(id, cwd, command, &[], size, theme, sender)
+    }
+
+    /// Variables in `extra` apply after the standard ones.
+    pub fn spawn_with(
+        id: Id,
+        cwd: PathBuf,
+        command: &[String],
+        extra: &[(String, String)],
+        size: Size,
+        theme: Theme,
+        sender: Sender<Id>,
+    ) -> Result<Self> {
         crate::resources::terminal()?;
         let (mut terminal, proxy) = Self::buffer(id, cwd, size, theme, sender);
         let shell = command
@@ -504,9 +523,12 @@ impl Terminal {
                     "TERM_PROGRAM_VERSION".into(),
                     env!("CARGO_PKG_VERSION").into(),
                 ),
-                ("MULTI_TERM_PANE".into(), id.to_string()),
             ]
-            .into(),
+            .into_iter()
+            .chain(crate::control::environment().iter().cloned())
+            .chain(extra.iter().cloned())
+            .chain([(crate::control::PANE_VARIABLE.into(), id.to_string())])
+            .collect(),
             drain_on_exit: true,
         };
         // Secure the reader before executing anything. Under a process or
@@ -705,6 +727,11 @@ impl Terminal {
     pub fn queue_cli(&mut self, provider: crate::agents::Provider) {
         self.cli = Some(provider);
         self.pending_cli = Some(Instant::now());
+    }
+
+    /// Whether a CLI's command is still waiting for the shell's first prompt.
+    pub fn starting_cli(&self) -> bool {
+        self.pending_cli.is_some()
     }
 
     /// Wait for the shell's line editor to take over echo. Writing to a
@@ -1142,6 +1169,28 @@ impl Terminal {
             term.selection = Some(selection);
             true
         })
+    }
+
+    pub fn command_status(&self) -> alacritty_terminal::term::CommandStatus {
+        self.term.lock().command_status()
+    }
+
+    /// The live screen as text, even while the user looks at the scrollback.
+    pub fn text(&self, history: bool, rows: bool) -> String {
+        let term = self.term.lock();
+        let top = if history {
+            term.topmost_line()
+        } else {
+            Line(0)
+        };
+        TextIndex::plain(term.grid(), top, rows)
+    }
+
+    /// Whether the foreground program reads keys one at a time, as line editors
+    /// and full-screen programs do.
+    pub fn interactive(&self) -> bool {
+        self.local_modes()
+            .is_some_and(|modes| modes & libc::ICANON == 0)
     }
 
     pub fn link(&self, col: usize, row: usize) -> Option<Link> {

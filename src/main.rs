@@ -2,8 +2,10 @@ mod activity;
 mod agents;
 mod bindings;
 mod blueprint;
+mod cli;
 mod commands;
 mod contrast;
+mod control;
 mod copy_mode;
 mod display;
 mod icons;
@@ -32,6 +34,9 @@ use std::process::ExitCode;
 use workspace::Workspace;
 
 fn main() -> Result<ExitCode> {
+    if let Some(command) = cli::command() {
+        return Ok(command.run());
+    }
     let Some(opts) = Options::parse()? else {
         return Ok(ExitCode::SUCCESS);
     };

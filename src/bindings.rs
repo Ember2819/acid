@@ -303,6 +303,26 @@ impl Bindings {
     }
 }
 
+/// The command called `name` in keys.toml, including `tab-1` and so on.
+pub fn action(name: &str) -> Option<Action> {
+    match binding(name)? {
+        Binding::Action(action) => Some(action),
+        Binding::Tab(n) => Some(Action::TabAt(n)),
+        Binding::Default | Binding::Pass => None,
+    }
+}
+
+/// What keys.toml calls a command. Those for one session or layout have no name.
+pub fn action_name(action: Action) -> Option<String> {
+    if let Action::TabAt(n) = action {
+        return Some(format!("tab-{n}"));
+    }
+    ACTIONS
+        .iter()
+        .find(|(_, known)| *known == action)
+        .map(|(name, _)| (*name).to_owned())
+}
+
 fn binding(name: &str) -> Option<Binding> {
     if name == "passthrough" {
         return Some(Binding::Pass);

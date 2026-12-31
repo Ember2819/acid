@@ -80,6 +80,27 @@ impl Picker {
         }
     }
 
+    pub(super) fn query(&self) -> &str {
+        self.filter.value()
+    }
+
+    pub(super) fn rows(&self) -> Vec<remote::Row> {
+        self.visible
+            .iter()
+            .enumerate()
+            .map(|(i, &entry)| remote::Row {
+                reference: format!("option:{}", i + 1),
+                label: self.entries[entry].label.clone(),
+                detail: if entry == self.selected {
+                    "Current".into()
+                } else {
+                    String::new()
+                },
+                selected: i == self.index,
+            })
+            .collect()
+    }
+
     /// Filtering must not move the search field under the pointer.
     pub(super) fn needs_drawer(&self, available: f32) -> bool {
         picker_height(self.entries.len()) > available

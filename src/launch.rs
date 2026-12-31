@@ -40,6 +40,7 @@ use std::{
 const HELP: &str = "Multi Term — local terminal multiplexer
 
 Usage: multi-term [OPTIONS] [-- COMMAND [ARGS...]]
+       multi-term help  Show commands that control a running session
 
   -s, --session NAME   Start or reconnect to a named session (default main)
   -l, --list-sessions  Print the names of running sessions, one per line
@@ -339,12 +340,12 @@ fn peer(stream: &UnixStream) -> io::Result<libc::ucred> {
     Ok(user)
 }
 
-fn same_user(stream: &UnixStream) -> bool {
+pub fn same_user(stream: &UnixStream) -> bool {
     peer(stream).is_ok_and(|user| user.uid == uid())
 }
 
 /// The part of the socket name shared by this user's sessions on this display.
-fn scope() -> String {
+pub fn scope() -> String {
     let set = |name| env::var(name).ok().filter(|value| !value.is_empty());
     if let Some(name) = set("WAYLAND_DISPLAY") {
         scope_for(&name)

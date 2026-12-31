@@ -185,6 +185,24 @@ impl Search {
         self.dirty || self.job.is_some()
     }
 
+    /// A result list can change until this is over.
+    pub(super) fn busy(&self) -> bool {
+        self.pending()
+    }
+
+    pub(super) fn uses_regex(&self) -> bool {
+        self.regex
+    }
+
+    pub(super) fn summary(&self) -> String {
+        self.error
+            .clone()
+            .unwrap_or_else(|| match self.found.total {
+                1 => "1 match".into(),
+                n => format!("{n} matches"),
+            })
+    }
+
     fn step(&mut self, backwards: bool) {
         let n = self.found.kept;
         if n > 0 {
@@ -250,6 +268,32 @@ impl Search {
 }
 
 impl View {
+    /// The newest results, for the control socket.
+    pub(super) fn result_rows(&self, desk: &Workspace) -> Vec<remote::Row> {
+        const ROWS: usize = 200;
+        let all = self.menu == Some(Menu::History);
+        let current = if all {
+            self.choice
+        } else {
+            self.history.cursor
+        };
+        (0..self.history.found.kept.min(ROWS))
+            .filter_map(|i| Some((i, self.history.found.at(i)?)))
+            .filter(|(_, (id, ..))| desk.terms.contains_key(id))
+            .map(|(i, (id, _, hit))| remote::Row {
+                // Only the list of all terminals has rows to click.
+                reference: if all {
+                    format!("item:{}", i + 1)
+                } else {
+                    format!("match:{}", i + 1)
+                },
+                label: hit.snippet.trim().to_owned(),
+                detail: format!("pane {id}"),
+                selected: i == current,
+            })
+            .collect()
+    }
+
     /// Start work after event dispatch. This also handles IME commits, paste,
     /// keyboard repeats and pointer actions that edit the same field.
     pub(super) fn schedule_search(&mut self, cx: &mut Context<Self>) {

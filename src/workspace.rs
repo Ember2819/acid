@@ -10,14 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use gpui::{AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, WindowId};
 
 use crate::{
     bindings::Bindings,
     blueprint::Blueprint,
     launch::Options,
-    layout::{Axis, Id, Layout},
+    layout::{Axis, Edge, Id, Layout},
     paint::{Fonts, Metrics},
     previews::Previews,
     settings::Settings,
@@ -78,6 +78,15 @@ pub struct Workspace {
     pub visible: HashSet<Id>,
     pub previews: Previews,
     directory: PathBuf,
+    /// Panes and callers of the control socket.
+    pub remote: crate::control::Remote,
+}
+
+/// As a shell reports it, with 128 and the signal's number for a killed program.
+pub fn exit_code(status: std::process::ExitStatus) -> i32 {
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
 /// Validated input for the very first window. No child can run until GPUI
@@ -150,6 +159,7 @@ impl Workspace {
             sender,
             next_id: 1,
             directory: opts.directory,
+            remote: Default::default(),
             refresh: HashSet::new(),
             renamed: false,
             visible: HashSet::new(),
@@ -187,6 +197,7 @@ impl Workspace {
                     .collect();
                 let mut closing = std::mem::take(&mut desk.closing);
                 closing.extend(desk.terms.values_mut().filter_map(Terminal::shutdown));
+                let replies = desk.remote.finish();
                 let executor = cx.background_executor().clone();
                 async move {
                     for job in jobs {
@@ -194,7 +205,8 @@ impl Workspace {
                     }
                     // Bound the whole session, regardless of the number of panes.
                     let end = Instant::now() + Duration::from_millis(100);
-                    while closing.iter().any(|reader| reader.strong_count() > 0)
+                    while (closing.iter().any(|reader| reader.strong_count() > 0)
+                        || replies.pending())
                         && Instant::now() < end
                     {
                         executor.timer(Duration::from_millis(2)).await;
@@ -419,9 +431,61 @@ impl Workspace {
     }
 
     fn spawn(&self, id: Id, cwd: PathBuf, command: &[String], size: Size) -> Result<Terminal> {
-        let mut term = Terminal::spawn(id, cwd, command, size, self.theme, self.sender.clone())?;
+        self.spawn_with(id, cwd, command, &[], size)
+    }
+
+    fn spawn_with(
+        &self,
+        id: Id,
+        cwd: PathBuf,
+        command: &[String],
+        env: &[(String, String)],
+        size: Size,
+    ) -> Result<Terminal> {
+        let (theme, sender) = (self.theme, self.sender.clone());
+        let mut term = Terminal::spawn_with(id, cwd, command, env, size, theme, sender)?;
         term.configure(self.settings.terminal_options());
         Ok(term)
+    }
+
+    /// Open a pane for a caller outside the window. It takes a share of another
+    /// pane's place, or a new tab. The selection stays where it is.
+    pub fn open_pane(
+        &mut self,
+        split: Option<(Id, Edge, f32)>,
+        cwd: PathBuf,
+        command: &[String],
+        env: &[(String, String)],
+        viewport: Viewport,
+    ) -> Result<Id> {
+        let id = self.next_id;
+        let size = match split {
+            Some((target, edge, share)) => {
+                let tab = self.layout.tab_for(target).context("The pane has closed")?;
+                let mut tree = self.layout.tabs[tab].tree.clone();
+                tree.insert_share(target, id, edge, share);
+                viewport
+                    .panes(&tree)
+                    .find(|(pane, _)| *pane == id)
+                    .context("The pane has closed")?
+                    .1
+            }
+            None => viewport.tab(),
+        };
+        let term = self.spawn_with(id, cwd, command, env, size)?;
+        self.next_id += 1;
+        self.terms.insert(id, term);
+        match split {
+            Some((target, edge, share)) => {
+                self.layout.insert(target, id, edge, share);
+            }
+            None => {
+                let index = self.layout.index;
+                self.layout.new_tab(id);
+                self.layout.index = index;
+            }
+        }
+        Ok(id)
     }
 
     pub fn focus(&mut self, id: Id) {
@@ -437,6 +501,7 @@ impl Workspace {
 
     pub fn close(&mut self, id: Id, cx: &mut Context<Self>) {
         self.remove_agent(id, cx);
+        self.remote.closed(id);
         if let Some(mut terminal) = self.terms.remove(&id)
             && let Some(reader) = terminal.shutdown()
         {
@@ -529,9 +594,14 @@ impl Workspace {
                 launch_error = true;
                 false
             });
-        let custom_command = term.custom_command;
+        // Only the program a session was started for decides its exit status.
+        let launched = self.remote.launched(id);
+        let custom_command = term.custom_command && launched.is_none();
         let interrupted = changes.exit && term.interrupted_input();
         let command_status = term.exited.filter(|_| custom_command);
+        if changes.exit {
+            self.remote.exited(id, term.exited);
+        }
         let visible = self.visible.contains(&id) || self.detached.contains_key(&id);
         let mut repaint = changes.bell && term.activity.ring() || launch_error;
         if let Some(title) = changes.title
@@ -555,11 +625,12 @@ impl Workspace {
             }
         }
         if changes.exit {
+            if launched.is_some_and(|keep_open| keep_open) {
+                return true;
+            }
             if let Some(status) = command_status {
-                let code = status
-                    .code()
-                    .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-                self.command_result.set(ExitCode::from(code as u8));
+                self.command_result
+                    .set(ExitCode::from(exit_code(status) as u8));
                 if self.hold_command {
                     return true;
                 }

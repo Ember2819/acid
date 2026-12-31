@@ -1,0 +1,5 @@
+#!/bin/sh
+# Tests of the command line that controls a session, run inside a private headless compositor.
+# Usage: bin/test-control [BINARY] [-k NAME] [-r N] [--keep]    See --help.
+root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd) || exit 1
+exec python3 -B "$root/tests/wayland/control.py" "$@"

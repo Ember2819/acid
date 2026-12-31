@@ -47,6 +47,17 @@ pub(super) fn viewport(desk: &Workspace, window: &Window) -> Viewport {
     }
 }
 
+/// For a session without a window, the size its next one asks for.
+pub(super) fn default_viewport(desk: &Workspace) -> Viewport {
+    let area = Rect::new(0., 0., 1180., 760.);
+    Viewport {
+        body: tab_bounds(area, desk.sidebar),
+        padding: desk.settings.padding as f32,
+        metrics: desk.metrics(1.),
+        scale: 1.,
+    }
+}
+
 /// One terminal in the workspace, from the back to the front.
 struct Layer {
     id: Id,

@@ -142,6 +142,15 @@ pub enum Edge {
 }
 
 impl Edge {
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+
     fn axis(self) -> Axis {
         match self {
             Self::Left | Self::Right => Axis::Columns,
@@ -257,6 +266,16 @@ impl Tree {
             Axis::Rows => Edge::Bottom,
         };
         self.insert(target, id, edge, id)
+    }
+
+    /// Like `split`, on any side. `share` belongs to the new pane.
+    pub fn insert_share(&mut self, target: Id, id: Id, edge: Edge, share: f32) -> bool {
+        let inserted = self.insert(target, id, edge, id);
+        if inserted {
+            let share = share.clamp(RESIZE_MARGIN, 1. - RESIZE_MARGIN);
+            self.set_ratio(id, if edge.leading() { share } else { 1. - share });
+        }
+        inserted
     }
 
     /// Halve `target`, placing `pane` on its `edge` side.
@@ -663,9 +682,19 @@ impl Layout {
     /// Give panes in each row or column of the current tab equal shares. A nested
     /// split in the other direction counts as one share of the run containing it.
     pub fn equalize(&mut self) {
-        if let Some(tab) = self.tabs.get_mut(self.index) {
+        self.equalize_tab(self.index);
+    }
+
+    pub fn equalize_tab(&mut self, index: usize) {
+        if let Some(tab) = self.tabs.get_mut(index) {
             tab.tree.equalize();
         }
+    }
+
+    /// Give a new pane a share of `target`'s place without focusing it.
+    pub fn insert(&mut self, target: Id, id: Id, edge: Edge, share: f32) -> bool {
+        self.tab_for(target)
+            .is_some_and(|index| self.tabs[index].tree.insert_share(target, id, edge, share))
     }
 
     /// Grow a pane by pushing its `edge` outward, or shrink it with a negative `step`.
