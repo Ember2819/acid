@@ -632,7 +632,7 @@ impl Layout {
     }
 }
 
-/// Find a compact grid with terminal-shaped cells. Center short final rows.
+/// Keep columns aligned so a short final row follows the same cursor path.
 pub fn grid(area: Rect, count: usize) -> Vec<Rect> {
     if count == 0 {
         return vec![];
@@ -653,11 +653,10 @@ pub fn grid(area: Rect, count: usize) -> Vec<Rect> {
     }
     let (_, cols, rows, w, h) = best;
     let y = area.cy() - (rows as f32 * (h + gap) - gap) * 0.5;
+    let x = area.cx() - (cols as f32 * (w + gap) - gap) * 0.5;
     (0..count)
         .map(|i| {
             let (row, col) = (i / cols, i % cols);
-            let n = (count - row * cols).min(cols);
-            let x = area.cx() - (n as f32 * (w + gap) - gap) * 0.5;
             Rect::new(x + col as f32 * (w + gap), y + row as f32 * (h + gap), w, h).rounded()
         })
         .collect()
@@ -738,6 +737,9 @@ mod tests {
                 assert_eq!(tiles.len(), count);
                 for (i, tile) in tiles.iter().enumerate() {
                     assert!(tile.w > 0. && tile.h > 0.);
+                    if i > 0 && tiles[i - 1].y < tile.y {
+                        assert_eq!(tile.x, tiles[0].x, "first column of every row");
+                    }
                     assert!(
                         tile.x >= 0. && tile.y >= 0. && tile.right() <= w && tile.bottom() <= h
                     );

@@ -8,6 +8,14 @@ use gpui::FontWeight as W;
 
 const ARROW: f32 = 24.;
 
+/// Keep layout and hit testing on the same moving rail. Previews paint after
+/// the terminal so opening them never moves the text underneath the pointer.
+pub(super) struct PreviewStrip {
+    track: Rect,
+    left: f32,
+    slot: f32,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct TabDrag {
     pub id: Id,
@@ -189,8 +197,7 @@ impl View {
         desk: &mut Workspace,
         p: &mut Paint,
         bar: Rect,
-        expanded: f32,
-    ) {
+    ) -> PreviewStrip {
         let compact = bar.w < 700.;
         let tiny = bar.w < 540.;
         let start = if compact {
@@ -199,10 +206,9 @@ impl View {
             (p.measure(&desk.name, 13., W::SEMIBOLD) + 62.).clamp(88., 165.)
         };
         let right = bar.right() - if tiny { 44. } else { 123. };
-        let toolbar = Rect::new(bar.x, bar.y, bar.w, bar.h + expanded);
-        p.round(toolbar, 0., p.theme.base());
+        p.round(bar, 0., p.theme.base());
         p.round(
-            Rect::new(toolbar.x, toolbar.bottom() - 1., toolbar.w, 1.),
+            Rect::new(bar.x, bar.bottom() - 1., bar.w, 1.),
             0.,
             p.theme.ink(0.048),
         );
@@ -260,10 +266,7 @@ impl View {
         }
         let scroll = self.motion.value(Key::Scroll, offset, 170.);
         let left = track.x - scroll;
-        self.hit(
-            Target::Strip,
-            Rect::new(track.x, track.y, track.w, track.h + expanded),
-        );
+        self.hit(Target::Strip, track);
         if layout.arrows {
             for (forward, x, icon, enabled) in [
                 (false, start, Icon::Left, offset > 0.5),
@@ -340,33 +343,71 @@ impl View {
                 self.draw_tab(tab, slot, visible, active, desk, p);
             }
         });
-        if expanded > 0.5 {
-            let strip = Rect::new(track.x, bar.bottom(), track.w, expanded);
-            let previews: Vec<_> = desk
-                .layout
-                .tabs
-                .iter()
-                .enumerate()
-                .filter_map(|(i, tab)| {
-                    let preview_h = self.preview_height(w);
-                    let r = Rect::new(
-                        left + i as f32 * w + 3.,
-                        strip.bottom() - preview_h + 7.,
-                        w - 6.,
-                        preview_h - 15.,
-                    )
-                    .rounded();
-                    let visible = strip.intersect(r);
-                    if visible.w < 1. {
-                        return None;
-                    }
-                    let mut parts = Vec::new();
-                    tab.tree.layout(r.inset(5.), &mut parts, &mut vec![]);
-                    Some((tab.id, r, visible, parts))
-                })
-                .collect();
-            p.clip(strip,|p| {
-                p.alpha *= (expanded / self.preview_height(w)).clamp(0.,1.);
+        PreviewStrip {
+            track,
+            left,
+            slot: w,
+        }
+    }
+
+    pub(super) fn draw_previews(
+        &mut self,
+        rail: PreviewStrip,
+        progress: f32,
+        desk: &mut Workspace,
+        p: &mut Paint,
+    ) {
+        let PreviewStrip {
+            track,
+            left,
+            slot: w,
+        } = rail;
+        let height = ((w - 6.) / 1.7 + 15.)
+            .min(self.size.h * 0.26)
+            .clamp(50., 134.)
+            .round();
+        let expanded = (height * progress).round();
+        if expanded < 1. {
+            return;
+        }
+        let backdrop = Rect::new(0., track.bottom(), self.size.w, expanded);
+        // The whole overlay intercepts clicks, including the margins between
+        // thumbnails and the unused portion of a short row.
+        self.hit(Target::Strip, backdrop);
+        p.clip(Rect::new(0., backdrop.y, backdrop.w, expanded + 26.), |p| {
+            p.shadow(backdrop, 0., 12., 0.20 * progress);
+        });
+        p.round(backdrop, 0., p.theme.base());
+        p.round(
+            Rect::new(0., backdrop.bottom() - 1., backdrop.w, 1.),
+            0.,
+            p.theme.ink(0.13),
+        );
+        let strip = Rect::new(track.x, track.bottom(), track.w, expanded);
+        let previews: Vec<_> = desk
+            .layout
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tab)| {
+                let r = Rect::new(
+                    left + i as f32 * w + 3.,
+                    strip.bottom() - height + 7.,
+                    w - 6.,
+                    height - 15.,
+                )
+                .rounded();
+                let visible = strip.intersect(r);
+                if visible.w < 1. {
+                    return None;
+                }
+                let mut parts = Vec::new();
+                tab.tree.layout(r.inset(5.), &mut parts, &mut vec![]);
+                Some((tab.id, r, visible, parts))
+            })
+            .collect();
+        p.clip(strip,|p| {
+                p.alpha *= progress;
                 for (tab,r,visible,parts) in previews {
                     let hot = matches!(self.hover,Some(Target::Tab(id) | Target::TabMenu(id) | Target::Preview(id)) if tab==id);
                     let line = if hot { mix(p.theme.background,p.theme.accent,0.7) } else { p.theme.ink(0.12) };
@@ -384,14 +425,6 @@ impl View {
                     }
                 }
             });
-        }
-    }
-
-    pub(super) fn preview_height(&self, width: f32) -> f32 {
-        ((width - 6.) / 1.7 + 15.)
-            .min(self.size.h * 0.26)
-            .clamp(50., 134.)
-            .round()
     }
 
     pub(super) fn draw_sidebar(&mut self, desk: &mut Workspace, p: &mut Paint, r: Rect) {
@@ -535,7 +568,11 @@ impl View {
         let ink = if active || attention {
             p.theme.accent
         } else {
-            p.theme.ink(0.56)
+            p.theme.ink(if crate::theme::dark(p.theme.background) {
+                0.62
+            } else {
+                0.72
+            })
         };
         if desk.settings.tab_numbers {
             p.number(index, &info.number, ink);

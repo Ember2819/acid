@@ -152,8 +152,7 @@ impl View {
             && !side
             && desk.layout.tabs.len() > 1;
         let strip_progress = self.motion.value(Key::Strip, want_strip as u8 as f32, 230.);
-        let preview_h = self.preview_height(self.tab_step);
-        let expanded = preview_h * strip_progress;
+        let mut strip = None;
         let toolbar = Rect::new(0., 0., area.w, BAR);
         let side_w = SIDEBAR.min(area.w * 0.35);
         let toolbar_rect = if side {
@@ -166,12 +165,11 @@ impl View {
             p.alpha = 1. - grid_progress;
             if side_progress < 0.999 {
                 p.alpha *= 1. - side_progress;
-                self.draw_toolbar(
+                strip = Some(self.draw_toolbar(
                     desk,
                     p,
                     toolbar.offset(0., -BAR * (grid_progress + side_progress)),
-                    expanded,
-                );
+                ));
             }
             if side_progress > 0.001 {
                 p.alpha = side_progress * (1. - grid_progress);
@@ -209,13 +207,15 @@ impl View {
             self.positions.clone_from(&panes);
         }
         let mut overview_cells = Vec::new();
+        // Keep toolbar and cards on a common margin. Filtering changes the
+        // number of visible cards without shifting the search field.
+        let gutter = match desk.terms.len() {
+            0..=9 => (area.w * 0.042).clamp(14., 78.).round(),
+            10..=32 => (area.w * 0.024).clamp(14., 40.).round(),
+            _ => 16.,
+        };
         if overview || grid_progress > 0. {
             let ids = self.grid_ids(desk);
-            let gutter = if ids.len() <= 9 {
-                (area.w * 0.042).clamp(14., 78.)
-            } else {
-                16.
-            };
             let top = BAR + (area.h * 0.034).clamp(6., 32.);
             let available = Rect::new(
                 gutter,
@@ -231,7 +231,12 @@ impl View {
         }
         if grid_progress > 0.001 {
             p.alpha = grid_progress;
-            self.grid_toolbar(toolbar.offset(0., (grid_progress - 1.) * BAR), desk, p);
+            self.grid_toolbar(
+                toolbar.offset(0., (grid_progress - 1.) * BAR),
+                gutter,
+                desk,
+                p,
+            );
             p.alpha = 1.;
         }
         if self.filtering() && self.positions.len() != desk.terms.len() {
@@ -285,7 +290,7 @@ impl View {
                     tile.h * 0.45,
                 );
             }
-            let mut pose = self.motion.animate(
+            let pose = self.motion.animate(
                 Key::Pane(id),
                 Pose::new(initial, if overview { 0. } else { 0.82 }, detail),
                 Pose::new(target, alpha, detail),
@@ -295,9 +300,6 @@ impl View {
                     210.
                 },
             );
-            if !overview && pane.is_some() {
-                pose.rect = pose.rect.offset(0., expanded);
-            }
             if pose.alpha > 0.002 {
                 layers.push((id == selected, id, pose, target, is_lift));
             }
@@ -315,14 +317,7 @@ impl View {
             p.alpha = pose.alpha;
             // Fading tiles are only previews. Never reflow hidden shell buffers.
             let full = is_lift || (!overview && panes.iter().any(|(pane, _)| *pane == id));
-            let mut r = pose.rect.rounded();
-            if overview && !is_lift {
-                let hot = !lifted
-                    && (matches!(self.hover,Some(Target::Thumbnail(i)|Target::PaneAction(i,_)) if i==id)
-                        || id == selected);
-                let raised = self.motion.value(Key::Card(id), hot as u8 as f32, 145.);
-                r = r.offset(0., -2. * raised).rounded();
-            }
+            let r = pose.rect.rounded();
             if is_lift || (on_top && shade > 0.) {
                 p.shadow(r, RADIUS, 32., 0.55);
             }
@@ -339,7 +334,7 @@ impl View {
             );
             p.alpha = 1.;
         }
-        if !overview && expanded < 0.5 {
+        if !overview {
             for d in &self.dividers {
                 self.hits.push(Hit {
                     target: Target::Divider(d.id),
@@ -353,12 +348,16 @@ impl View {
                     p.round(r, 2., p.theme.ink(0.48));
                 }
             }
+            if let Some(strip) = strip
+                && strip_progress > 0.001
+            {
+                self.draw_previews(strip, strip_progress * (1. - side_progress), desk, p);
+            }
         }
     }
 
-    fn grid_toolbar(&mut self, bar: Rect, desk: &Workspace, p: &mut Paint) {
+    fn grid_toolbar(&mut self, bar: Rect, offset: f32, desk: &Workspace, p: &mut Paint) {
         let theme = p.theme;
-        let offset = (bar.w * 0.042).clamp(14., 78.).round();
         let y = bar.cy() - 16. + if self.size.h > 500. { 12. } else { 0. };
         let x = if bar.w < 740. { offset } else { offset - 4. };
         self.tool(
@@ -406,7 +405,7 @@ impl View {
             Rect::new(end - 26., y, 32., 32.),
             18.,
         );
-        if self.size.h >= 560. && self.size.w > 610. {
+        if matches!(self.mode, Mode::Grid(_)) && self.size.h >= 560. && self.size.w > 610. {
             let shortcut = self.filtering().then(|| desk.bindings.label(Action::Float));
             let enlarge = match shortcut.as_deref() {
                 Some("") => "Click",
@@ -533,15 +532,15 @@ impl View {
         let surface = Rect::new(r.x, r.y + cap_space, r.w, r.h - cap_space);
         let radius = RADIUS * (1. - detail) + outer * detail;
         let line = if !full {
-            Some(if selected || hot {
-                mix(
-                    theme.background,
-                    theme.accent,
-                    if selected { 0.81 } else { 0.41 },
-                )
+            let emphasis = if selected {
+                0.84
+            } else if hot {
+                0.43
             } else {
-                theme.ink(0.125)
-            })
+                0.
+            };
+            let amount = self.motion.value(Key::Card(id), emphasis, 130.);
+            Some(mix(theme.ink(0.125), theme.accent, amount))
         } else if lift || native {
             Some(theme.ink(0.22))
         } else {
@@ -556,7 +555,7 @@ impl View {
         } else if active {
             1.
         } else {
-            0.78
+            0.95
         };
         let sized =
             if detail > 0.999 && live && (r.w - target.w).abs() < 1. && (r.h - target.h).abs() < 1.
@@ -682,7 +681,7 @@ impl View {
                 } else {
                     theme.ink(0.34)
                 };
-                p.round(Rect::new(x, head.cy() - 5., 2., 10.), 1., color);
+                p.round(Rect::new(x, head.cy() - 7., 2., 14.), 1., color);
                 x += 10.;
             } else if desk.settings.tab_numbers {
                 let number = Rect::new(x, head.y, 18., head.h);
@@ -810,7 +809,7 @@ impl View {
             Action::Zoom => ("Zoom pane", None),
             Action::PopOut => ("Open in floating window", None),
             Action::Dock => ("Return to main window", None),
-            Action::Float => ("Return to overview", Some("Esc")),
+            Action::Float => ("Return to overview", None),
             _ => return,
         };
         let key = fixed
