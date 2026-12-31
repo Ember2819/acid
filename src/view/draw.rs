@@ -13,12 +13,13 @@ const RADIUS: f32 = 8.;
 const SIDEBAR: f32 = 218.;
 
 #[derive(Clone, Copy)]
-struct Frame {
+struct Frame<'a> {
     id: Id,
     rect: Rect,
     target: Rect,
     detail: f32,
     full: bool,
+    shared_folder: Option<&'a str>,
 }
 
 impl View {
@@ -102,6 +103,7 @@ impl View {
                     target: area,
                     detail: 1.,
                     full: true,
+                    shared_folder: None,
                 },
                 desk,
                 p,
@@ -245,9 +247,10 @@ impl View {
                 self.positions.clone_from(&overview_cells);
             }
         }
+        let mut shared_folder = None;
         if grid_progress > 0.001 {
             p.alpha = grid_progress;
-            self.grid_toolbar(
+            shared_folder = self.grid_toolbar(
                 toolbar.offset(0., (grid_progress - 1.) * BAR),
                 gutter,
                 desk,
@@ -270,6 +273,7 @@ impl View {
                             target: pose.rect,
                             detail: 0.,
                             full: false,
+                            shared_folder: None,
                         },
                         desk,
                         p,
@@ -344,6 +348,7 @@ impl View {
                     target,
                     detail: pose.detail,
                     full,
+                    shared_folder: shared_folder.as_deref(),
                 },
                 desk,
                 p,
@@ -372,7 +377,17 @@ impl View {
         }
     }
 
-    fn grid_toolbar(&mut self, bar: Rect, offset: f32, desk: &Workspace, p: &mut Paint) {
+    /// Return the shared folder only if the full path fits in the toolbar.
+    /// A filter, narrow window or different working directories restore it
+    /// on individual tiles without affecting the layout of the terminals.
+    fn grid_toolbar(
+        &mut self,
+        bar: Rect,
+        offset: f32,
+        desk: &Workspace,
+        p: &mut Paint,
+    ) -> Option<String> {
+        let mut shared_folder = None;
         let theme = p.theme;
         let y = bar.cy() - 16. + if self.size.h > 500. { 12. } else { 0. };
         let x = if bar.w < 740. { offset } else { offset - 4. };
@@ -395,7 +410,22 @@ impl View {
             } else {
                 format!("{count} terminals")
             };
-            let x = nav.x + width + 15.;
+            let mut x = nav.x + width + 15.;
+            let here = &desk.terms[&desk.layout.focused()];
+            if count > 1 && desk.terms.values().all(|t| t.cwd == here.cwd) {
+                let folder = here.path();
+                let available = end - x - 117. - p.measure(&label, 13., W::NORMAL);
+                if !folder.is_empty() && p.measure(&folder, 13., W::NORMAL) <= available {
+                    x += p.text(
+                        Rect::new(x, y, available, 32.),
+                        &folder,
+                        13.,
+                        W::NORMAL,
+                        theme.ink(0.64),
+                    ) + 15.;
+                    shared_folder = Some(folder);
+                }
+            }
             if end - x > 170. {
                 p.round(Rect::new(x, nav.cy() - 7., 1., 14.), 0., theme.ink(0.2));
                 p.text(
@@ -466,15 +496,17 @@ impl View {
                 ) + 24.;
             }
         }
+        shared_folder
     }
 
-    fn draw_pane(&mut self, frame: Frame, desk: &mut Workspace, p: &mut Paint) {
+    fn draw_pane(&mut self, frame: Frame<'_>, desk: &mut Workspace, p: &mut Paint) {
         let Frame {
             id,
             rect: r,
             target,
             detail,
             full,
+            shared_folder,
         } = frame;
         if r.w < 5. || r.h < 5. {
             return;
@@ -739,6 +771,8 @@ impl View {
                         "In own window"
                     } else if !label.group.is_empty() && (!full || native || lift) {
                         &label.group
+                    } else if !full && shared_folder == Some(&label.detail) {
+                        ""
                     } else {
                         &label.detail
                     },
