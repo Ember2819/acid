@@ -917,6 +917,37 @@ def close_protects_shell_builtins(desk):
 
 
 @test
+def dialog_outlives_terminal(desk):
+    """An exit under a dialog cannot redirect text or confirm a command in a neighbor."""
+    for dialog in ("find", "rename", "confirm"):
+        app = desk.app("--tabs", "2")
+        _, other = app.launch()
+        if dialog == "confirm":
+            # Keep unsubmitted text in the shell that will come to the front.
+            app.press("alt+2")
+            app.wait_selected(other)
+            app.type("rec unexpected")
+            app.press("alt+1")
+        app.run("echo ready > $MT_DIR/busy; until [[ -e $MT_DIR/go ]]; do sleep .05; done; exit")
+        app.wait_file("busy")
+        app.press({"find": "ctrl+shift+f", "rename": "ctrl+shift+r", "confirm": "ctrl+shift+w"}[dialog])
+        if dialog != "confirm":
+            app.type("first")
+        (app.dir / "go").touch()
+        app.wait_selected(other)
+        if dialog == "confirm":
+            app.press("Return", "ctrl+u")
+        else:
+            app.type("last; rec unexpected", enter=True)
+            if dialog == "find":
+                app.press("Escape")
+        time.sleep(0.2)
+        check(app.file("rec-unexpected") is None, f"{dialog} sent input into the next terminal")
+        app.expect_shell(other, where=f"after dismissing {dialog}")
+        app.stop()
+
+
+@test
 def close_protects_shell_jobs(desk):
     """A background job, stopped job or exec'd program needs confirmation."""
     app = desk.app("--tabs", "2")

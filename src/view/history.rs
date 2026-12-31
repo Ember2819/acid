@@ -240,7 +240,7 @@ impl View {
         let desk = self.workspace.read(cx);
         let ids = match self.menu {
             Some(Menu::History) => desk.layout.all(),
-            Some(Menu::Find(id)) => vec![id],
+            Some(Menu::Find(id)) if desk.terms.contains_key(&id) => vec![id],
             _ => return,
         };
         let text = self.edit.value().to_owned();
@@ -440,6 +440,7 @@ impl View {
 impl View {
     pub(super) fn draw_search(&mut self, desk: &Workspace, p: &mut Paint) {
         let all = self.menu == Some(Menu::History);
+        let closed = matches!(self.menu, Some(Menu::Find(id)) if !desk.terms.contains_key(&id));
         let t = p.theme;
         let area = self.size.inset(12.);
         let field_h = if all { 50. } else { 42. };
@@ -456,7 +457,7 @@ impl View {
             rect.y = (self.size.h * 0.15).min(136.);
             rect
         } else {
-            let height = if self.history.error.is_some() {
+            let height = if closed || self.history.error.is_some() {
                 field_h + 27.
             } else {
                 field_h
@@ -510,7 +511,7 @@ impl View {
             }
             view.hit(target, b);
         };
-        if !all {
+        if !all && !closed {
             button(self, Target::FindNext(false), Some(Icon::Down), false);
             button(self, Target::FindNext(true), Some(Icon::Up), false);
         }
@@ -518,7 +519,7 @@ impl View {
             button(self, Target::SearchScope, Some(Icon::Grid), all);
         }
         button(self, Target::Regex, None, self.history.regex);
-        if !self.edit.value().is_empty() && self.history.error.is_none() {
+        if !closed && !self.edit.value().is_empty() && self.history.error.is_none() {
             let status = if self.history.pending() {
                 "…".to_owned()
             } else if results == 0 {
@@ -559,7 +560,16 @@ impl View {
             placeholder,
         ));
         let y = row.bottom();
-        if let Some(error) = &self.history.error {
+        if closed {
+            let message = Rect::new(row.x + 7., y - 3., row.w - 14., r.bottom() - y - 3.);
+            p.text(
+                message,
+                "Terminal closed  ·  Alt+A to search all terminals",
+                12.,
+                W::MEDIUM,
+                t.ink(0.78),
+            );
+        } else if let Some(error) = &self.history.error {
             let message = Rect::new(row.x + 7., y - 3., row.w - 14., r.bottom() - y - 3.);
             p.text(message, error, 12., W::MEDIUM, t.ansi[1]);
         } else if all {

@@ -12,6 +12,15 @@ use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 mod paste;
 
+impl Menu {
+    /// An action on an old pane must never apply to its successor. Find and
+    /// Rename keep their own fields so their text can still be used.
+    fn action_target_gone(self, desk: &Workspace) -> bool {
+        matches!(self, Self::Context(i) | Self::Tab(i) | Self::Confirm(i)
+            if !desk.terms.contains_key(&i))
+    }
+}
+
 fn draw_warning(p: &mut Paint, rect: Rect, text: &str) {
     let t = p.theme;
     let ink = crate::theme::mix(t.text(), t.ansi[1], 0.6);
@@ -402,6 +411,10 @@ impl View {
         desk: &mut Workspace,
         cx: &mut Context<Workspace>,
     ) {
+        if self.menu.is_some_and(|m| m.action_target_gone(desk)) {
+            self.hide_menu(desk);
+            return;
+        }
         if let Some(pending) = &mut self.catalog.pending {
             pending.submit = true;
             self.repeats.mute();
@@ -508,7 +521,9 @@ impl View {
             }
             return;
         }
-        if matches!(menu, Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout(_)) {
+        if menu.action_target_gone(desk)
+            || matches!(menu, Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout(_))
+        {
             if key == "enter" {
                 self.accept_menu(w, desk, cx);
             }
@@ -575,6 +590,25 @@ impl View {
         }
         let t = p.theme;
         let area = self.size.inset(9.);
+        if menu.action_target_gone(desk) {
+            let r = area.center(300., 58.).clamp_inside(area);
+            self.hit(Target::Dismiss, self.size);
+            p.shadow(r, 9., 22., 0.32);
+            p.panel(r, 9., t.panel(), Some(t.ink(0.16)));
+            p.text(
+                Rect::new(r.x + 18., r.y, r.w - 98., r.h),
+                "Terminal closed",
+                14.,
+                W::MEDIUM,
+                t.text(),
+            );
+            let done = Rect::new(r.right() - 76., r.y + 13., 62., 32.);
+            let hot = self.hover == Some(Target::Confirm);
+            p.round(done, 7., t.ink(if hot { 0.18 } else { 0.10 }));
+            p.centered(done, "Done", 13., W::MEDIUM, t.text());
+            self.hit(Target::Confirm, done);
+            return;
+        }
         let anchored = matches!(menu, Menu::Context(_) | Menu::Tab(_));
         let items = self.items(desk);
         self.choice = self.choice.min(items.len().saturating_sub(1));
@@ -674,6 +708,8 @@ impl View {
                         } else {
                             "Save current layout"
                         }
+                    } else if matches!(menu, Menu::Rename(id) if !desk.terms.contains_key(&id)) {
+                        "Terminal closed · Name won’t be saved"
                     } else {
                         "Rename tab"
                     },

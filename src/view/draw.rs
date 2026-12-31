@@ -72,10 +72,8 @@ impl View {
         self.tab_slots.clear();
         self.dividers.clear();
         self.surfaces.clear();
-        if matches!(self.menu, Some(Menu::Rename(i) | Menu::Find(i) | Menu::Tab(i) | Menu::Context(i) | Menu::Confirm(i)) if !desk.terms.contains_key(&i))
-        {
-            self.menu = None;
-        }
+        // Leave a menu open when its pane ends. It owns the rest of the
+        // user's typing until explicitly dismissed, even between frames.
         if let Mode::Grid(gone) | Mode::Lift(gone, _) = self.mode
             && !desk.terms.contains_key(&gone)
         {
