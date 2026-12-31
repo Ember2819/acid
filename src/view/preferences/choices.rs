@@ -87,6 +87,10 @@ impl View {
         self.preferences.as_mut()?.picker.as_mut()
     }
 
+    pub(in crate::view) fn option_filter(&mut self) -> Option<&mut menu::Editor> {
+        Some(&mut self.picker()?.filter)
+    }
+
     pub(in crate::view) fn close_options(&mut self) {
         if let Some(state) = &mut self.preferences {
             state.picker = None;

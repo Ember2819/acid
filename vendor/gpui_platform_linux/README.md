@@ -29,9 +29,20 @@ X11 clipboard cannot be reused on the next server.
   keyboard and mouse hotplug.
 - Treat one ASCII character that ends a composition as committed text. This
   keeps a late commit from acting as a shortcut in a different pane.
+- GPUI's `read_from_clipboard_async` and the local `PrimarySelection`
+  handle receive in the background. Reject an external transfer after four
+  seconds without progress or above 64 MiB. Synchronous reads have a
+  one-second total limit.
+- Each data source owns its copy of the selection. Readers share its
+  immutable contents. Send in the background and stop after 30 seconds
+  without progress, so a slow reader cannot stall the event loop.
 
 ## X11
 
+- Run asynchronous selection conversions on a blocking worker. Wait for
+  incremental chunks as patiently as the first, with the same total size
+  limit as Wayland. Keep the first chunk and check the owner before each
+  conversion. Prefer text and serve both advertised UTF-8 aliases.
 - Request detectable key repeat from XKB and track held keys across focus
   changes. This protects one-shot shortcuts and reports repeats to terminal
   programs. Preserve consecutive key releases on older servers.

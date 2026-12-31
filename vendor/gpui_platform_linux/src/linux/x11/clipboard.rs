@@ -47,6 +47,7 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
+use crate::linux::SELECTION_LIMIT;
 use gpui::{ClipboardItem, Image, ImageFormat, hash};
 use gpui_util::collections::FxHashMap;
 use strum::IntoEnumIterator;
@@ -103,7 +104,6 @@ thread_local! {
 // Some clipboard items, like images, may take a very long time to produce a
 // `SelectionNotify`. Multiple seconds long.
 const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
-const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
 
 #[derive(Debug, PartialEq, Eq)]
 enum ManagerHandoverState {
@@ -286,9 +286,14 @@ impl Inner {
     /// `formats` must be a slice of atoms, where each atom represents a target format.
     /// The first format from `formats`, which the clipboard owner supports will be the
     /// format of the return value.
-    fn read(&self, formats: &[Atom], selection: ClipboardKind) -> Result<ClipboardData> {
+    fn read(
+        &self,
+        formats: &[Atom],
+        selection: ClipboardKind,
+        owner: u32,
+    ) -> Result<ClipboardData> {
         // if we are the current owner, we can get the current clipboard ourselves
-        if self.is_owner(selection)? {
+        if owner == self.server.win_id {
             let data = self.selection_of(selection).data.read();
             if let Some(data_list) = &*data {
                 for data in data_list {
@@ -304,11 +309,10 @@ impl Inner {
         let reader = XContext::new(&self.display)?;
 
         let highest_precedence_format =
-            match self.read_single(&reader, selection, self.atoms.TARGETS) {
-                Err(err) => {
-                    log::trace!("Clipboard TARGETS query failed with {err:?}");
-                    None
-                }
+            match self.read_single(&reader, selection, self.atoms.TARGETS, owner) {
+                Err(Error::ContentNotAvailable | Error::ConversionFailure) => None,
+                // A silent owner will not answer a separate request for each format.
+                Err(error) => return Err(error),
                 Ok(ClipboardData { bytes, format }) => {
                     if format == self.atoms.ATOM {
                         let available_formats = Self::parse_formats(&bytes);
@@ -326,7 +330,7 @@ impl Inner {
             };
 
         if let Some(&format) = highest_precedence_format {
-            let data = self.read_single(&reader, selection, format)?;
+            let data = self.read_single(&reader, selection, format, owner)?;
             if !formats.contains(&data.format) {
                 // This shouldn't happen since the format is from the TARGETS list.
                 log::trace!(
@@ -341,7 +345,7 @@ impl Inner {
 
         log::trace!("Falling back on attempting to convert clipboard to each format.");
         for format in formats {
-            match self.read_single(&reader, selection, *format) {
+            match self.read_single(&reader, selection, *format, owner) {
                 Ok(data) => {
                     if formats.contains(&data.format) {
                         return Ok(data);
@@ -379,6 +383,7 @@ impl Inner {
         reader: &XContext,
         selection: ClipboardKind,
         target_format: Atom,
+        owner: u32,
     ) -> Result<ClipboardData> {
         // Delete the property so that we can detect (using property notify)
         // when the selection owner receives our request.
@@ -387,6 +392,11 @@ impl Inner {
             .delete_property(reader.win_id, self.atoms.ARBOARD_CLIPBOARD)
             .map_err(into_unknown)?;
 
+        // TARGETS and the conversion are separate requests. A different
+        // program could have taken the selection between the two.
+        if self.owner(selection)? != owner {
+            return Err(Error::unknown("clipboard owner changed"));
+        }
         // request to convert the clipboard selection to our data type(s)
         reader
             .conn
@@ -424,7 +434,6 @@ impl Inner {
                         reader,
                         target_format,
                         &mut using_incr,
-                        &mut incr_data,
                         event,
                     )?;
                     match result {
@@ -433,7 +442,7 @@ impl Inner {
                             // This means we received an indication that an the
                             // data is going to be sent INCRementally. Let's
                             // reset our timeout.
-                            timeout_end += SHORT_TIMEOUT_DUR;
+                            timeout_end = Instant::now() + LONG_TIMEOUT_DUR;
                         }
                         ReadSelNotifyResult::EventNotRecognized => (),
                     }
@@ -463,8 +472,7 @@ impl Inner {
                 ),
             }
         }
-        log::info!("Time-out hit while reading the clipboard.");
-        Err(Error::ContentNotAvailable)
+        Err(Error::unknown("clipboard owner timed out"))
     }
 
     fn atom_of(&self, selection: ClipboardKind) -> Atom {
@@ -493,6 +501,10 @@ impl Inner {
     }
 
     fn is_owner(&self, selection: ClipboardKind) -> Result<bool> {
+        Ok(self.owner(selection)? == self.server.win_id)
+    }
+
+    fn owner(&self, selection: ClipboardKind) -> Result<u32> {
         let current = self
             .server
             .conn
@@ -502,7 +514,7 @@ impl Inner {
             .map_err(into_unknown)?
             .owner;
 
-        Ok(current == self.server.win_id)
+        Ok(current)
     }
 
     fn query_atom_name(&self, atom: x11rb::protocol::xproto::Atom) -> Result<String> {
@@ -540,7 +552,6 @@ impl Inner {
         reader: &XContext,
         target_format: u32,
         using_incr: &mut bool,
-        incr_data: &mut Vec<u8>,
         event: SelectionNotifyEvent,
     ) -> Result<ReadSelNotifyResult> {
         // The property being set to NONE means that the `convert_selection`
@@ -568,7 +579,7 @@ impl Inner {
         // is provided.
         let property_type = AtomEnum::ANY;
         // request the selection
-        let mut reply = reader
+        let reply = reader
             .conn
             .get_property(
                 true,
@@ -576,40 +587,25 @@ impl Inner {
                 event.property,
                 property_type,
                 0,
-                u32::MAX / 4,
+                (SELECTION_LIMIT / 4) as u32,
             )
             .map_err(into_unknown)?
             .reply()
             .map_err(into_unknown)?;
 
-        // we found something
+        if reply.bytes_after != 0 {
+            return Err(Error::ConversionFailure);
+        }
         if reply.type_ == self.atoms.INCR {
-            // Note that we call the get_property again because we are
-            // indicating that we are ready to receive the data by deleting the
-            // property, however deleting only works if the type matches the
-            // property type. But the type didn't match in the previous call.
-            reply = reader
-                .conn
-                .get_property(
-                    true,
-                    event.requestor,
-                    event.property,
-                    self.atoms.INCR,
-                    0,
-                    u32::MAX / 4,
-                )
-                .map_err(into_unknown)?
-                .reply()
-                .map_err(into_unknown)?;
-            log::trace!("Receiving INCR segments");
-            *using_incr = true;
-            if reply.value_len == 4 {
-                let min_data_len = reply
-                    .value32()
-                    .and_then(|mut vals| vals.next())
-                    .unwrap_or(0);
-                incr_data.reserve(min_data_len as usize);
+            // ANY matched and deleted the property. Reading it again can
+            // consume the first data chunk. Treat the advertised length as
+            // a hint only and allocate incrementally as data arrives.
+            if let Some(len) = reply.value32().and_then(|mut values| values.next())
+                && len as usize > SELECTION_LIMIT
+            {
+                return Err(Error::ConversionFailure);
             }
+            *using_incr = true;
             Ok(ReadSelNotifyResult::IncrStarted)
         } else {
             Ok(ReadSelNotifyResult::GotData(ClipboardData {
@@ -649,13 +645,15 @@ impl Inner {
                     target_format
                 },
                 0,
-                u32::MAX / 4,
+                (SELECTION_LIMIT / 4) as u32,
             )
             .map_err(into_unknown)?
             .reply()
             .map_err(into_unknown)?;
 
-        // log::trace!("Received segment. value_len {}", reply.value_len,);
+        if reply.bytes_after != 0 || reply.value.len() > SELECTION_LIMIT - incr_data.len() {
+            return Err(Error::ConversionFailure);
+        }
         if reply.value_len == 0 {
             // This indicates that all the data has been sent.
             return Ok(true);
@@ -663,7 +661,7 @@ impl Inner {
         incr_data.extend(reply.value);
 
         // Let's reset our timeout, since we received a valid chunk.
-        *timeout_end = Instant::now() + SHORT_TIMEOUT_DUR;
+        *timeout_end = Instant::now() + LONG_TIMEOUT_DUR;
 
         // Not yet complete
         Ok(false)
@@ -719,7 +717,13 @@ impl Inner {
             log::trace!("Handling request for (probably) the clipboard contents.");
             let data = self.selection_of(selection).data.read();
             if let Some(data_list) = &*data {
-                success = match data_list.iter().find(|d| d.format == event.target) {
+                let target =
+                    if [self.atoms.UTF8_MIME_0, self.atoms.UTF8_MIME_1].contains(&event.target) {
+                        self.atoms.UTF8_STRING
+                    } else {
+                        event.target
+                    };
+                success = match data_list.iter().find(|d| d.format == target) {
                     Some(data) => {
                         self.server
                             .conn
@@ -1028,6 +1032,13 @@ impl Clipboard {
     }
 
     pub(crate) fn get_any(&self, selection: ClipboardKind) -> Result<ClipboardItem> {
+        self.get_from(selection, self.owner(selection)?)
+    }
+
+    pub(crate) fn get_from(&self, selection: ClipboardKind, owner: u32) -> Result<ClipboardItem> {
+        if owner == NONE {
+            return Err(Error::ContentNotAvailable);
+        }
         let image_entries = ImageFormat::iter()
             .map(|format| (self.image_format_atom(format), format))
             .collect::<Vec<_>>();
@@ -1041,13 +1052,13 @@ impl Clipboard {
             self.inner.atoms.TEXT_MIME_UNKNOWN,
         ];
 
-        // image formats first, as they are more specific, and read will return the first
-        // format that the contents can be converted to
+        // This terminal consumes text. Many applications also offer an
+        // expensive image rendition of the same selection.
         let mut format_atoms = Vec::with_capacity(image_entries.len() + text_format_atoms.len());
-        format_atoms.extend(image_entries.iter().map(|(atom, _)| *atom));
         format_atoms.extend_from_slice(text_format_atoms);
+        format_atoms.extend(image_entries.iter().map(|(atom, _)| *atom));
 
-        let result = self.inner.read(&format_atoms, selection)?;
+        let result = self.inner.read(&format_atoms, selection, owner)?;
 
         log::trace!(
             "read clipboard as format {:?}",
@@ -1079,6 +1090,14 @@ impl Clipboard {
     pub fn is_owner(&self, selection: ClipboardKind) -> bool {
         self.inner.is_owner(selection).unwrap_or(false)
     }
+
+    pub(crate) fn owner(&self, selection: ClipboardKind) -> Result<u32> {
+        self.inner.owner(selection)
+    }
+
+    pub(crate) fn owns(&self, owner: u32) -> bool {
+        owner == self.inner.server.win_id
+    }
 }
 
 impl Drop for Clipboard {
@@ -1090,7 +1109,12 @@ impl Drop for Clipboard {
         // We start with locking the global guard to prevent race
         // conditions below.
         let mut global_cb = CLIPBOARD.lock();
-        if Arc::strong_count(&self.inner) == MIN_OWNERS {
+        // A read started on an older display may outlive that connection.
+        if Arc::strong_count(&self.inner) == MIN_OWNERS
+            && global_cb
+                .as_ref()
+                .is_some_and(|cb| Arc::ptr_eq(&cb.inner, &self.inner))
+        {
             // If the are the only owners of the clipboard are ourselves and
             // the global object, then we should destroy the global object,
             // and send the data to the clipboard manager.

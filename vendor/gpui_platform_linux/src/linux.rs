@@ -30,7 +30,39 @@ pub(crate) use x11::*;
 
 use std::rc::Rc;
 
-use gpui::WindowingModes;
+use gpui::{ClipboardItem, ClipboardReadError, Task, WindowingModes};
+
+/// An external owner can keep producing data indefinitely. Reject the entire
+/// transfer if it exceeds the limit, so a partial command never reaches the PTY.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+const SELECTION_LIMIT: usize = 64 << 20;
+
+#[derive(Clone, Copy)]
+pub(crate) enum SelectionKind {
+    Clipboard,
+    Primary,
+}
+
+/// Like GPUI's async clipboard read, but for the primary mouse selection.
+/// This follows this application's display changes and never keeps a connection alive.
+pub struct PrimarySelection(std::rc::Weak<LinuxPlatform>);
+
+impl gpui::Global for PrimarySelection {}
+
+impl PrimarySelection {
+    pub fn read(&self) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        match self.0.upgrade() {
+            Some(platform) => platform.read_selection(SelectionKind::Primary),
+            None => Task::ready(Err(ClipboardReadError::Unavailable)),
+        }
+    }
+}
+
+pub fn application_with_primary() -> (gpui::Application, PrimarySelection) {
+    let platform = Rc::new(LinuxPlatform::new(default_modes(false)));
+    let selection = PrimarySelection(Rc::downgrade(&platform));
+    (gpui::Application::with_platform(platform), selection)
+}
 
 /// Returns the default platform implementation for the current OS.
 ///
@@ -38,10 +70,14 @@ use gpui::WindowingModes;
 /// headless when it names none, and can switch between those modes later. A headless platform
 /// stays headless.
 pub fn current_platform(headless: bool) -> Rc<dyn gpui::Platform> {
+    linux_platform(default_modes(headless))
+}
+
+fn default_modes(headless: bool) -> WindowingModes {
     if headless || std::env::var_os("GPUI_HEADLESS").is_some() {
-        linux_platform(WindowingModes::HEADLESS)
+        WindowingModes::HEADLESS
     } else {
-        linux_platform(WindowingModes::all())
+        WindowingModes::all()
     }
 }
 

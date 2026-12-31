@@ -67,6 +67,7 @@ impl View {
         if !visible.contains(&id) {
             visible.push(id);
         }
+        self.cancel_field_paste();
         self.paused_filter = Some(PausedFilter {
             edit: std::mem::take(&mut self.edit),
             origin: self.filter_origin.take(),

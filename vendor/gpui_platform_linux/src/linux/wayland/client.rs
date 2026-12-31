@@ -9,6 +9,7 @@ use std::{
     },
     path::PathBuf,
     rc::{Rc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -94,7 +95,9 @@ use crate::linux::{
     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
     open_uri_internal, read_fd_with_timeout, reveal_path_internal,
     wayland::{
-        clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
+        clipboard::{
+            Clipboard, DataOffer, FILE_LIST_MIME_TYPE, ReadResult, Reading, TEXT_MIME_TYPES,
+        },
         cursor::Cursor,
         serial::{ActivationContext, Serial, SerialKind, SerialTracker},
         to_shape,
@@ -108,8 +111,8 @@ use gpui::{
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButtonLayout, WindowKind,
-    WindowParams, point, px, size,
+    ScrollEvent, ScrollSource, SharedString, Size, Task, TouchPhase, WindowButtonLayout,
+    WindowKind, WindowParams, point, px, size,
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, GpuContext};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -516,9 +519,8 @@ where
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DataSourceKind {
-    Clipboard,
+    Clipboard(Arc<gpui::ClipboardItem>),
     Drag,
 }
 
@@ -1215,7 +1217,7 @@ impl WaylandConnection {
             enter_token: None,
             cursor_style: None,
             cursor_hidden_window: None,
-            clipboard: Clipboard::new(conn.clone(), handle.clone()),
+            clipboard: Clipboard::new(conn.clone(), background_executor.clone()),
             data_offers: Vec::new(),
             primary_data_offer: None,
             cursor,
@@ -1601,14 +1603,15 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            state.clipboard.set_primary(item);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
                     "Skipping Wayland primary selection ownership request because no keyboard or pointer press serial has been received"
                 );
                 return;
             };
-            let data_source = primary_selection_manager.create_source(&state.globals.qh, ());
+            let item = Arc::new(item);
+            state.clipboard.set_primary(item.clone());
+            let data_source = primary_selection_manager.create_source(&state.globals.qh, item);
             for mime_type in TEXT_MIME_TYPES {
                 data_source.offer(mime_type.to_string());
             }
@@ -1626,15 +1629,16 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            state.clipboard.set(item);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
                     "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
                 );
                 return;
             };
+            let item = Arc::new(item);
+            state.clipboard.set(item.clone());
             let data_source = data_device_manager
-                .create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
+                .create_data_source(&state.globals.qh, DataSourceKind::Clipboard(item));
             for mime_type in TEXT_MIME_TYPES {
                 data_source.offer(mime_type.to_string());
             }
@@ -1649,6 +1653,29 @@ impl WaylandConnection {
 
     pub(crate) fn read_from_clipboard(&self) -> Option<gpui::ClipboardItem> {
         self.0.borrow_mut().clipboard.read()
+    }
+
+    pub(crate) fn read_selection(&self, which: crate::linux::SelectionKind) -> Task<ReadResult> {
+        use crate::linux::SelectionKind;
+
+        let state = self.0.borrow();
+        let reading = match which {
+            SelectionKind::Clipboard => state.clipboard.start_read(),
+            SelectionKind::Primary => state.clipboard.start_read_primary(),
+        };
+        match reading {
+            Reading::Ready(result) => Task::ready(result),
+            Reading::Local(item) => state
+                .common
+                .borrow()
+                .background_executor
+                .spawn(async move { Ok(Some((*item).clone())) }),
+            Reading::Waiting(read) => state
+                .common
+                .borrow()
+                .background_executor
+                .spawn(read.finish()),
+        }
     }
 
     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
@@ -3208,10 +3235,10 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
         let mut state = client.borrow_mut();
 
         match (kind, event) {
-            (DataSourceKind::Clipboard, wl_data_source::Event::Send { mime_type, fd }) => {
-                state.clipboard.send(mime_type, fd);
+            (DataSourceKind::Clipboard(item), wl_data_source::Event::Send { fd, .. }) => {
+                state.clipboard.send(fd, item.clone());
             }
-            (DataSourceKind::Clipboard, wl_data_source::Event::Cancelled) => {
+            (DataSourceKind::Clipboard(_), wl_data_source::Event::Cancelled) => {
                 data_source.destroy();
             }
             (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {
@@ -3299,14 +3326,15 @@ impl Dispatch<zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1, ()>
     }
 }
 
-impl Dispatch<zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, ()>
+impl
+    Dispatch<zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, Arc<gpui::ClipboardItem>>
     for WaylandClientStatePtr
 {
     fn event(
         this: &mut Self,
         selection_source: &zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
         event: zwp_primary_selection_source_v1::Event,
-        _: &(),
+        item: &Arc<gpui::ClipboardItem>,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -3314,8 +3342,8 @@ impl Dispatch<zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, ()>
         let state = client.borrow_mut();
 
         match event {
-            zwp_primary_selection_source_v1::Event::Send { mime_type, fd } => {
-                state.clipboard.send_primary(mime_type, fd);
+            zwp_primary_selection_source_v1::Event::Send { fd, .. } => {
+                state.clipboard.send(fd, item.clone());
             }
             zwp_primary_selection_source_v1::Event::Cancelled => {
                 selection_source.destroy();

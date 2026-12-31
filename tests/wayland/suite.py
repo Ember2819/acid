@@ -9,13 +9,15 @@ import argparse
 import os
 import resource
 import signal
+import subprocess
 import sys
 import tempfile
 import time
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
-from harness import Desktop, Process, check, descendants, equal
+from harness import Desktop, Process, check, descendants, equal, proc_stat
 
 DEFAULT_BINARY = Path(__file__).resolve().parents[2] / "target/debug/multi-term"
 TESTS = []
@@ -606,6 +608,134 @@ def copy_and_safe_paste(desk):
     desk.copy("rec pasted")
     app.press("ctrl+shift+v", "Return")
     check(f"pid={shell.pid}\n" in app.wait_file("rec-pasted"), "The paste reached another shell")
+
+
+@contextmanager
+def offer(desk, text, primary=False):
+    """Own a selection, but answer no request until the process gets SIGCONT."""
+    source = desk.spawn([desk.tools["wl-copy"], "--foreground", *(["--primary"] if primary else []), "--", text])
+    read = [desk.tools["wl-paste"], "--no-newline", *(["--primary"] if primary else [])]
+    desk.until("the selection to be set", lambda: desk.run(read, ok=(0, 1)).decode() == text)
+    source.send_signal(signal.SIGSTOP)
+    desk.until("its owner to stop", lambda: proc_stat(source.pid)[0] == "T")
+    try:
+        yield source
+    finally:
+        source.kill()
+        source.wait()
+
+
+@test
+def paste_from_a_slow_program(desk):
+    """Other tabs stay usable. The text and the keys after it still reach the right shell, in order."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    for primary, key in ((False, "ctrl+shift+v"), (True, "shift+Insert")):
+        name = f"slow-{primary}"
+        with offer(desk, f"rec {name}", primary) as source:
+            app.press(key, "x", "Return", "alt+2")
+            began = time.monotonic()
+            app.expect_shell(two, where="while the first tab waits for the clipboard")
+            check(time.monotonic() - began < 2, "A slow clipboard held up another tab")
+            check(app.file(f"rec-{name}x") is None, "A key overtook the paste before it")
+            source.send_signal(signal.SIGCONT)
+            check(f"pid={one.pid}\n" in app.wait_file(f"rec-{name}x"), "The paste reached another shell")
+            app.press("alt+1")
+            app.expect_shell(one, where="after a slow paste")
+
+
+@test
+def paste_follows_its_field(desk):
+    """Slow field reads stay in order. Closing or replacing the field cancels the read."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    with offer(desk, "Marmalade") as source:
+        app.press("ctrl+shift+r", "ctrl+v", "x", "Return")
+        time.sleep(0.65)
+        source.send_signal(signal.SIGCONT)
+        app.expect_shell(one, where="after a delayed rename")
+    app.press("alt+2", "ctrl+shift+k")
+    app.type("marmaladex", enter=True)
+    app.wait_selected(one)
+
+    # Open the very same field, with the same tab, before the first
+    # owner's reply. It must never reach this new edit or the shell.
+    with offer(desk, "late") as source:
+        began = time.monotonic()
+        app.press("ctrl+shift+r", "ctrl+v", "Return", "Escape", "ctrl+shift+r")
+        app.type("fresh")
+        source.send_signal(signal.SIGCONT)
+        time.sleep(0.2)
+        app.press("Return", "alt+2")
+        app.wait_selected(two)
+        check(time.monotonic() - began < 2.5, "A clipboard read blocked the next edit")
+    app.press("ctrl+shift+k")
+    app.type("fresh", enter=True)
+    app.expect_shell(one, where="after cancelling an old field paste")
+
+    # Replacing a pending paste need not wait for a silent owner.
+    with offer(desk, "silent"):
+        began = time.monotonic()
+        app.press("ctrl+shift+r", "ctrl+v", "ctrl+a")
+        app.type("ocean", enter=True)
+        app.press("alt+2")
+        app.wait_selected(two)
+        check(time.monotonic() - began < 2.5, "A pending paste prevented replacing a field")
+    app.press("ctrl+shift+k")
+    app.type("ocean", enter=True)
+    app.expect_shell(one, where="after typing over a slow paste")
+
+
+@test
+def paste_that_never_arrives(desk):
+    """A paste that fails or is cancelled takes the keys after it along, and the shell stays usable."""
+    app = desk.app()
+    [shell] = app.launch()
+    with offer(desk, "lost"):
+        app.type("rec typed")
+        app.press("ctrl+shift+v", "Return")
+        # The program that owns the clipboard gets four seconds without any data.
+        time.sleep(4.5)
+        app.press("Return")
+        time.sleep(0.1)
+        check(not list(app.dir.glob("rec-typed*")), "A command ran without the text pasted into it")
+        # Escape dismisses the message. What was typed before the paste is still there.
+        app.press("Escape", "Return")
+        check(f"pid={shell.pid}\n" in app.wait_file("rec-typed"), "The text before the paste was lost")
+
+        app.type("rec cancel")
+        app.press("ctrl+shift+v", "Return")
+        time.sleep(0.8)
+        app.press("ctrl+c")
+        # Ctrl+C only cancelled the paste. The shell did not abandon its line.
+        app.type("led", enter=True)
+        app.wait_file("rec-cancelled")
+        app.expect_shell(shell, where="after cancelling a paste")
+
+
+@test
+def copy_to_a_slow_program(desk):
+    """A program that asks for the clipboard and does not read it holds nothing up."""
+    app = desk.app()
+    [shell] = app.launch()
+    # Far more than any pipe holds, so that sending it depends on the reader.
+    size = 3_000_000
+    app.run(f"printf '\\033]52;c;%s\\007' \"$(head -c {size} /dev/zero | tr '\\0' x | base64 -w0)\"; echo > $MT_DIR/sent")
+    app.wait_file("sent")
+    desk.until("the copied text", lambda: len(desk.clipboard()) == size)
+    reader = subprocess.Popen(
+        [desk.tools["wl-paste"], "--no-newline"], env=desk.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    desk.started.append(reader)
+    time.sleep(0.5)
+    try:
+        app.expect_shell(shell, where="while another program is slow to paste")
+        app.run("printf '\\033]52;c;bmV3ZXI=\\007'")
+        desk.until("a fresh copy while the previous one is still sending", lambda: desk.clipboard() == "newer")
+    finally:
+        text = reader.stdout.read()
+        reader.wait()
+    check(text == b"x" * size, f"The slow program received {len(text)} of {size} bytes")
 
 
 @test

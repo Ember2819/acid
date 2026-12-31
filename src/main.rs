@@ -11,6 +11,7 @@ mod layout;
 mod miniature;
 mod motion;
 mod paint;
+mod paste;
 mod previews;
 mod prompts;
 mod resources;

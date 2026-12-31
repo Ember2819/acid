@@ -3,8 +3,9 @@ use crate::{
     bindings::Binding,
     commands::shortcut,
     copy_mode::{Outcome, Press},
-    input::{key_event, modifiers_changed, mouse_bytes, pasted},
+    input::{key_event, modifiers_changed, mouse_bytes},
     layout::{Edge, neighbor},
+    paste::Selection,
     prompts::Output,
 };
 use alacritty_terminal::{
@@ -85,6 +86,7 @@ impl View {
         {
             return;
         }
+        self.cancel_field_paste();
         self.strip = false;
         self.drag = None;
         if matches!(action, Focus(_) | Float | Zoom | PopOut) {
@@ -289,12 +291,8 @@ impl View {
                 self.flash("Leave copy mode to paste", cx);
             }
             Paste => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    if matches!(self.mode, Mode::Grid(_)) {
-                        self.lift(id);
-                    }
-                    let t = desk.terms.get_mut(&id).unwrap();
-                    t.input(pasted(&text, t.mode()));
+                if desk.paste(id, Selection::Clipboard, cx) && matches!(self.mode, Mode::Grid(_)) {
+                    self.lift(id);
                 }
             }
             SelectAll => desk.terms.get_mut(&id).unwrap().select_all(),
@@ -400,6 +398,28 @@ impl View {
                 }
                 self.drag = None;
                 return;
+            }
+            if !matches!(self.mode, Mode::Grid(_))
+                && (self.single.is_some() || !desk.detached.contains_key(&id))
+                && let Some(t) = desk.terms.get_mut(&id)
+            {
+                if key == "escape" && t.paste_error.take().is_some() {
+                    self.repeats.mute();
+                    cx.notify();
+                    return;
+                }
+                if key == "c"
+                    && m.control
+                    && !(m.shift || m.alt || m.platform)
+                    && let Some(paste) = t.slow_paste()
+                {
+                    // While the cancel hint is visible this always cancels,
+                    // even when Ctrl+C is bound to a custom action.
+                    t.fail_paste(paste);
+                    self.repeats.mute();
+                    self.flash("Paste cancelled", cx);
+                    return;
+                }
             }
             let binding = desk.bindings.resolve(k);
             let action = match binding {
@@ -537,13 +557,17 @@ impl View {
                         if event.is_held {
                             return;
                         }
-                        if let Some(text) = cx.read_from_primary().and_then(|c| c.text()) {
-                            t.input(pasted(&text, t.mode()));
+                        if desk.paste(id, Selection::Primary, cx) {
                             return;
                         }
                     }
                     _ => {}
                 }
+            }
+            let t = desk.terms.get_mut(&id).unwrap();
+            if t.paste_error.is_some() {
+                self.repeats.mute();
+                return;
             }
             // Conversely a key first pressed in the UI stays there.
             if press == Press::Repeat && self.key_recipient.is_none() {
@@ -620,6 +644,7 @@ impl View {
             return;
         }
         let Some(target) = self.at(x, y) else { return };
+        self.cancel_field_paste();
         let workspace = self.workspace.clone();
         workspace.update(cx, |desk, cx| {
             if desk.terms.is_empty() {
@@ -696,9 +721,7 @@ impl View {
                         self.drag = Some(Drag::Select(surface));
                     }
                     MouseButton::Middle => {
-                        if let Some(text) = cx.read_from_primary().and_then(|c| c.text()) {
-                            t.input(pasted(&text, mode));
-                        }
+                        desk.paste(id, Selection::Primary, cx);
                     }
                     MouseButton::Right => {
                         self.menu_anchor = (x, y);
@@ -845,6 +868,19 @@ impl View {
                 Target::Backdrop => {
                     if let Mode::Lift(id, _) = self.mode {
                         self.return_to_grid(id, desk);
+                    }
+                }
+                Target::DismissPaste(id) => {
+                    if let Some(t) = desk.terms.get_mut(&id) {
+                        t.paste_error = None;
+                    }
+                }
+                Target::CancelPaste(id, ticket) => {
+                    if let Some(t) = desk.terms.get_mut(&id)
+                        && t.slow_paste() == Some(ticket)
+                    {
+                        t.fail_paste(ticket);
+                        self.flash("Paste cancelled", cx);
                     }
                 }
                 Target::Dismiss | Target::Cancel if self.menu == Some(Menu::Preferences) => {

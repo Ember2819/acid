@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     fs::{self, File},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
@@ -27,7 +28,9 @@ use async_channel::Sender;
 use crate::{
     activity::Activity,
     copy_mode::{CopyMode, Outcome, Status},
+    input::encode_paste,
     layout::Id,
+    paste::{Input, Queue, Ticket},
     prompts::{self, Output},
     text_index::{Hit, Link, TextIndex, link_in_grid},
     theme::{Theme, ansi_rgb},
@@ -247,6 +250,11 @@ pub struct Terminal {
     shell: Option<(u64, u64)>,
     cache: Option<Arc<Screen>>,
     copy: Option<CopyMode>,
+    /// Input held back by a paste which is still being read.
+    held: RefCell<Queue<gpui::Task<()>>>,
+    /// A failed asynchronous paste must not turn a later Return into a command
+    /// with a missing argument. Resume explicitly, or start a fresh paste.
+    pub paste_error: Option<&'static str>,
     pub size: Size,
     pub process: String,
     pub cwd: PathBuf,
@@ -345,6 +353,8 @@ impl Terminal {
             shell: exe_id(pid),
             cache: None,
             copy: None,
+            held: RefCell::default(),
+            paste_error: None,
             size,
             cwd,
             process: String::new(),
@@ -367,6 +377,8 @@ impl Terminal {
         let changes = std::mem::take(&mut pending.changes);
         if changes.exit {
             self.exited = pending.status.take();
+            *self.held.get_mut() = Queue::default();
+            self.paste_error = None;
             self.master = None;
         }
         if changes.output || changes.exit {
@@ -563,20 +575,79 @@ impl Terminal {
     /// Keyboard and mouse reports are suspended while the user reads scrollback.
     pub fn write(&self, bytes: Vec<u8>) {
         if self.copy.is_none() {
-            self.send(bytes);
+            self.send(Input::Report(bytes));
         }
     }
 
-    fn send(&self, bytes: Vec<u8>) {
+    /// Send input now, or once the pastes before it have been sent.
+    fn send(&self, input: Input) {
+        let mut held = self.held.borrow_mut();
+        if held.is_empty() {
+            self.deliver(input);
+        } else {
+            held.push(input);
+        }
+    }
+
+    fn deliver(&self, input: Input) {
+        let bytes = match input {
+            Input::Paste(text) => encode_paste(text, self.mode()),
+            Input::Typed(bytes) | Input::Report(bytes) => bytes,
+        };
         if self.master.is_some() && !bytes.is_empty() {
             let _ = self.tx.send(Msg::Input(bytes.into()));
         }
     }
 
     pub fn input(&mut self, bytes: Vec<u8>) {
-        if self.master.is_none() || self.copy.is_some() || bytes.is_empty() {
+        if !self.accepts_paste() || self.paste_error.is_some() || bytes.is_empty() {
             return;
         }
+        self.prepare_input();
+        self.send(Input::Typed(bytes));
+    }
+
+    /// Not after the program has ended, nor in copy mode.
+    pub fn accepts_paste(&self) -> bool {
+        self.master.is_some() && self.copy.is_none()
+    }
+
+    /// Reserve the place of a paste whose text `start` is about to read. Dropping the task, or
+    /// this terminal, cancels it.
+    pub fn wait_for_paste(&mut self, start: impl FnOnce(Ticket) -> gpui::Task<()>) {
+        if self.held.get_mut().full() {
+            self.paste_error = Some("Too many pending pastes");
+            return;
+        }
+        self.paste_error = None;
+        self.prepare_input();
+        self.held.get_mut().wait(start);
+    }
+
+    /// The text arrived. It was accepted before copy mode, if that is active by now.
+    pub fn finish_paste(&mut self, ticket: Ticket, text: String) {
+        let ready = self.held.borrow_mut().finish(ticket, text);
+        ready.into_iter().for_each(|input| self.deliver(input));
+    }
+
+    /// Give up on a paste, and on what was typed after it. Returns whether that was anything.
+    pub fn fail_paste(&mut self, ticket: Ticket) -> bool {
+        let (ready, lost) = self.held.borrow_mut().fail(ticket);
+        ready.into_iter().for_each(|input| self.deliver(input));
+        lost
+    }
+
+    pub fn set_paste_slow(&mut self, ticket: Ticket) {
+        self.held.borrow_mut().set_slow(ticket);
+    }
+
+    /// A paste that has kept the user waiting.
+    pub fn slow_paste(&self) -> Option<Ticket> {
+        self.held.borrow().slow()
+    }
+
+    /// Show the prompt and drop the selection, as for any input.
+    fn prepare_input(&mut self) {
         self.activity.acknowledge();
         {
             let mut term = self.term.lock();
@@ -588,7 +659,6 @@ impl Terminal {
                 self.cache = None;
             }
         }
-        self.write(bytes);
     }
 
     /// Return whether another view of this terminal needs to redraw its mark.
@@ -605,7 +675,8 @@ impl Terminal {
         if term.is_focused != focused {
             term.is_focused = focused;
             if term.mode().contains(TermMode::FOCUS_IN_OUT) {
-                self.send(if focused { b"\x1b[I" } else { b"\x1b[O" }.to_vec());
+                let report = if focused { b"\x1b[I" } else { b"\x1b[O" };
+                self.send(Input::Report(report.to_vec()));
             }
         }
         before != self.activity.mark()

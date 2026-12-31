@@ -19,6 +19,7 @@ use std::{
     ops::Deref,
     path::PathBuf,
     rc::{Rc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -242,7 +243,7 @@ pub struct X11ClientState {
     pub(crate) supports_xinput_gestures: bool,
 
     pub(crate) common: Rc<RefCell<LinuxCommon>>,
-    pub(crate) clipboard: Clipboard,
+    pub(crate) clipboard: Arc<Clipboard>,
     pub(crate) clipboard_item: Option<ClipboardItem>,
     pub(crate) xdnd_state: Xdnd,
 }
@@ -531,7 +532,8 @@ impl X11Connection {
             .reply()
             .context("Failed to initialize cursor theme handler")?;
 
-        let clipboard = Clipboard::new(display).context("Failed to initialize clipboard")?;
+        let clipboard =
+            Arc::new(Clipboard::new(display).context("Failed to initialize clipboard")?);
 
         let screen = &xcb_connection.setup().roots[x_root_index];
         let compositor_gpu = detect_compositor_gpu(&xcb_connection, screen);
@@ -1931,6 +1933,43 @@ impl X11Client {
             .context("X11: Failed to write to clipboard (clipboard)")
             .log_with_level(log::Level::Debug);
         state.clipboard_item.replace(item);
+    }
+
+    pub(crate) fn read_selection(
+        &self,
+        which: crate::linux::SelectionKind,
+    ) -> gpui::Task<Result<Option<ClipboardItem>, gpui::ClipboardReadError>> {
+        use crate::linux::SelectionKind;
+        use gpui::{ClipboardReadError, Task};
+
+        let kind = match which {
+            SelectionKind::Clipboard => clipboard::ClipboardKind::Clipboard,
+            SelectionKind::Primary => clipboard::ClipboardKind::Primary,
+        };
+        let state = self.0.borrow();
+        let clipboard = state.clipboard.clone();
+        let owner = match clipboard.owner(kind) {
+            Ok(0) => return Task::ready(Ok(None)),
+            Ok(owner) => owner,
+            Err(_) => return Task::ready(Err(ClipboardReadError::Unavailable)),
+        };
+        if matches!(which, SelectionKind::Clipboard) && clipboard.owns(owner) {
+            return Task::ready(Ok(state.clipboard_item.clone()));
+        }
+
+        // Each read uses its own X connection. Run the synchronous conversion
+        // on a blocking worker, never on the UI or async executor threads.
+        let executor = state.common.borrow().background_executor.clone();
+        executor.spawn(smol::unblock(move || {
+            match clipboard.get_from(kind, owner) {
+                Ok(item) => Ok(Some(item)),
+                Err(clipboard::Error::ContentNotAvailable) => Ok(None),
+                Err(clipboard::Error::ConversionFailure) => {
+                    Err(ClipboardReadError::UnsupportedContent)
+                }
+                Err(_) => Err(ClipboardReadError::Unavailable),
+            }
+        }))
     }
 
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {

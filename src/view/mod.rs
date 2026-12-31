@@ -171,6 +171,8 @@ enum Target {
     SearchScope,
     TabMenu(Id),
     Alert,
+    DismissPaste(Id),
+    CancelPaste(Id, crate::paste::Ticket),
     Strip,
     ScrollTabs(bool),
     Scrollbar(Id),

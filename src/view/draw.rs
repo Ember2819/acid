@@ -761,12 +761,6 @@ impl View {
             if !animate && self.menu == Some(Menu::Find(id)) {
                 self.history.highlights(p, body, sized, &screen);
             }
-            if !animate
-                && self.menu.is_none()
-                && let Some(status) = copy
-            {
-                draw_copy_status(p, body, screen.cursor.1, sized.height, status);
-            }
             if let Some(status) = exited
                 && footer > 0.
                 && !animate
@@ -776,6 +770,48 @@ impl View {
             }
             self.hit(Target::Pane(id), Rect::new(r.x, r.y, r.w, r.h - footer));
             self.hit(Target::Header(id), head);
+            if !animate && self.menu.is_none() {
+                let term = &desk.terms[&id];
+                let cursor = (screen.cursor.1 + 1) as f32 * sized.height;
+                if let Some(message) = term.paste_error {
+                    let r = draw_status(
+                        p,
+                        body,
+                        cursor,
+                        message,
+                        "Esc   Resume typing",
+                        "",
+                        "Esc   Dismiss",
+                    );
+                    self.hit(Target::DismissPaste(id), r);
+                } else if let Some(ticket) = term.slow_paste() {
+                    let r = draw_status(
+                        p,
+                        body,
+                        cursor,
+                        "Waiting for clipboard",
+                        "Ctrl C   Cancel",
+                        "",
+                        "Ctrl C   Cancel",
+                    );
+                    self.hit(Target::CancelPaste(id, ticket), r);
+                } else if let Some(status) = copy {
+                    let offset = if status.history > 0 {
+                        format!("{} / {}", status.offset, status.history)
+                    } else {
+                        String::new()
+                    };
+                    draw_status(
+                        p,
+                        body,
+                        cursor,
+                        status.label(),
+                        status.hint(),
+                        &offset,
+                        status.label(),
+                    );
+                }
+            }
             self.surfaces.push(Surface {
                 id,
                 body,
@@ -1056,35 +1092,40 @@ fn draw_completion(p: &mut Paint, strip: Rect, status: std::process::ExitStatus,
 
 /// Keep the status on the opposite edge from the cursor. Never resize the PTY
 /// just to show a temporary editing mode.
-fn draw_copy_status(
+fn draw_status(
     p: &mut Paint,
     body: Rect,
-    row: usize,
-    line_height: f32,
-    status: crate::copy_mode::Status,
-) {
-    if body.w < 66. || body.h < 64. {
-        return;
+    cursor: f32,
+    label: &str,
+    hint: &str,
+    offset: &str,
+    compact: &str,
+) -> Rect {
+    if body.w < 48. || body.h < 36. {
+        return Rect::default();
     }
     let theme = p.theme;
-    let label = status.label();
-    let hint = status.hint();
-    let offset = format!("{} / {}", status.offset, status.history);
-    let label_w = p.measure(label, 12., W::SEMIBOLD);
-    let hint_w = p.measure(hint, 12., W::NORMAL);
-    let offset_w = p.measure(&offset, 12., W::MEDIUM);
     let width = body.w - 8.;
+    let mut label_w = p.measure(label, 12., W::SEMIBOLD);
+    let hint_w = p.measure(hint, 12., W::NORMAL);
+    let offset_w = p.measure(offset, 12., W::MEDIUM);
+    let show_hint = label_w + 40. + hint_w <= width;
+    let label = if !show_hint && label != compact {
+        label_w = p.measure(compact, 12., W::SEMIBOLD);
+        compact
+    } else {
+        label
+    };
     let mut w = label_w + 24.;
-    let show_hint = w + 16. + hint_w <= width;
     if show_hint {
         w += 16. + hint_w;
     }
-    let show_offset = status.history > 0 && w + 16. + offset_w <= width;
+    let show_offset = !offset.is_empty() && w + 16. + offset_w <= width;
     if show_offset {
         w += 16. + offset_w;
     }
     let w = w.min(width).ceil();
-    let y = if row as f32 * line_height + line_height > body.h - 44. {
+    let y = if cursor > body.h - 44. {
         body.y + 4.
     } else {
         body.bottom() - 34.
@@ -1111,12 +1152,13 @@ fn draw_copy_status(
     if show_offset {
         p.text(
             Rect::new(r.right() - 12. - offset_w, y, offset_w + 1., r.h),
-            &offset,
+            offset,
             12.,
             W::MEDIUM,
             theme.ink(0.68),
         );
     }
+    r
 }
 
 #[cfg(test)]

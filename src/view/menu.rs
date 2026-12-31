@@ -7,6 +7,7 @@ use crate::{
 };
 use gpui::{ClipboardItem, FontWeight as W, Keystroke};
 use unicode_segmentation::UnicodeSegmentation;
+mod paste;
 
 /// Keep the list still when moving the highlight within the visible rows.
 /// A trackpad can send many fractional deltas per row.
@@ -49,6 +50,8 @@ pub(super) struct Editor {
     text: String,
     at: usize,
     all: bool,
+    paste: Option<paste::Pending>,
+    paste_failed: bool,
 }
 
 impl Editor {
@@ -96,11 +99,6 @@ impl Editor {
                 }
                 return;
             }
-            "v" if m.control => {
-                if let Some(s) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    insert(self, &s);
-                }
-            }
             "backspace" | "delete" if self.all => remove_all(self),
             "backspace" if m.control => {
                 self.text.drain(..self.at);
@@ -147,6 +145,7 @@ impl Editor {
         active: bool,
     ) -> ime::Field {
         let t = p.theme;
+        let r = self.draw_paste_status(p, r);
         let text = &self.text;
         let before = p.measure(&text[..self.at], 14., W::NORMAL);
         let offset = (before - r.w + 3.).max(0.);
@@ -216,11 +215,13 @@ impl View {
                 at: text.len(),
                 text,
                 all: true,
+                ..Default::default()
             };
         }
     }
 
     pub(super) fn hide_menu(&mut self, desk: &mut Workspace) {
+        self.cancel_field_paste();
         if let Some(Menu::Find(id)) = self.menu
             && let Some(t) = desk.terms.get_mut(&id)
         {
@@ -391,7 +392,7 @@ impl View {
         }
     }
 
-    pub(super) fn menu_key(
+    fn apply_menu_key(
         &mut self,
         k: &Keystroke,
         w: &mut Window,

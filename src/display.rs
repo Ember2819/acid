@@ -23,7 +23,9 @@ pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
     let failed = error.clone();
     let exit = Rc::new(Cell::new(ExitCode::SUCCESS));
     let command_result = exit.clone();
+    let (app, primary) = gpui_platform_linux::application_with_primary();
     let start = move |result: Result<()>, cx: &mut App| {
+        cx.set_global(primary);
         let workspace = result
             .context("Could not connect to the display")
             .and_then(|()| Workspace::new(options, command_result, cx));
@@ -41,7 +43,7 @@ pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
         }
     };
 
-    let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    let app = app.with_quit_mode(QuitMode::Explicit);
     if inherited {
         // An inherited Wayland file descriptor can only be consumed at startup.
         app.run(move |cx| start(Ok(()), cx));

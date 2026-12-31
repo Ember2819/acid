@@ -1,0 +1,339 @@
+//! Pastes arrive when the program that owns the clipboard sends them, which may take seconds or
+//! never happen. Meanwhile every pane stays usable, and whatever is typed into the pane that
+//! waits is held back, so that it still follows the text it was typed after.
+use std::{collections::VecDeque, time::Duration};
+
+use gpui::{ClipboardItem, ClipboardReadError, Context, Task};
+use smol::future;
+
+use crate::{input::clean_paste, layout::Id, workspace::Workspace};
+
+/// After this long, say what the pane is waiting for and offer to cancel it.
+const NOTICE: Duration = Duration::from_millis(500);
+
+pub type Read = Task<Result<Option<ClipboardItem>, ClipboardReadError>>;
+pub type Ticket = u64;
+
+/// The platform normally hands us one owned UTF-8 string. Take that
+/// allocation with us, including when the clipboard is many megabytes.
+fn text_from(mut item: ClipboardItem) -> Option<String> {
+    if item.entries.len() == 1
+        && let gpui::ClipboardEntry::String(text) = &mut item.entries[0]
+    {
+        return (!text.text.is_empty()).then(|| std::mem::take(&mut text.text));
+    }
+    item.text()
+}
+
+/// Receive and clean off-thread. A stalled transfer should announce itself
+/// once without the need to poll the clipboard or keep animating the window.
+pub async fn receive(
+    read: Read,
+    clean: fn(String) -> String,
+    cx: &mut gpui::AsyncApp,
+    slow: impl FnOnce(&mut gpui::AsyncApp),
+) -> Result<String, ClipboardReadError> {
+    let mut text = cx.background_executor().spawn(async move {
+        let text = read
+            .await?
+            .and_then(text_from)
+            .ok_or(ClipboardReadError::UnsupportedContent)?;
+        Ok(clean(text))
+    });
+    let timer = cx.background_executor().timer(NOTICE);
+    let quick = future::or(async { Some((&mut text).await) }, async {
+        timer.await;
+        None
+    })
+    .await;
+    if let Some(result) = quick {
+        result
+    } else {
+        slow(cx);
+        text.await
+    }
+}
+
+pub const MAX_PENDING: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Selection {
+    Clipboard,
+    Primary,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Input {
+    /// Text for the program, cleaned but not yet encoded for its current mode.
+    Paste(String),
+    /// Keys. They may depend on the paste before them: Return after a command's missing
+    /// argument must not run the command without it.
+    Typed(Vec<u8>),
+    /// Key releases, mouse and focus reports, which a program needs either way.
+    Report(Vec<u8>),
+}
+
+enum Item<T> {
+    Waiting {
+        ticket: Ticket,
+        slow: bool,
+        _read: T,
+    },
+    Ready(Input),
+}
+
+/// One terminal's input since its oldest unfinished paste. `T` keeps a paste's read going.
+pub struct Queue<T> {
+    items: VecDeque<Item<T>>,
+    next: Ticket,
+}
+
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Self {
+            items: VecDeque::new(),
+            next: 0,
+        }
+    }
+}
+
+impl<T> Queue<T> {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Don't start an unlimited number of parallel transfers if an owner stalls.
+    pub fn full(&self) -> bool {
+        self.items
+            .iter()
+            .filter(|item| matches!(item, Item::Waiting { .. } | Item::Ready(Input::Paste(_))))
+            .take(MAX_PENDING)
+            .count()
+            == MAX_PENDING
+    }
+
+    pub fn wait(&mut self, start: impl FnOnce(Ticket) -> T) {
+        let ticket = self.next;
+        self.next += 1;
+        self.items.push_back(Item::Waiting {
+            ticket,
+            slow: false,
+            _read: start(ticket),
+        });
+    }
+
+    /// Hold input back behind the pastes that are waiting.
+    pub fn push(&mut self, input: Input) {
+        self.items.push_back(Item::Ready(input));
+    }
+
+    fn position(&self, wanted: Ticket) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|i| matches!(i, Item::Waiting { ticket, .. } if *ticket == wanted))
+    }
+
+    pub fn set_slow(&mut self, ticket: Ticket) {
+        if let Some(i) = self.position(ticket)
+            && let Item::Waiting { slow, .. } = &mut self.items[i]
+        {
+            *slow = true;
+        }
+    }
+
+    /// The oldest paste, if the user has been told that it is slow.
+    pub fn slow(&self) -> Option<Ticket> {
+        match self.items.front() {
+            Some(Item::Waiting { ticket, slow, .. }) if *slow => Some(*ticket),
+            _ => None,
+        }
+    }
+
+    /// A paste arrived. Returns the input that can now be sent.
+    pub fn finish(&mut self, ticket: Ticket, text: String) -> Vec<Input> {
+        if let Some(i) = self.position(ticket) {
+            self.items[i] = Item::Ready(Input::Paste(text));
+        }
+        self.release()
+    }
+
+    /// A paste will never arrive. Forget what was typed or pasted after it. Returns the input that
+    /// can now be sent, and whether anything was forgotten.
+    pub fn fail(&mut self, ticket: Ticket) -> (Vec<Input>, bool) {
+        let mut lost = false;
+        if let Some(i) = self.position(ticket) {
+            let later = self.items.split_off(i);
+            for item in later.into_iter().skip(1) {
+                match item {
+                    Item::Ready(Input::Report(_)) => self.items.push_back(item),
+                    _ => lost = true,
+                }
+            }
+        }
+        (self.release(), lost)
+    }
+
+    fn release(&mut self) -> Vec<Input> {
+        let mut ready = vec![];
+        while let Some(Item::Ready(_)) = self.items.front() {
+            if let Some(Item::Ready(input)) = self.items.pop_front() {
+                ready.push(input);
+            }
+        }
+        ready
+    }
+}
+
+impl Workspace {
+    /// Pin a paste to the terminal that requested it, even if focus moves.
+    /// An unassigned primary selection lets Shift+Insert behave as a key.
+    pub fn paste(&mut self, id: Id, selection: Selection, cx: &mut Context<Self>) -> bool {
+        let Some(t) = self.terms.get_mut(&id) else {
+            return true;
+        };
+        if !t.accepts_paste() {
+            return true;
+        }
+        let read = match selection {
+            Selection::Primary => cx.global::<gpui_platform_linux::PrimarySelection>().read(),
+            Selection::Clipboard => cx.read_from_clipboard_async(),
+        };
+        let read = if selection == Selection::Primary && read.is_ready() {
+            match smol::block_on(read) {
+                Ok(None) => return false,
+                result => Task::ready(result),
+            }
+        } else {
+            read
+        };
+        t.wait_for_paste(|ticket| {
+            cx.spawn(async move |desk, cx| {
+                let result = receive(read, clean_paste, cx, |cx| {
+                    let _ = desk.update(cx, |desk, cx| {
+                        if let Some(t) = desk.terms.get_mut(&id) {
+                            t.set_paste_slow(ticket);
+                            cx.notify();
+                        }
+                    });
+                })
+                .await;
+                let _ = desk.update(cx, |desk, cx| {
+                    let Some(t) = desk.terms.get_mut(&id) else {
+                        return;
+                    };
+                    match result {
+                        Ok(text) => t.finish_paste(ticket, text),
+                        Err(error) => {
+                            let lost = t.fail_paste(ticket);
+                            t.paste_error = Some(failure(error, lost));
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+        });
+        cx.notify();
+        true
+    }
+}
+
+fn failure(error: ClipboardReadError, discarded: bool) -> &'static str {
+    if discarded {
+        return "Paste failed. Later keys discarded";
+    }
+    match error {
+        ClipboardReadError::UnsupportedContent => "Cannot paste this content",
+        _ => "Clipboard unavailable",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Input::*, *};
+    use std::rc::Rc;
+
+    fn typed(s: &str) -> Input {
+        Typed(s.into())
+    }
+
+    fn waiting(queue: &mut Queue<Rc<()>>, read: &Rc<()>) -> Ticket {
+        let mut found = 0;
+        queue.wait(|ticket| {
+            found = ticket;
+            read.clone()
+        });
+        found
+    }
+
+    #[test]
+    fn input_follows_the_paste_it_was_typed_after() {
+        let (mut queue, read) = (Queue::default(), Rc::new(()));
+        let first = waiting(&mut queue, &read);
+        queue.push(typed("a"));
+        let second = waiting(&mut queue, &read);
+        queue.push(typed("b"));
+        queue.push(Paste("own".into()));
+        // The later paste arrives first.
+        assert_eq!(queue.finish(second, "two".into()), []);
+        assert!(!queue.is_empty());
+        assert_eq!(
+            queue.finish(first, "one".into()),
+            [
+                Paste("one".into()),
+                typed("a"),
+                Paste("two".into()),
+                typed("b"),
+                Paste("own".into())
+            ]
+        );
+        assert!(queue.is_empty());
+        assert_eq!(Rc::strong_count(&read), 1);
+    }
+
+    #[test]
+    fn nothing_typed_after_a_failed_paste_runs() {
+        let (mut queue, read) = (Queue::default(), Rc::new(()));
+        let first = waiting(&mut queue, &read);
+        queue.push(typed("kept"));
+        let failed = waiting(&mut queue, &read);
+        queue.push(typed("\r"));
+        queue.push(Report("release".into()));
+        let later = waiting(&mut queue, &read);
+        assert_eq!(queue.fail(failed), (vec![], true));
+        // The later read was cancelled. Even if it had just finished, its text is not wanted.
+        assert_eq!(Rc::strong_count(&read), 2);
+        assert_eq!(queue.finish(later, "late".into()), []);
+        assert_eq!(
+            queue.finish(first, "one".into()),
+            [Paste("one".into()), typed("kept"), Report("release".into())]
+        );
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn a_slow_owner_cannot_hold_unlimited_concurrent_pastes() {
+        let (mut queue, read) = (Queue::default(), Rc::new(()));
+        let first = waiting(&mut queue, &read);
+        for _ in 1..MAX_PENDING {
+            assert!(!queue.full());
+            let next = waiting(&mut queue, &read);
+            assert!(queue.finish(next, "more".into()).is_empty());
+        }
+        assert!(queue.full());
+        assert_eq!(queue.fail(first), (vec![], true));
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn only_an_announced_paste_is_slow() {
+        let (mut queue, read) = (Queue::default(), Rc::new(()));
+        let ticket = waiting(&mut queue, &read);
+        assert_eq!(queue.slow(), None);
+        queue.set_slow(ticket);
+        assert_eq!(queue.slow(), Some(ticket));
+        assert_eq!(queue.fail(ticket), (vec![], false));
+        assert_eq!(queue.slow(), None);
+        queue.set_slow(ticket);
+        assert!(queue.is_empty());
+    }
+}

@@ -456,18 +456,31 @@ fn legacy(k: &Keystroke, mode: TermMode) -> Vec<u8> {
     bytes
 }
 
-/// Encode a paste, removing control characters which could act as keys rather than text: ending
-/// bracketed paste early, interrupting a job, or leaving an editor's insert mode.
-pub fn pasted(text: &str, mode: TermMode) -> Vec<u8> {
-    let text: String = text
-        .replace("\r\n", "\n")
-        .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
-        .collect();
+/// Remove control characters which could act as keys rather than text: ending bracketed paste
+/// early, interrupting a job, or leaving an editor's insert mode.
+pub fn clean_paste(mut text: String) -> String {
+    if text.contains('\r') {
+        text = text.replace("\r\n", "\n");
+    }
+    text.retain(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'));
+    text
+}
+
+/// Encode a cleaned paste for the mode the program is in when it receives it.
+pub fn encode_paste(mut text: String, mode: TermMode) -> Vec<u8> {
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        format!("\x1b[200~{text}\x1b[201~").into_bytes()
+        text.reserve_exact(12);
+        text.insert_str(0, "\x1b[200~");
+        text.push_str("\x1b[201~");
+        text.into_bytes()
     } else {
-        text.replace('\n', "\r").into_bytes()
+        let mut bytes = text.into_bytes();
+        for byte in &mut bytes {
+            if *byte == b'\n' {
+                *byte = b'\r';
+            }
+        }
+        bytes
     }
 }
 
@@ -917,6 +930,10 @@ mod tests {
             modifiers_changed(both, none, FULL),
             b"\x1b[57441;5:3u\x1b[57442;1:3u"
         );
+    }
+
+    fn pasted(text: &str, mode: TermMode) -> Vec<u8> {
+        encode_paste(clean_paste(text.into()), mode)
     }
 
     #[test]

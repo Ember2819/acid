@@ -13,7 +13,8 @@ async-channel = "2"
 smol = "2"
 fontdb = "0.24"
 gpui = { version = "0.3.0", default-features = false }
-gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland", "x11"] }
+# The native platform also exposes an asynchronous primary selection read.
+gpui_platform_linux = { path = "vendor/gpui_platform_linux", default-features = false, features = ["wayland", "x11"] }
 image = { version = "0.25", default-features = false }
 libc = "0.2"
 notify = "8"
@@ -30,7 +31,3 @@ debug = 0
 
 [profile.release]
 strip = "debuginfo"
-
-[patch.crates-io]
-# Wayland keymap ordering and parent fallback for floating toplevels.
-gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
