@@ -242,7 +242,6 @@ impl Surface {
 #[derive(Clone, Copy)]
 enum Drag {
     Select(Surface),
-    Report(Surface, MouseButton, usize, usize),
     Divider(Divider),
     Arrange {
         source: Id,
@@ -254,6 +253,14 @@ enum Drag {
     Tab(tabs::TabDrag),
     Lift(Id, Rect, f32, f32, bool),
     Scrollbar(Surface, f32, usize),
+}
+
+/// A button whose press a program was told about, and the last cell it knows of.
+#[derive(Clone, Copy)]
+struct Report {
+    id: Id,
+    button: MouseButton,
+    cell: (usize, usize),
 }
 
 struct View {
@@ -282,6 +289,8 @@ struct View {
     motion: Motion,
     trace: Option<trace::Frames>,
     drag: Option<Drag>,
+    /// Oldest first. Unlike `drag`, these outlive shortcuts and layout changes.
+    reports: Vec<Report>,
     incoming: Option<drop_files::Incoming>,
     hover: Option<Target>,
     hover_since: Instant,
@@ -332,6 +341,7 @@ impl View {
                 this.strip = false;
                 this.hover = None;
                 this.drag = None;
+                this.release_reports(this.workspace.read(cx));
                 this.link_press = None;
                 this.link = None;
                 this.ime.clear();
@@ -385,6 +395,7 @@ impl View {
             motion: Motion::default(),
             trace: trace::Frames::from_env(),
             drag: None,
+            reports: Vec::new(),
             incoming: None,
             hover: None,
             hover_since: Instant::now(),
@@ -563,28 +574,6 @@ impl Render for View {
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_any_mouse_down(cx.listener(Self::mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
-            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
-            .on_mouse_up(
-                MouseButton::Navigate(gpui::NavigationDirection::Back),
-                cx.listener(Self::mouse_up),
-            )
-            .on_mouse_up(
-                MouseButton::Navigate(gpui::NavigationDirection::Forward),
-                cx.listener(Self::mouse_up),
-            )
-            // The handlers above and below only hear of events inside the window.
-            // A tab can be dragged, and dropped, beyond it.
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, event, window, cx| {
-                    this.link_press = None;
-                    if matches!(this.drag, Some(Drag::Tab(_))) {
-                        this.mouse_up(event, window, cx);
-                    }
-                }),
-            )
             .on_drag_move::<gpui::ExternalPaths>(cx.listener(Self::drag_files))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
@@ -595,13 +584,29 @@ impl Render for View {
                     move |bounds, _, window, cx| {
                         ime::register(&view, bounds, window, cx);
                         Self::watch_files(view.clone(), window);
+                        // The release belongs to whoever received the press. A key
+                        // press can clear GPUI's hovered hitbox mid-gesture, even
+                        // without the pointer moving or leaving the window.
+                        let released = view.clone();
+                        window.on_mouse_event(
+                            move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    released.update(cx, |this, cx| {
+                                        if !bounds.contains(&event.position) {
+                                            this.link_press = None;
+                                        }
+                                        this.mouse_up(event, window, cx);
+                                    });
+                                }
+                            },
+                        );
                         let dragged = view.clone();
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                             if phase == DispatchPhase::Capture && !bounds.contains(&event.position)
                             {
                                 dragged.update(cx, |this, cx| {
                                     this.link_press = None;
-                                    if matches!(this.drag, Some(Drag::Tab(_))) {
+                                    if this.drag.is_some() || !this.reports.is_empty() {
                                         this.mouse_move(event, window, cx);
                                     }
                                 });

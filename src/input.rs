@@ -516,9 +516,13 @@ pub fn mouse_bytes(
         return format!("\x1b[<{button};{};{}{suffix}", col + 1, row + 1).into_bytes();
     }
     let utf8 = mode.contains(TermMode::UTF8_MOUSE);
-    if col.max(row) >= if utf8 { 2015 } else { 223 } {
+    let limit = if utf8 { 2014 } else { 222 };
+    // Ignore new presses and motion beyond the encoding's range, but always
+    // finish an accepted press. Otherwise a wide terminal can leave a drag stuck.
+    if !release && col.max(row) > limit {
         return vec![];
     }
+    let (col, row) = (col.min(limit), row.min(limit));
     // Only SGR can say which button was released.
     let button = if release { 3 } else { u32::from(code) };
     let mut bytes = b"\x1b[M".to_vec();
@@ -995,11 +999,13 @@ mod tests {
         assert_eq!(mouse(CLICK, 0, 222, 0, false), b"\x1b[M \xff!");
         assert_eq!(mouse(CLICK, 0, 223, 0, false), b"");
         assert_eq!(mouse(CLICK, 0, 0, 223, false), b"");
+        assert_eq!(mouse(CLICK, 0, 280, 0, true), b"\x1b[M#\xff!");
         let utf8 = CLICK | TermMode::UTF8_MOUSE;
         assert_eq!(mouse(utf8, 0, 94, 0, false), b"\x1b[M \x7f!");
         assert_eq!(mouse(utf8, 0, 95, 0, false), b"\x1b[M \xc2\x80!");
         assert_eq!(mouse(utf8, 0, 2014, 0, false), b"\x1b[M \xdf\xbf!");
         assert_eq!(mouse(utf8, 0, 2015, 0, false), b"");
+        assert_eq!(mouse(utf8, 0, 1, 2015, true), b"\x1b[M#\"\xdf\xbf");
         // The button is UTF-8 too.
         assert_eq!(mouse(utf8, 128, 0, 0, false), b"\x1b[M\xc2\xa0!!");
     }

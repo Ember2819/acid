@@ -1155,6 +1155,235 @@ def programs_receive_the_mouse(desk):
     equal(len(program.read()), size, "Input recorded after the program ended")
 
 
+MOUSE_ON, MOUSE_OFF = r"\e[?1002h\e[?1006h", r"\e[?1002l\e[?1006l"
+
+
+@test
+def programs_receive_legacy_mouse_releases_on_wide_screens(desk):
+    """Legacy coordinates stop at column 223. A drag beyond it still ends."""
+    app, mouse, [shell] = start(desk, settings='motion = "off"\nfont_size = 9\n')
+    columns, _ = shell.size()
+    if columns < 225:  # A wide system font may not have room for the test.
+        return
+    program = Capture(app, r"\e[?1000h", r"\e[?1000l")
+    target = app.dir / program.name
+    mouse.move(*at(shell, 0, 0))
+    settle(desk)
+    mouse.press()
+    mouse.move(*at(shell, 224, 0))
+    mouse.release()
+    expected = b"\x1b[M !!\x1b[M#\xff!"
+    desk.until("a release at the last encodable column", lambda: len(target.read_bytes()) >= len(expected))
+    equal(target.read_bytes(), expected, "Legacy drag")
+    mouse.click(*at(shell, 224, 0))
+    equal(target.read_bytes(), expected, "No unmatched release for an unencodable click")
+
+
+@test
+def programs_receive_overlapping_buttons(desk):
+    """Each button is released as itself, and one still held goes on dragging."""
+    app, mouse, [shell] = start(desk)
+    program = Capture(app, MOUSE_ON, MOUSE_OFF)
+
+    def move(column):
+        mouse.move(*at(shell, column, 5))
+        settle(desk)
+
+    move(10)
+    mouse.press(LEFT)
+    move(11)
+    mouse.press(RIGHT)
+    move(12)
+    mouse.release(RIGHT)
+    move(13)
+    mouse.release(LEFT)
+    expected = ("\x1b[<0;11;6M\x1b[<32;12;6M\x1b[<2;12;6M\x1b[<34;13;6M"
+                "\x1b[<2;13;6m\x1b[<32;14;6M\x1b[<0;14;6m")
+    program.expect(expected, "Right click during a left drag")
+    # The first one pressed can also be the first one released.
+    for action, button in ((mouse.press, LEFT), (mouse.press, RIGHT), (mouse.release, LEFT), (mouse.release, RIGHT)):
+        action(button)
+        settle(desk)
+    expected += "\x1b[<0;14;6M\x1b[<2;14;6M\x1b[<0;14;6m\x1b[<2;14;6m"
+    program.expect(expected, "Overlapping clicks")
+
+
+@test
+def programs_receive_releases_after_keys(desk):
+    """Typing, a new text size or another tab must not leave a button held for the program."""
+    app, mouse, [shell, other] = start(desk, "--tabs", "2")
+    program = Capture(app, MOUSE_ON, MOUSE_OFF)
+    down, drag, up = "\x1b[<0;31;11M", "\x1b[<32;41;13M", "\x1b[<0;41;13m"
+
+    mouse.move(*at(shell, 30, 10))
+    mouse.press()
+    app.press("x")
+    mouse.release()  # Without any motion since the key.
+    expected = f"{down}x\x1b[<0;31;11m"
+    program.expect(expected, "Release after typing")
+
+    mouse.press()
+    settle(desk)
+    before = cell(shell)
+    app.press("ctrl+equal")
+    desk.until("a larger font", lambda: cell(shell) != before)
+    settle(desk)
+    mouse.move(*at(shell, 40, 12))
+    settle(desk)
+    mouse.release()
+    expected += down + drag + up
+    program.expect(expected, "Drag across a change of text size")
+
+    mouse.move(*at(shell, 30, 10))
+    settle(desk)
+    mouse.press()
+    mouse.move(*at(shell, 40, 12))
+    settle(desk)
+    app.press("alt+2")
+    app.wait_selected(other)
+    settle(desk)
+    mouse.move(*at(shell, 50, 14))
+    settle(desk)
+    mouse.release()
+    expected += down + drag + up
+    program.expect(expected, "Release after switching tabs")
+
+
+@test
+def programs_receive_release_before_copy_mode(desk):
+    """Copy mode can consume mouse events only after balancing every press."""
+    app, mouse, [shell] = start(desk)
+    program = Capture(app, MOUSE_ON, MOUSE_OFF)
+    mouse.move(*at(shell, 5, 6))
+    settle(desk)
+    mouse.press()
+    settle(desk)
+    app.press("ctrl+shift+m")
+    expected = "\x1b[<0;6;7M\x1b[<0;6;7m"
+    program.expect(expected, "Copy mode releases the program's drag")
+    mouse.move(*at(shell, 7, 8))
+    mouse.release()
+    settle(desk)
+    app.press("Escape")
+    app.type("f")
+    program.expect(expected + "f", "No duplicate release at the end of copy mode")
+
+
+@test
+def drag_from_a_terminal_beyond_the_window(desk):
+    """Programs and selections follow a drag out of the window and hear of its end."""
+    app, mouse, [shell] = start(desk)
+    x, y, width, height = 200, 200, 900, 500
+    desk.swaymsg(
+        f"[pid={app.process.pid}] floating enable, resize set {width} px {height} px, "
+        f"move absolute position {x} px {y} px"
+    )
+    desk.until("the window to be placed", lambda: (w := app.floating()) and w["rect"]["width"] == width)
+    settle(desk)
+
+    def inside(*where):
+        a, b = at(shell, *where)
+        return x + a, y + b
+
+    show(app, "alpha bravo\n")
+    mouse.move(*inside(6, 0, 0.2))
+    settle(desk)
+    mouse.press()
+    mouse.move(*inside(9, 0, 0.8))
+    settle(desk)
+    mouse.move(x + width + 100, inside(0, 0)[1])
+    settle(desk)
+    mouse.release()
+    desk.until("the primary selection", lambda: primary(desk).rstrip() == "bravo")
+
+    program = Capture(app, MOUSE_ON, MOUSE_OFF)
+    columns, rows = shell.size()
+    expected = ""
+    for button, code in ((LEFT, 0), (MIDDLE, 1), (RIGHT, 2)):
+        mouse.move(*inside(5, 5))
+        settle(desk)
+        mouse.press(button)
+        # Past the right edge, still beside row 9, then past the corner.
+        for point in ((x + width + 100, inside(0, 8)[1]), (x + width + 100, y + height + 100)):
+            mouse.move(*point)
+            settle(desk)
+        mouse.release(button)
+        expected += (f"\x1b[<{code};6;6M\x1b[<{code + 32};{columns};9M"
+                     f"\x1b[<{code + 32};{columns};{rows}M\x1b[<{code};{columns};{rows}m")
+        program.expect(expected, f"Drag out of the window with button {button}")
+
+
+@test
+def programs_receive_the_mouse_only_on_their_screen(desk):
+    """While scrolled back, reports use the program's own rows, and history stays ours."""
+    app, mouse, [shell] = start(desk)
+    show(app, "".join(f"{n}\n" for n in range(1, 301)))
+    program = Capture(app)
+    mouse.move(*at(shell, 3, 0))
+    mouse.wheel(-1)
+    shell.emit("\x1b[?1000h\x1b[?1006h")
+    settle(desk)
+    # One notch is three lines: rows 0 to 2 are history, and the program's screen follows.
+    mouse.click(*at(shell, 3, 1))
+    equal(program.read(), "", "Click on the scrollback")
+    mouse.click(*at(shell, 3, 3))
+    expected = "\x1b[<0;4;1M\x1b[<0;4;1m"
+    program.expect(expected, "Click on the program's first row")
+    mouse.click(*at(shell, 3, 10))
+    expected += "\x1b[<0;4;8M\x1b[<0;4;8m"
+    program.expect(expected, "Click further down")
+    # Over scrollback the wheel scrolls it. Back at the end it is the program's again.
+    mouse.move(*at(shell, 3, 1))
+    mouse.wheel(1)
+    program.expect(expected, "Wheel over the scrollback")
+    mouse.wheel(1)
+    program.expect(expected + "\x1b[<65;4;2M" * 3, "Wheel at the end")
+
+
+@test
+def shift_wheel_scrolls_history(desk):
+    """Shift keeps the wheel from a program, and changes nothing at a prompt."""
+    app, mouse, [shell] = start(desk)
+    show(app, "".join(f"{n}\n" for n in range(1, 301)))
+
+    def line():
+        with holding(desk, "shift"):
+            mouse.click(*at(shell, 0, 4), count=3)
+        return int(primary(desk))
+
+    def turn(notches):
+        with holding(desk, "shift"):
+            mouse.wheel(notches)
+
+    bottom = line()
+    turn(-2)
+    check(line() < bottom, "Shift+wheel did not scroll at the prompt")
+    program = Capture(app, r"\e[?1000h\e[?1006h", r"\e[?1000l\e[?1006l")
+    bottom = line()
+    turn(-2)
+    check(line() < bottom, "Shift+wheel did not scroll behind the program")
+    turn(2)
+    equal(line(), bottom, "Line after scrolling back down")
+    equal(program.read(), "", "Events that reached the program")
+
+
+@test
+def hover_is_reported_after_a_drag(desk):
+    """Returning to the cell where a drag began is motion like any other."""
+    app, mouse, [shell] = start(desk)
+    program = Capture(app, r"\e[?1003h\e[?1006h", r"\e[?1003l\e[?1006l")
+    mouse.move(*at(shell, 10, 5))
+    settle(desk)
+    mouse.press()
+    mouse.move(*at(shell, 20, 5))
+    settle(desk)
+    mouse.release()
+    settle(desk)
+    mouse.move(*at(shell, 10, 5))
+    program.expect("\x1b[<35;11;6M\x1b[<0;11;6M\x1b[<32;21;6M\x1b[<0;21;6m\x1b[<35;11;6M",
+                   "Drag away and hover back")
+
+
 @test
 def wheel_in_alternate_screen(desk):
     """Full-screen programs without mouse support get arrow keys from the wheel."""

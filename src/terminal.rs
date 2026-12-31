@@ -802,6 +802,16 @@ impl Terminal {
         self.change_selection(prompts::select_output)
     }
 
+    /// The program's cell at a visible position, or nothing for a row of the scrollback.
+    pub fn program_cell(&self, col: usize, row: usize) -> Option<(usize, usize)> {
+        let offset = self.cache.as_ref().map_or_else(
+            || self.term.lock().grid().display_offset(),
+            |screen| screen.offset,
+        );
+        let row = row.min(self.size.rows - 1).checked_sub(offset)?;
+        Some((col.min(self.size.columns - 1), row))
+    }
+
     pub fn select(&mut self, col: usize, row: usize, side: Side, begin: Option<SelectionType>) {
         let size = self.size;
         self.change_selection(|term| {

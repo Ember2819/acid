@@ -276,6 +276,7 @@ impl View {
                     self.lift(id, desk, cx);
                 }
                 self.pressed.clear();
+                self.release_reports(desk);
                 desk.terms.get_mut(&id).unwrap().toggle_copy();
             }
             Copy => {
@@ -703,16 +704,23 @@ impl View {
                 if t.copy_status().is_none()
                     && mode.intersects(TermMode::MOUSE_MODE)
                     && !event.modifiers.shift
+                    && let Some(cell) = t.program_cell(col, row)
                 {
-                    t.write(mouse_bytes(
+                    let bytes = mouse_bytes(
                         mode,
                         button_code(button),
-                        col.min(t.size.columns - 1),
-                        row.min(t.size.rows - 1),
+                        cell.0,
+                        cell.1,
                         false,
                         event.modifiers,
-                    ));
-                    self.drag = Some(Drag::Report(surface, button, col, row));
+                    );
+                    if bytes.is_empty() {
+                        return;
+                    }
+                    t.write(bytes);
+                    self.mouse_cell = Some((id, cell.0, cell.1));
+                    self.reports.retain(|r| r.button != button);
+                    self.reports.push(Report { id, button, cell });
                     return;
                 }
                 match button {
@@ -990,31 +998,39 @@ impl View {
         }
         if event.pressed_button.is_none() {
             self.drag = None;
+            // The compositor took the pointer away before these were released.
+            if !self.reports.is_empty() {
+                self.release_reports(self.workspace.read(cx));
+            }
             if let Some(Target::Pane(id)) = target
                 && let Some(s) = self.surface(id)
                 && let Some(t) = self.workspace.read(cx).terms.get(&id)
             {
                 let mode = t.mode();
-                if mode.contains(TermMode::MOUSE_MOTION) && !event.modifiers.shift {
-                    let (col, row, _) = s.cell(x, y);
+                let (col, row, _) = s.cell(x, y);
+                if mode.contains(TermMode::MOUSE_MOTION)
+                    && !event.modifiers.shift
+                    && let Some((col, row)) = t.program_cell(col, row)
+                {
                     let cell = Some((id, col, row));
                     if !changed && self.mouse_cell == cell {
                         return;
                     }
                     self.mouse_cell = cell;
-                    t.write(mouse_bytes(
-                        mode,
-                        35,
-                        col.min(t.size.columns - 1),
-                        row.min(t.size.rows - 1),
-                        false,
-                        event.modifiers,
-                    ));
+                    t.write(mouse_bytes(mode, 35, col, row, false, event.modifiers));
                 }
             }
             return;
         }
         let Some(drag) = self.drag else {
+            if let Some(mut report) = self.reports.pop() {
+                let cell = self.report_cell(report, x, y, cx);
+                if cell != report.cell {
+                    report.cell = cell;
+                    self.send_report(report, true, event.modifiers, self.workspace.read(cx));
+                }
+                self.reports.push(report);
+            }
             return;
         };
         let workspace = self.workspace.clone();
@@ -1029,25 +1045,6 @@ impl View {
                     }
                     let (col, row, side) = s.cell(x, y);
                     t.select(col, row, side, None);
-                }
-            }
-            Drag::Report(s, b, c, r) => {
-                if let Some(t) = desk.terms.get(&s.id) {
-                    let mode = t.mode();
-                    let (col, row, _) = s.cell(x, y);
-                    if (col, row) != (c, r)
-                        && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
-                    {
-                        t.write(mouse_bytes(
-                            mode,
-                            32 + button_code(b),
-                            col.min(t.size.columns - 1),
-                            row.min(t.size.rows - 1),
-                            false,
-                            event.modifiers,
-                        ));
-                        self.drag = Some(Drag::Report(s, b, col, row));
-                    }
                 }
             }
             Drag::Tab(mut d) => {
@@ -1108,9 +1105,51 @@ impl View {
         cx.notify();
     }
 
+    /// The program's cell nearest to the pointer. A pane that is not on screen, or a pointer in
+    /// its scrollback, leaves the last one.
+    fn report_cell(&self, r: Report, x: f32, y: f32, cx: &Context<Self>) -> (usize, usize) {
+        let Some(s) = self.surface(r.id) else {
+            return r.cell;
+        };
+        let (col, row, _) = s.cell(x, y);
+        let desk = self.workspace.read(cx);
+        desk.terms
+            .get(&r.id)
+            .and_then(|t| t.program_cell(col, row))
+            .unwrap_or(r.cell)
+    }
+
+    /// Report motion with a button held, or its release, at the cell in `r`.
+    fn send_report(&mut self, r: Report, motion: bool, m: gpui::Modifiers, desk: &Workspace) {
+        let (col, row) = r.cell;
+        if let Some(t) = desk.terms.get(&r.id) {
+            let code = button_code(r.button) + if motion { 32 } else { 0 };
+            t.write(mouse_bytes(t.mode(), code, col, row, !motion, m));
+        }
+        self.mouse_cell = Some((r.id, col, row));
+    }
+
+    /// Release what programs believe is held, for when the real releases will not arrive.
+    pub(super) fn release_reports(&mut self, desk: &Workspace) {
+        while let Some(report) = self.reports.pop() {
+            self.send_report(report, false, Default::default(), desk);
+        }
+    }
+
     pub(super) fn mouse_up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.reports.iter().position(|r| r.button == e.button) {
+            let mut report = self.reports.remove(i);
+            let (x, y) = (e.position.x.into(), e.position.y.into());
+            report.cell = self.report_cell(report, x, y, cx);
+            self.send_report(report, false, e.modifiers, self.workspace.read(cx));
+            return;
+        }
         if self.link_press.is_some() {
             self.release_link(e, w, cx);
+            return;
+        }
+        // Every other gesture belongs to the left button.
+        if e.button != MouseButton::Left {
             return;
         }
         let Some(drag) = self.drag.take() else {
@@ -1127,23 +1166,10 @@ impl View {
                     cx.write_to_primary(ClipboardItem::new_string(text));
                 }
             }
-            Drag::Report(s, b, _, _) => {
-                if let Some(t) = desk.terms.get(&s.id) {
-                    let (col, row, _) = s.cell(x, y);
-                    t.write(mouse_bytes(
-                        t.mode(),
-                        button_code(b),
-                        col.min(t.size.columns - 1),
-                        row.min(t.size.rows - 1),
-                        true,
-                        e.modifiers,
-                    ));
-                }
-            }
             Drag::Arrange { source, moved, .. } if desk.terms.contains_key(&source) => {
                 if moved {
                     self.drop_pane(source, x, y, desk);
-                } else if matches!(self.mode, Mode::Grid(_)) {
+                } else if matches!(self.mode, Mode::Grid(_)) && self.size.contains(x, y) {
                     self.lift(source, desk, cx);
                     self.last_lifted_click = Some(source);
                 }
@@ -1177,7 +1203,12 @@ impl View {
             _ => 28.,
         };
         let delta = event.delta.pixel_delta(gpui::px(line));
-        let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+        let (mut dx, mut dy) = (f32::from(delta.x), f32::from(delta.y));
+        // GPUI's Linux backends turn the wheel sideways while Shift is held. Here Shift
+        // means "not for the program", so undo that.
+        if event.modifiers.shift && dy == 0. {
+            (dx, dy) = (0., dx);
+        }
         let dominant = if dx.abs() > dy.abs() { dx } else { dy };
         if self.menu == Some(Menu::Record) || self.saving.is_some() || self.restoring.is_some() {
             return;
@@ -1240,10 +1271,13 @@ impl View {
             };
             let mode = t.mode();
             let m = event.modifiers;
-            let horizontal = t.copy_status().is_none()
-                && dx.abs() > dy.abs()
-                && mode.intersects(TermMode::MOUSE_MODE)
-                && !m.shift;
+            let (col, row, _) = s.cell(x, y);
+            // Over scrollback the wheel is ours, as the program knows no such rows.
+            let program =
+                (t.copy_status().is_none() && mode.intersects(TermMode::MOUSE_MODE) && !m.shift)
+                    .then(|| t.program_cell(col, row))
+                    .flatten();
+            let horizontal = program.is_some() && dx.abs() > dy.abs();
             t.scroll_pixels += if horizontal { dx } else { dy };
             let lines = (t.scroll_pixels / s.metrics.height)
                 .trunc()
@@ -1254,8 +1288,7 @@ impl View {
             }
             if t.copy_status().is_some() {
                 t.scroll(Scroll::Delta(lines));
-            } else if mode.intersects(TermMode::MOUSE_MODE) && !m.shift {
-                let (col, row, _) = s.cell(x, y);
+            } else if let Some((col, row)) = program {
                 let bytes = mouse_bytes(
                     mode,
                     if horizontal {
@@ -1265,8 +1298,8 @@ impl View {
                     } else {
                         65
                     },
-                    col.min(t.size.columns - 1),
-                    row.min(t.size.rows - 1),
+                    col,
+                    row,
                     false,
                     m,
                 );
