@@ -469,6 +469,7 @@ pub struct Paint<'a> {
     pub cx: &'a mut App,
     pub fonts: &'a Fonts,
     pub theme: Theme,
+    pub window_radius: f32,
     pub alpha: f32,
 }
 
@@ -486,6 +487,7 @@ impl Paint<'_> {
                 cx: self.cx,
                 fonts: self.fonts,
                 theme: self.theme,
+                window_radius: self.window_radius,
                 alpha: self.alpha,
             });
         });
@@ -495,31 +497,67 @@ impl Paint<'_> {
         self.panel(r, radius, color, None);
     }
 
-    pub fn panel(&mut self, r: Rect, radius: f32, color: u32, border: Option<u32>) {
+    pub fn panel(
+        &mut self,
+        r: Rect,
+        radius: impl Into<gpui::Corners<Pixels>>,
+        color: u32,
+        border: Option<u32>,
+    ) {
         if r.w < 0.5 || r.h < 0.5 || self.alpha < 0.001 {
             return;
         }
+        let limit = px(r.w.min(r.h) * 0.5);
         let mut q = fill(bounds(r), ink(color, self.alpha))
-            .corner_radii(px(radius.min(r.w.min(r.h) * 0.5)));
+            .corner_radii(radius.into().map(|&x| x.clamp(px(0.), limit)));
         if let Some(c) = border {
             q = q.border_widths(px(1.)).border_color(ink(c, self.alpha));
         }
         self.window.paint_quad(q);
     }
 
-    pub fn highlight(&mut self, r: Rect, radius: f32, color: u32) {
+    pub fn highlight(&mut self, r: Rect, radius: f32, color: u32, opacity: f32) {
         if r.w < 1. || r.h < 1. {
             return;
         }
         self.window.paint_quad(
-            fill(bounds(r), ink(color, 0.065 * self.alpha))
+            fill(bounds(r), ink(color, opacity * self.alpha))
                 .corner_radii(px(radius.min(r.w.min(r.h) * 0.5)))
                 .border_widths(px(1.))
                 .border_color(ink(color, self.alpha)),
         );
     }
 
+    /// Draw the border and the shadow of an overlay with one silhouette.
+    pub fn popup(&mut self, r: Rect, radius: f32, blur: f32, strength: f32) {
+        self.shadow(r, radius, blur, strength);
+        self.panel(r, radius, self.theme.panel(), Some(self.theme.ink(0.17)));
+    }
+
+    /// Soften a clipped row as it scrolls past the header or footer. Limit
+    /// each fade to the amount cut off so a whole row always stays crisp.
+    pub fn scroll_edges(&mut self, r: Rect, color: u32, above: f32, below: f32) {
+        let limit = 18_f32.min(r.h * 0.2);
+        let (top, bottom) = (above.min(limit), below.min(limit));
+        for (h, y, angle) in [(top, r.y, 180.), (bottom, r.bottom() - bottom, 0.)] {
+            if h < 0.5 {
+                continue;
+            }
+            let fade = gpui::linear_gradient(
+                angle,
+                gpui::linear_color_stop(ink(color, self.alpha), 0.2),
+                gpui::linear_color_stop(ink(color, 0.), 1.),
+            );
+            self.window
+                .paint_quad(fill(bounds(Rect::new(r.x, y, r.w, h)), fade));
+        }
+    }
+
     pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32, strength: f32) {
+        if r.w < 0.5 || r.h < 0.5 || self.alpha < 0.001 {
+            return;
+        }
+        let radius = radius.clamp(0., r.w.min(r.h) * 0.5);
         // On light surfaces a broad dark shadow obscures nearby text.
         let (blur, strength, offset) = if crate::theme::dark(self.theme.background) {
             (blur, strength, 0.43)
@@ -577,13 +615,13 @@ impl Paint<'_> {
             Mark::Quiet => {}
             Mark::Running => self.round(
                 Rect::new(left, top, 14., 1.),
-                0.,
+                0.5,
                 self.theme.secondary(0.55),
             ),
             Mark::Ready => self.round(Rect::new(left, top, 14., 2.), 1., self.theme.accent),
             Mark::Failed => {
                 for dx in [0., 8.] {
-                    self.round(Rect::new(left + dx, top, 6., 2.), 0., self.theme.ansi[1]);
+                    self.round(Rect::new(left + dx, top, 6., 2.), 1., self.theme.ansi[1]);
                 }
             }
         }
@@ -778,6 +816,7 @@ impl Paint<'_> {
                 cx: self.cx,
                 fonts: self.fonts,
                 theme: self.theme,
+                window_radius: self.window_radius,
                 alpha: self.alpha,
             });
         });

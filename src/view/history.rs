@@ -623,17 +623,16 @@ impl View {
         self.hit(Target::Menu, r);
         if all {
             p.alpha = pose.alpha * 0.31;
-            p.round(self.size, 0., 0x020409);
+            p.round(self.size, p.window_radius, 0x020409);
         }
         p.alpha = pose.alpha;
         if all {
-            p.shadow(r, 9., 22., 0.32);
-            p.panel(r, 9., t.panel(), Some(t.ink(0.16)));
+            p.popup(r, radius::PANEL, 22., 0.32);
         } else {
             if self.single.is_none() && self.mode == Mode::Tabs && !stacked {
                 self.find_title(desk, p, r.x);
             }
-            p.panel(r, 6., t.panel(), Some(t.ink(0.17)));
+            p.panel(r, radius::CONTROL, t.panel(), Some(t.ink(0.17)));
         }
         let row = Rect::new(r.x + 8., r.y, r.w - 16., field_h);
         let tools = if stacked {
@@ -657,7 +656,7 @@ impl View {
             if on || view.hover == Some(target) {
                 p.round(
                     b,
-                    5.,
+                    radius::SMALL,
                     if on {
                         mix(t.panel(), t.accent, 0.17)
                     } else {
@@ -737,8 +736,7 @@ impl View {
                 let rect =
                     Rect::new(x, tools.bottom() + 6., w, 32.).clamp_inside(self.size.inset(6.));
                 self.hit(Target::Menu, rect);
-                p.shadow(rect, 6., 14., 0.24);
-                p.panel(rect, 6., t.panel(), Some(t.ink(0.14)));
+                p.popup(rect, radius::CONTROL, 14., 0.24);
                 Rect::new(rect.x + 10., rect.y, rect.w - 20., rect.h)
             };
             if closed {
@@ -753,7 +751,7 @@ impl View {
                 p.text(message, error, 12., W::MEDIUM, t.ansi[1]);
             }
         } else if all {
-            p.round(Rect::new(r.x, y - 2., r.w, 1.), 0., t.ink(0.11));
+            p.round(Rect::new(r.x + 13., y - 2., r.w - 26., 1.), 0., t.ink(0.11));
             if results == 0 {
                 let hint = if self.history.pending() {
                     "Searching scrollback…".into()
@@ -781,7 +779,7 @@ impl View {
                 let hi = self.motion.rect(Key::Choice, goal, goal, 105.);
                 let address_w = p.number_width(desk.layout.address_digits()).max(28.);
                 p.clip(r.inset(2.), |p| {
-                    p.round(hi, 5., mix(t.panel(), t.accent, 0.15));
+                    p.round(hi, radius::CONTROL, mix(t.panel(), t.accent, 0.15));
                     let mut group = None;
                     for i in start..start + count {
                         let Some((id, _, hit)) = self.history.found.at(i) else {

@@ -353,8 +353,13 @@ impl View {
     pub(super) fn draw_preferences(&mut self, desk: &Workspace, p: &mut Paint) {
         let t = p.theme;
         let area = self.size;
-        let width = area.w.min(410.);
-        let full = Rect::new(area.right() - width, area.y, width, area.h);
+        let frame = area.inset(if area.w >= 460. && area.h > 440. {
+            12.
+        } else {
+            6.
+        });
+        let width = frame.w.min(410.);
+        let full = Rect::new(frame.right() - width, frame.y, width, frame.h);
         let entry = self.motion.animate(
             Key::Menu,
             Pose::new(full.offset(35., 0.), 0., 1.),
@@ -365,11 +370,10 @@ impl View {
         p.alpha = entry.alpha;
         self.hit(Target::Dismiss, area);
         self.hit(Target::Menu, r);
-        p.shadow(r, 0., 24., 0.32);
+        p.shadow(r, radius::FLOAT, 26., 0.34);
         let base = mix(t.background, t.foreground, 0.024);
-        p.round(r, 0., base);
         let rule = t.ink(0.125);
-        p.round(Rect::new(r.x, r.y, 1., r.h), 0., rule);
+        p.panel(r, radius::FLOAT, base, Some(t.ink(0.16)));
         let header = if area.h > 365. { 60. } else { 40. };
         let footer = if area.h > 365. { 66. } else { 48. };
         p.text(
@@ -401,7 +405,7 @@ impl View {
         let content = Rect::new(
             r.x + 1.,
             r.y + header,
-            r.w - 1.,
+            r.w - 2.,
             r.h - header - footer - note_height,
         );
         let row = if area.h >= 740. { 40. } else { 36. };
@@ -428,7 +432,7 @@ impl View {
             state.offset = state
                 .offset
                 .min((y - section).max(0.))
-                .max(y + row + 4. - content.h);
+                .max(y + row + 12. - content.h);
             state.reveal = false;
         }
         state.offset = state.offset.clamp(0., max_offset);
@@ -444,7 +448,7 @@ impl View {
         let selected = slot(self.choice);
         let highlight = self.motion.rect(Key::Choice, selected, selected, 110.);
         p.clip(content, |p| {
-            p.round(highlight, 6., mix(base, t.accent, 0.09));
+            p.round(highlight, radius::CONTROL, mix(base, t.accent, 0.09));
             for (i, label) in sections {
                 let a = slot(i);
                 let area = Rect::new(a.x + 11., a.y - section, a.w - 22., section);
@@ -463,7 +467,7 @@ impl View {
                 }
                 let hot = matches!(self.hover,Some(Target::Preference(k,_)) if k==i);
                 if hot && i != self.choice {
-                    p.round(a, 6., t.raised());
+                    p.round(a, radius::CONTROL, t.raised());
                 }
                 let active = i == self.choice || hot;
                 let style = if active { W::MEDIUM } else { W::NORMAL };
@@ -534,12 +538,12 @@ impl View {
                             strip.h - 4.,
                         )
                     };
-                    p.round(strip, 6., mix(base, t.foreground, 0.065));
+                    p.round(strip, radius::SMALL, mix(base, t.foreground, 0.065));
                     let goal = piece(index);
                     let marker = self.motion.rect(Key::Segment(i), goal, goal, 130.);
                     p.panel(
                         marker,
-                        4.5,
+                        radius::KEY,
                         mix(base, t.foreground, 0.145),
                         Some(t.ink(0.17)),
                     );
@@ -574,7 +578,7 @@ impl View {
                         for (j, &color) in t.ansi[1..=6].iter().enumerate() {
                             p.round(
                                 Rect::new(rect.x - 85. + j as f32 * 12., a.cy() - 5., 10., 10.),
-                                2.5,
+                                5.,
                                 color,
                             );
                         }
@@ -598,7 +602,7 @@ impl View {
                         W::MEDIUM,
                         value_color,
                     );
-                    p.round(step, 5., mix(base, t.foreground, 0.067));
+                    p.round(step, radius::SMALL, mix(base, t.foreground, 0.067));
                     p.round(
                         Rect::new(step.cx(), step.y + 5., 1., step.h - 10.),
                         0.,
@@ -608,7 +612,7 @@ impl View {
                         let b = Rect::new(x, step.y, 28., 24.);
                         let target = Target::Preference(i, delta);
                         if self.hover == Some(target) {
-                            p.round(b, 5., mix(base, t.foreground, 0.14));
+                            p.round(b, radius::SMALL, mix(base, t.foreground, 0.14));
                         }
                         let color = t.ink(0.78);
                         p.round(b.center(10., 1.4), 1., color);
@@ -620,6 +624,7 @@ impl View {
                 }
             }
             if max_offset > 0. {
+                p.scroll_edges(content, base, offset, max_offset - offset);
                 let h = (content.h * content.h / (content.h + max_offset)).max(17.);
                 let y = content.y + (content.h - h) * offset / max_offset;
                 p.round(Rect::new(content.right() - 5., y, 3., h), 1.5, t.ink(0.26));
@@ -627,7 +632,7 @@ impl View {
         });
         let bottom = r.bottom() - footer;
         p.round(
-            Rect::new(r.x + 1., bottom - note_height, r.w - 1., 1.),
+            Rect::new(r.x + 21., bottom - note_height, r.w - 42., 1.),
             0.,
             rule,
         );
@@ -639,12 +644,12 @@ impl View {
             return;
         }
         if self.hover == Some(Target::Cancel) {
-            p.round(cancel, 6., t.raised());
+            p.round(cancel, radius::CONTROL, t.raised());
         }
         p.centered(cancel, "Cancel", 13., W::MEDIUM, t.text());
         p.round(
             save,
-            6.,
+            radius::CONTROL,
             if self.hover == Some(Target::Confirm) {
                 mix(t.accent, t.text(), 0.11)
             } else {

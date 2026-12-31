@@ -94,7 +94,11 @@ impl View {
             FontWeight::MEDIUM,
             t.text(),
         );
-        p.round(cancel, 7., t.ink(if hot { 0.16 } else { 0.09 }));
+        p.round(
+            cancel,
+            radius::CONTROL,
+            t.ink(if hot { 0.16 } else { 0.09 }),
+        );
         p.centered(cancel, "Cancel", 13., FontWeight::MEDIUM, t.text());
         self.hit(Target::Cancel, cancel);
     }

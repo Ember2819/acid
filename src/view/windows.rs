@@ -76,6 +76,13 @@ fn open_reserved(
         ))),
         window_min_size: Some(size(px(320.), px(200.))),
         window_decorations: Some(WindowDecorations::Client),
+        // Only the cut-out corners of a Wayland pop-out are transparent.
+        // Keep the terminal itself opaque, including on uncomposited X11.
+        window_background: if floating && cx.compositor_name() == "Wayland" {
+            gpui::WindowBackgroundAppearance::Transparent
+        } else {
+            gpui::WindowBackgroundAppearance::Opaque
+        },
         kind: if floating {
             WindowKind::Floating
         } else {

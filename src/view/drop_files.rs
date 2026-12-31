@@ -117,20 +117,20 @@ impl View {
         };
         let r = target.bounds.inset(2.);
         let t = p.theme;
-        let radius = if matches!(self.mode, Mode::Tabs) {
-            3.
-        } else {
-            6.
+        let outer = match self.mode {
+            _ if self.single.is_some() => p.window_radius,
+            Mode::Lift(..) => radius::FLOAT,
+            Mode::Grid(_) => radius::TILE,
+            Mode::Tabs => radius::PANE,
         };
-        p.highlight(r, radius, t.accent);
+        p.highlight(r, (outer - 2.).max(0.), t.accent, 0.065);
         if r.h >= 54. && r.w >= 115. {
             let label = "Insert file paths";
             let w = (p.measure(label, 12., W::MEDIUM) + 26.)
                 .ceil()
                 .min(r.w - 16.);
             let mark = Rect::new(r.cx() - w / 2., r.bottom() - 40., w, 28.).rounded();
-            p.shadow(mark, 6., 7., 0.12);
-            p.panel(mark, 6., t.panel(), Some(t.ink(0.15)));
+            p.popup(mark, radius::CONTROL, 7., 0.12);
             p.centered(mark.inset(4.), label, 12., W::MEDIUM, t.text());
         }
     }

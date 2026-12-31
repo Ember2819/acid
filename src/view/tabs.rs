@@ -8,6 +8,27 @@ use gpui::FontWeight as W;
 
 const ARROW: f32 = 24.;
 
+/// Keep the entire slot clickable up to the window edge. Only the fill is
+/// inset, so the moving highlight and hover have identical silhouettes.
+fn tab_face(slot: Rect) -> Rect {
+    if slot.h <= 34. {
+        slot
+    } else {
+        slot.center(slot.w - 6., 34.)
+    }
+}
+
+fn selected_tab(p: &mut Paint, slot: Rect) {
+    let t = p.theme;
+    let face = tab_face(slot);
+    let color = if crate::theme::dark(t.background) {
+        mix(t.base(), t.foreground, 0.115)
+    } else {
+        mix(t.background, 0xffffff, 0.8)
+    };
+    p.round(face, radius::CONTROL, color);
+}
+
 /// Keep layout and hit testing on the same moving rail. Previews paint after
 /// the terminal so opening them never moves the text underneath the pointer.
 pub(super) struct PreviewStrip {
@@ -101,11 +122,11 @@ impl View {
         }
         frame = frame.clamp_inside(self.size);
         let t = p.theme;
-        let box_ = frame.inset(2.);
-        p.shadow(box_, 6., 12., 0.30);
+        let box_ = tab_face(frame);
+        p.shadow(box_, radius::CONTROL, 12., 0.30);
         p.panel(
             box_,
-            6.,
+            radius::CONTROL,
             t.panel(),
             Some(if tear { t.accent } else { t.ink(0.19) }),
         );
@@ -299,8 +320,7 @@ impl View {
             Rect::new(8., bar.cy() - 16., start - 16., 32.),
             !compact,
         );
-        let x = start - 1.;
-        p.round(Rect::new(x, bar.cy() - 9., 1., 18.), 0., p.theme.ink(0.14));
+
         let y = bar.cy() - 16.;
         let tools = [
             (Action::Overview, Icon::Grid),
@@ -385,7 +405,7 @@ impl View {
             17.,
         );
         // Both highlight and tabs are animated in track coordinates. Translating
-        // them by the same scroll offset keeps the active line under its label.
+        // them by the same scroll offset keeps the highlight behind its label.
         // The rail itself fades in after the overview. Only a new tab slides.
         let enter = if self.motion.has(Key::Highlight) {
             8.
@@ -399,12 +419,7 @@ impl View {
             .offset(left, track.y)
             .rounded();
         p.clip(track, |p| {
-            p.round(hi, 0., p.theme.background);
-            p.round(
-                Rect::new(hi.x, hi.bottom() - 2., hi.w, 2.),
-                0.,
-                p.theme.accent,
-            );
+            selected_tab(p, hi);
             for (i, tab) in desk.layout.tabs.iter().enumerate() {
                 let dest = Rect::new(i as f32 * w, 0., w, track.h);
                 // Reorder by logical slots, not by last frame's moving labels.
@@ -424,11 +439,11 @@ impl View {
                     continue;
                 }
                 let active = index == i;
-                if i > 0 && !active && i != index + 1 {
+                if i > 0 && !active && i != index + 1 && (slot.x - hi.cx()).abs() > hi.w * 0.5 {
                     p.round(
-                        Rect::new(slot.x, slot.cy() - 7., 1., 14.),
-                        0.,
-                        p.theme.ink(0.11),
+                        Rect::new(slot.x, slot.cy() - 6., 1., 12.),
+                        0.5,
+                        p.theme.ink(0.085),
                     );
                 }
                 self.draw_tab(tab, slot, visible, active, desk, p);
@@ -461,23 +476,19 @@ impl View {
         if expanded < 1. {
             return;
         }
-        let backdrop = Rect::new(0., track.bottom(), self.size.w, expanded);
-        // The whole overlay intercepts clicks, including the margins between
-        // thumbnails and the unused portion of a short row.
-        self.hit(Target::Strip, backdrop);
-        if let Some((anchor, _)) = self.tab_hint.as_mut() {
-            anchor.h = anchor.h.max(backdrop.bottom() - anchor.y);
-        }
-        p.clip(Rect::new(0., backdrop.y, backdrop.w, expanded + 26.), |p| {
-            p.shadow(backdrop, 0., 12., 0.20 * progress);
-        });
-        p.round(backdrop, 0., p.theme.base());
-        p.round(
-            Rect::new(0., backdrop.bottom() - 1., backdrop.w, 1.),
-            0.,
-            p.theme.ink(0.13),
-        );
+        // Anchor the tray to the visible tabs. Slide a full-size panel out
+        // from the rail so the curves follow the thumbnails as it opens.
         let strip = Rect::new(track.x, track.bottom(), track.w, expanded);
+        let tray = Rect::new(track.x - 5., strip.bottom() - height, track.w + 10., height);
+        let below = Rect::new(0., track.bottom(), self.size.w, height + 32.);
+        self.hit(Target::Strip, tray.intersect(below));
+        if let Some((anchor, _)) = self.tab_hint.as_mut() {
+            anchor.h = anchor.h.max(strip.bottom() - anchor.y);
+        }
+        p.clip(below, |p| {
+            p.shadow(tray, radius::PANEL, 13., 0.24 * progress);
+            p.panel(tray, radius::PANEL, p.theme.base(), Some(p.theme.ink(0.14)));
+        });
         p.clip(strip, |p| {
             p.alpha *= progress;
             let mut parts = Vec::new();
@@ -505,7 +516,7 @@ impl View {
                 } else {
                     p.theme.ink(0.12)
                 };
-                p.panel(r, 5., p.theme.background, Some(line));
+                p.panel(r, radius::CONTROL, p.theme.background, Some(line));
                 self.hit(Target::Preview(tab.id), visible);
                 parts.clear();
                 dividers.clear();
@@ -608,8 +619,8 @@ impl View {
                 .motion
                 .rect(Key::SideHighlight, hi, hi, 192.)
                 .offset(items.x, items.y - off);
-            p.round(hi, 6., p.theme.raised());
-            p.round(Rect::new(hi.x, hi.cy() - 8., 2., 16.), 1., p.theme.accent);
+            selected_tab(p, hi);
+            let (mut above, mut below) = (0_f32, 0_f32);
             for (i, tab) in desk.layout.tabs.iter().enumerate() {
                 let slot = Rect::new(0., item_h * i as f32, items.w, 34.);
                 if in_use {
@@ -626,8 +637,11 @@ impl View {
                 {
                     continue;
                 }
+                above = above.max(items.y - r.y);
+                below = below.max(r.bottom() - items.bottom());
                 self.draw_tab(tab, r, visible, i == desk.layout.index, desk, p);
             }
+            p.scroll_edges(items, p.theme.base(), above, below);
         });
     }
 
@@ -638,7 +652,7 @@ impl View {
             Action::Switch
         });
         if self.hover == Some(target) {
-            p.round(r, 6., p.theme.raised());
+            p.round(r, radius::CONTROL, p.theme.raised());
         }
         self.hit(target, r);
         if full {
@@ -671,7 +685,14 @@ impl View {
             .value(Key::Hover(tab.id), over as u8 as f32, 114.);
         if !active && hover > 0.01 {
             let t = p.theme;
-            p.round(r.inset(4.), 5., mix(t.base(), t.foreground, 0.06 * hover));
+            let alpha = p.alpha;
+            p.alpha *= hover;
+            p.round(
+                tab_face(r),
+                radius::CONTROL,
+                mix(t.base(), t.foreground, 0.055),
+            );
+            p.alpha = alpha;
         }
         let info = desk.tab_caption(tab.active);
         let ids = tab.tree.ids();
@@ -683,7 +704,7 @@ impl View {
         } else {
             Mark::Quiet
         };
-        let inset = if r.w < 125. { 6. } else { 11. };
+        let inset = if r.w < 125. { 9. } else { 13. };
         let index = Rect::new(
             r.x + inset,
             r.y,
@@ -706,7 +727,7 @@ impl View {
         if show_more {
             let b = Rect::new(r.right() - 30., r.cy() - 11., 23., 22.);
             if self.hover == Some(Target::TabMenu(tab.id)) {
-                p.round(b, 5., p.theme.ink(0.16));
+                p.round(b, radius::KEY, p.theme.ink(0.16));
             }
             // Leave a single ellipsis on a shortened title. The same
             // chevron as the session name opens the tab's menu.
@@ -736,7 +757,7 @@ impl View {
                 } else {
                     p.theme.ink(0.45)
                 };
-                p.round(Rect::new(end, r.cy() - h * 0.5, w, h), 1., c);
+                p.round(Rect::new(end, r.cy() - h * 0.5, w, h), w * 0.5, c);
                 end -= 2. + fan * 2.;
             }
             end -= 5.;
@@ -750,7 +771,7 @@ impl View {
         let c = if active || over {
             p.theme.text()
         } else {
-            p.theme.ink(0.84)
+            p.theme.secondary(0.76)
         };
         let weight = if active { W::SEMIBOLD } else { W::MEDIUM };
         let shortened = p.tab_label(title, &info.title, weight, c);
@@ -763,6 +784,17 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_stays_centered_on_the_tab_in_both_orientations() {
+        let row = Rect::new(100., 0., 132., draw::BAR);
+        let face = tab_face(row);
+        assert_eq!((face.cx(), face.cy()), (row.cx(), row.cy()));
+        assert!(face.x > row.x && face.y > row.y);
+        let side = Rect::new(8., 53., 202., 34.);
+        assert_eq!(tab_face(side), side);
+        assert_eq!(face.h, side.h);
+    }
 
     fn drag(vertical: bool, start: (f32, f32)) -> TabDrag {
         TabDrag {

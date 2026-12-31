@@ -593,8 +593,7 @@ impl View {
         if menu.action_target_gone(desk) {
             let r = area.center(300., 58.).clamp_inside(area);
             self.hit(Target::Dismiss, self.size);
-            p.shadow(r, 9., 22., 0.32);
-            p.panel(r, 9., t.panel(), Some(t.ink(0.16)));
+            p.popup(r, radius::PANEL, 22., 0.32);
             p.text(
                 Rect::new(r.x + 18., r.y, r.w - 98., r.h),
                 "Terminal closed",
@@ -604,7 +603,7 @@ impl View {
             );
             let done = Rect::new(r.right() - 76., r.y + 13., 62., 32.);
             let hot = self.hover == Some(Target::Confirm);
-            p.round(done, 7., t.ink(if hot { 0.18 } else { 0.10 }));
+            p.round(done, radius::CONTROL, t.ink(if hot { 0.18 } else { 0.10 }));
             p.centered(done, "Done", 13., W::MEDIUM, t.text());
             self.hit(Target::Confirm, done);
             return;
@@ -692,11 +691,10 @@ impl View {
                 | Menu::ReplaceLayout(_)
         ) {
             p.alpha = pose.alpha * 0.29;
-            p.round(self.size, 0., 0x030409);
+            p.round(self.size, p.window_radius, 0x030409);
         }
         p.alpha = pose.alpha;
-        p.shadow(r, 10., 24., 0.35);
-        p.panel(r, 10., t.panel(), Some(t.ink(0.17)));
+        p.popup(r, radius::PANEL, 24., 0.35);
         match menu {
             Menu::Record => self.draw_recorder(p, r),
             Menu::Rename(_) | Menu::SaveLayout => {
@@ -718,7 +716,7 @@ impl View {
                     t.text(),
                 );
                 let field = Rect::new(r.x + 13., r.y + 48., r.w - 26., 41.);
-                p.panel(field, 9., t.background, Some(t.accent));
+                p.panel(field, radius::PANE, t.background, Some(t.accent));
                 self.ime.field = Some(self.edit.draw(
                     p,
                     Rect::new(field.x + 12., field.y, field.w - 48., field.h),
@@ -792,7 +790,7 @@ impl View {
                 let cancel = Rect::new(yes.x - 99., yes.y, 89., 34.);
                 p.round(
                     yes,
-                    9.,
+                    radius::CONTROL,
                     if self.hover == Some(Target::Confirm) {
                         0xd34450
                     } else {
@@ -802,7 +800,7 @@ impl View {
                 p.centered(yes, btn, 13., W::SEMIBOLD, 0xffffff);
                 p.round(
                     cancel,
-                    9.,
+                    radius::CONTROL,
                     t.ink(if self.hover == Some(Target::Cancel) {
                         0.19
                     } else {
@@ -823,16 +821,20 @@ impl View {
                     self.draw_opening(p, Rect::new(r.x + 8., r.y + 8., r.w - 16., 38.));
                 } else if !anchored {
                     let field = Rect::new(r.x + 8., r.y + 1., r.w - 16., 45.);
-                    // The panel is the field. One rule separates the query from
-                    // its results, which start on the same left edge.
+                    p.icon(
+                        Icon::Search,
+                        Rect::new(field.x + 6., field.y, 22., field.h),
+                        16.,
+                        t.secondary(0.68),
+                    );
                     p.round(
-                        Rect::new(r.x + 1., field.bottom(), r.w - 2., 1.),
+                        Rect::new(field.x + 5., field.bottom(), field.w - 10., 1.),
                         0.,
-                        t.ink(0.14),
+                        t.ink(0.13),
                     );
                     self.ime.field = Some(self.edit.draw(
                         p,
-                        Rect::new(field.x + 11., field.y, field.w - 22., field.h),
+                        Rect::new(field.x + 36., field.y, field.w - 47., field.h),
                         match menu {
                             Menu::Shortcuts => "Search keyboard shortcuts…",
                             Menu::Switch => "Go to terminal…",
@@ -876,7 +878,11 @@ impl View {
                         } else {
                             0.17
                         };
-                        p.round(hi, 5., crate::theme::mix(t.panel(), t.accent, amount));
+                        p.round(
+                            hi,
+                            radius::CONTROL,
+                            crate::theme::mix(t.panel(), t.accent, amount),
+                        );
                     }
                     let number_w = p.number_width(desk.layout.address_digits()).max(26.);
                     for (i, item) in items.iter().enumerate().skip(start).take(n) {
@@ -905,7 +911,7 @@ impl View {
                             Rect::new(b.right() - key_w - 17., b.y + 4., key_w + 14., b.h - 8.);
                         let key_hot = editable && self.hover == Some(edit);
                         if key_hot {
-                            p.round(key_pad, 4., t.raised());
+                            p.round(key_pad, radius::SMALL, t.raised());
                         }
                         p.text(
                             Rect::new(b.right() - key_w - 10., b.y, key_w, b.h),
@@ -954,7 +960,6 @@ impl View {
                             );
                         } else {
                             // Right-click menus have a small, stable set of actions.
-                            // In the searchable list the names line up with the query.
                             let inset = if anchored {
                                 p.icon(item.icon, Rect::new(b.x + 5., b.y, 26., b.h), 16., muted);
                                 35.

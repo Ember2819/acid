@@ -113,8 +113,7 @@ impl View {
             self.size.bottom() - 40.
         };
         let box_ = Rect::new(self.size.x + 12., y, width, 30.);
-        p.shadow(box_, 6., 10., 0.25);
-        p.panel(box_, 6., p.theme.panel(), Some(p.theme.ink(0.18)));
+        p.popup(box_, radius::CONTROL, 10., 0.25);
         let mut label = box_.inset(10.);
         p.text(label, &host, 12., W::SEMIBOLD, p.theme.text());
         label.x += host_w;

@@ -10,7 +10,6 @@ use alacritty_terminal::vte::ansi::NamedColor;
 use gpui::FontWeight as W;
 
 pub(super) const BAR: f32 = 44.;
-const RADIUS: f32 = 8.;
 const SIDEBAR: f32 = 218.;
 
 pub(super) fn sidebar_width(area: Rect) -> f32 {
@@ -24,6 +23,7 @@ struct Frame<'a> {
     target: Rect,
     detail: f32,
     full: bool,
+    elevation: f32,
     ms: f32,
     shared_folder: Option<&'a str>,
 }
@@ -162,7 +162,6 @@ impl View {
         if let Some(theme) = self.preview_palette() {
             p.theme = desk.settings.styled(theme);
         }
-        p.round(area, 0., p.theme.base());
         if let Some(id) = self.single {
             self.draw_pane(
                 Frame {
@@ -171,6 +170,7 @@ impl View {
                     target: area,
                     detail: 1.,
                     full: true,
+                    elevation: 0.,
                     ms: 0.,
                     shared_folder: None,
                 },
@@ -178,6 +178,7 @@ impl View {
                 p,
             );
         } else {
+            p.round(area, 0., p.theme.base());
             desk.visible.clear();
             desk.begin_previews(p.window.scale_factor());
             self.draw_workspace(area, desk, p, filtered);
@@ -200,7 +201,7 @@ impl View {
         {
             let r = area.center((area.w - 28.).min(540.), 40.);
             let r = Rect::new(r.x, area.bottom() - 60., r.w, r.h);
-            p.panel(r, 11., p.theme.panel(), Some(p.theme.ansi[1]));
+            p.panel(r, radius::TILE, p.theme.panel(), Some(p.theme.ansi[1]));
             p.centered(r.inset(6.), message, 13., W::MEDIUM, p.theme.text());
             self.hit(Target::Alert, r);
         }
@@ -212,8 +213,7 @@ impl View {
                 let t = self.motion.value(Key::Alerts, 1., 180.);
                 let r = r.offset(0., (1. - t) * 8.);
                 p.alpha = t;
-                p.shadow(r, 17., 9., 0.22);
-                p.panel(r, 17., p.theme.panel(), Some(p.theme.ink(0.18)));
+                p.popup(r, r.h * 0.5, 9., 0.22);
                 p.centered(r, message, 13., W::MEDIUM, p.theme.text());
                 p.alpha = 1.;
             } else {
@@ -241,8 +241,7 @@ impl View {
             (width + keys + 52., 38.)
         };
         let r = Rect::new(area.cx() - w * 0.5, area.bottom() - h - 20., w, h);
-        p.shadow(r, 18., 10., 0.2);
-        p.panel(r, 10., p.theme.panel(), Some(p.theme.ink(0.18)));
+        p.popup(r, radius::TILE, 10., 0.2);
         let (title_box, hint_box) = if stack {
             (
                 Rect::new(r.x + 12., r.y + 9., r.w - 24., 20.),
@@ -407,6 +406,7 @@ impl View {
                             target: pose.rect,
                             detail: pose.detail,
                             full: false,
+                            elevation: 0.,
                             ms: 0.,
                             shared_folder: None,
                         },
@@ -504,9 +504,6 @@ impl View {
             }
             p.alpha = pose.alpha;
             let r = pose.rect.snapped(p.window.scale_factor());
-            if amount > 0. {
-                p.shadow(r, RADIUS, 32., 0.55 * shade * elevation);
-            }
             let hit_count = self.hits.len();
             self.draw_pane(
                 Frame {
@@ -515,6 +512,7 @@ impl View {
                     target,
                     detail: pose.detail,
                     full,
+                    elevation: shade * elevation,
                     ms,
                     shared_folder: if full {
                         split_folder.as_deref()
@@ -684,6 +682,7 @@ impl View {
             target,
             detail,
             full,
+            elevation,
             ms,
             shared_folder,
         } = frame;
@@ -710,7 +709,13 @@ impl View {
         } else {
             HEADER
         };
-        let outer = if lift { RADIUS } else { 0. };
+        let outer = if native {
+            p.window_radius
+        } else if lift {
+            radius::FLOAT
+        } else {
+            radius::PANE
+        };
         let inset = if native || lift {
             (desk.settings.padding as f32).clamp(7., 24.)
         } else if split {
@@ -747,13 +752,15 @@ impl View {
         let cap = (32.0f32).min(r.h * 0.32);
         let head_h = blend(cap, chrome.rect.w);
         let head = Rect::new(r.x, r.y, r.w, head_h);
-        let pad = blend(7., chrome.rect.x).min(r.w * 0.1).round();
-        let top_pad = blend(7., chrome.rect.y).round();
+        let preview_pad = (r.w * 0.027).clamp(5., 10.);
+        let pad = blend(preview_pad, chrome.rect.x).min(r.w * 0.1).round();
+        let top_pad = blend(preview_pad, chrome.rect.y).round();
+        let bottom_pad = blend(preview_pad, 6.).round();
         let mut body = Rect::new(
             r.x + pad,
             head.bottom() + top_pad,
             r.w - 2. * pad,
-            r.h - head_h - top_pad - 6. - chrome.rect.h * detail,
+            r.h - head_h - top_pad - bottom_pad - chrome.rect.h * detail,
         )
         .snapped(p.window.scale_factor());
         let dest = content(target, inset, header, footer);
@@ -800,7 +807,10 @@ impl View {
         // surface travels behind that caption and becomes the window's header.
         let cap_space = (cap * (1. - detail)).round();
         let surface = Rect::new(r.x, r.y + cap_space, r.w, r.h - cap_space);
-        let radius = blend(RADIUS, chrome.detail);
+        // A large workspace can have tiny previews. Leave some straight edge
+        // even on those, and follow the surface as the title moves inside it.
+        let tile = radius::TILE.min(surface.w.min(surface.h) * 0.2);
+        let radius = blend(tile, chrome.detail);
         let line = if !full {
             let emphasis = if selected {
                 0.84
@@ -816,10 +826,18 @@ impl View {
         } else {
             None
         };
+        if elevation > 0.001 {
+            p.shadow(surface, radius, 32., 0.55 * elevation);
+        }
         if !full {
             p.shadow(surface, radius, if hot { 12. } else { 6. }, 0.2);
         }
-        p.panel(surface, radius, bg, line);
+        let corners = if !lift && !native {
+            radius::pane(surface, self.size, radius, pad)
+        } else {
+            radius.into()
+        };
+        p.panel(surface, corners, bg, line);
         let dim = if !full {
             if selected || hot { 1. } else { 0.88 }
         } else if active {
@@ -1112,7 +1130,7 @@ impl View {
         let target = Target::PaneAction(id, action);
         let hot = self.hover == Some(target);
         if hot {
-            p.round(r, 7., p.theme.ink(0.11));
+            p.round(r, radius::SMALL, p.theme.ink(0.11));
         }
         p.icon(
             icon,
@@ -1131,7 +1149,7 @@ impl View {
         let target = Target::Action(action);
         let hot = self.hover == Some(target);
         if hot {
-            p.round(r, 9., p.theme.ink(0.09));
+            p.round(r, radius::CONTROL, p.theme.ink(0.09));
         }
         p.icon(
             icon,
@@ -1214,8 +1232,7 @@ impl View {
         };
         let rect = Rect::new(x, y + (1. - a) * 3., width, 27.).clamp_inside(inset);
         p.alpha = a;
-        p.shadow(rect, 7., 8., 0.28);
-        p.panel(rect, 7., p.theme.panel(), Some(p.theme.ink(0.18)));
+        p.popup(rect, radius::SMALL, 8., 0.28);
         let body = rect.center((rect.w - 18.).max(0.), rect.h);
         p.centered(body, label, 12., W::MEDIUM, p.theme.text());
         p.alpha = 1.;
@@ -1294,8 +1311,7 @@ fn draw_status(
         body.bottom() - 34.
     };
     let r = Rect::new(body.right() - 4. - w, y, w, 30.).rounded();
-    p.shadow(r, 7., 10., 0.13);
-    p.panel(r, 7., theme.panel(), Some(theme.ink(0.16)));
+    p.popup(r, radius::CONTROL, 10., 0.13);
     p.text(
         Rect::new(r.x + 12., y, r.w - 24., r.h),
         label,

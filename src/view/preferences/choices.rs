@@ -234,8 +234,7 @@ impl View {
         );
         let r = pose.rect.rounded();
         p.alpha = pose.alpha;
-        p.shadow(r, 8., 15., 0.38);
-        p.panel(r, 8., t.panel(), Some(t.ink(0.19)));
+        p.popup(r, radius::TILE, 16., 0.36);
         let placeholder = if picker.field == Field::Font {
             "Find a typeface"
         } else {
@@ -252,7 +251,11 @@ impl View {
             Rect::new(r.x + 35., r.y, r.w - 49., head),
             placeholder,
         ));
-        p.round(Rect::new(r.x, r.y + head - 3., r.w, 1.), 0., t.ink(0.1));
+        p.round(
+            Rect::new(r.x + 12., r.y + head - 3., r.w - 24., 1.),
+            0.,
+            t.ink(0.1),
+        );
         let rect = |i| {
             Rect::new(
                 r.x + 6.,
@@ -274,7 +277,7 @@ impl View {
             let highlight = self
                 .motion
                 .rect(Key::OptionsChoice, selected, selected, 95.);
-            p.round(highlight, 5., mix(t.panel(), t.accent, 0.14));
+            p.round(highlight, radius::SMALL, mix(t.panel(), t.accent, 0.14));
             for i in start..start + rows {
                 let index = picker.visible[i];
                 let entry = &picker.entries[index];
@@ -283,11 +286,11 @@ impl View {
                 if let Some(palette) = entry.palette {
                     width -= 126.;
                     let strip = Rect::new(a.right() - 128., a.cy() - 10., 118., 20.);
-                    p.panel(strip, 4., palette.background, Some(t.ink(0.16)));
+                    p.panel(strip, radius::SMALL, palette.background, Some(t.ink(0.16)));
                     for (i, &color) in palette.ansi[1..=6].iter().enumerate() {
                         p.round(
                             Rect::new(strip.x + 8. + i as f32 * 17.5, strip.y + 5., 14., 10.),
-                            2.,
+                            4.,
                             color,
                         );
                     }

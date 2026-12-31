@@ -286,7 +286,7 @@ impl View {
                 let b = Rect::new(x, header.cy() - 11., 22., 22.);
                 let target = Target::LayoutTab(forward);
                 if self.hover == Some(target) {
-                    p.round(b, 4., t.ink(0.13));
+                    p.round(b, radius::KEY, t.ink(0.13));
                 }
                 p.icon(icon, b, 14., t.ink(0.75));
                 self.hits.push(Hit { target, bounds: b });
@@ -327,7 +327,12 @@ impl View {
                         t.ink(if hot { 0.95 } else { 0.7 }),
                     )
                 };
-                p.panel(tile, 5., bg, Some(border));
+                p.panel(
+                    tile,
+                    radius::SMALL.min(tile.w.min(tile.h) * 0.24),
+                    bg,
+                    Some(border),
+                );
                 if tile.w > 34. && tile.h > 23. {
                     p.centered(tile.inset(5.), &pane.folder, 12., W::MEDIUM, fg);
                 }

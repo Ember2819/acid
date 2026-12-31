@@ -11,6 +11,7 @@ mod layout_preview;
 mod links;
 mod menu;
 mod preferences;
+mod radius;
 mod reflow;
 mod restore;
 mod save;
@@ -603,8 +604,17 @@ impl Render for View {
             .overflow_hidden()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down));
+        let window_radius = if self.single.is_some() && cx.compositor_name() == "Wayland" {
+            let radius = radius::window(window, cx);
+            window.set_client_corner_radii(px(radius).into());
+            radius
+        } else {
+            0.
+        };
         if self.starting.is_some() || desk.terms.is_empty() {
-            return root.bg(gpui::rgb(desk.theme.background));
+            return root
+                .bg(gpui::rgb(desk.theme.background))
+                .rounded(px(window_radius));
         }
         let view = cx.entity();
         if !cx.has_active_drag() {
@@ -614,12 +624,10 @@ impl Render for View {
         self.schedule_palette_preview(cx);
         self.refresh_link(window, cx);
         let cursor = self.cursor();
-        let bg = self.workspace.read(cx).theme.base();
         let size = window.viewport_size();
         let area = Rect::new(0., 0., size.width.into(), size.height.into());
         self.schedule_diagram(area, cx);
-        root.bg(gpui::rgb(bg))
-            .cursor(cursor)
+        root.cursor(cursor)
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_any_mouse_down(cx.listener(Self::mouse_down))
@@ -686,6 +694,7 @@ impl Render for View {
                                     cx,
                                     fonts: &fonts,
                                     theme: desk.theme,
+                                    window_radius,
                                     alpha: 1.,
                                 };
                                 this.draw(area, desk, &mut paint);

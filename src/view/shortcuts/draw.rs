@@ -47,7 +47,7 @@ impl View {
             t.ink(0.71)
         };
         let key = Rect::new(strip.right() - 59., strip.cy() - 10., 43., 20.);
-        p.round(key, 4., mix(t.panel(), t.foreground, 0.075));
+        p.round(key, radius::KEY, mix(t.panel(), t.foreground, 0.075));
         p.centered(key, shortcut, 11., W::MEDIUM, color);
         let w = p.measure(label, 12., W::NORMAL).ceil() + 1.;
         p.text(
@@ -91,7 +91,7 @@ impl View {
         let field = Rect::new(x, r.y + 61., width, (r.h - 148.).max(32.));
         p.panel(
             field,
-            7.,
+            radius::CONTROL,
             t.background,
             Some(if ready {
                 mix(t.panel(), t.accent, 0.68)
@@ -168,7 +168,7 @@ impl View {
             (cancel, "Cancel", Target::Cancel, true),
         ] {
             if enabled && (self.hover == Some(action) || chosen == Some(action)) {
-                p.round(button, 6., t.raised());
+                p.round(button, radius::CONTROL, t.raised());
             }
             p.centered(
                 button,
@@ -192,7 +192,7 @@ impl View {
         } else {
             (t.raised(), t.ink(0.55))
         };
-        p.round(save, 6., bg);
+        p.round(save, radius::CONTROL, bg);
         p.centered(save, label, 12.5, W::SEMIBOLD, fg);
     }
 }

@@ -1,7 +1,7 @@
 //! Reorganizing a terminal moves the PTY's identity in the layout tree. A drag
 //! only mutates the tree on release, so cancelling never reparents a process.
 use super::*;
-use crate::{layout::Edge, theme::mix};
+use crate::layout::Edge;
 use gpui::FontWeight;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,28 +102,14 @@ impl View {
         };
         let hint = if let Some((drop, r)) = self.drop_zone(source, x, y, desk) {
             let outline = self.motion.rect(Key::Drop, r, r, 98.).inset(3.);
-            p.alpha = 0.18;
-            p.round(outline, 5., p.theme.accent);
-            p.alpha = 0.9;
-            let frame = gpui::fill(crate::paint::bounds(outline), crate::paint::ink(0, 0.))
-                .border_widths(px(1.))
-                .border_color(crate::paint::ink(p.theme.accent, 0.9))
-                .corner_radii(px(5.));
-            p.window.paint_quad(frame);
+            p.highlight(outline, radius::CONTROL, p.theme.accent, 0.18);
             drop.label()
         } else {
             "Move pane"
         };
         let w = p.measure(hint, 12., FontWeight::MEDIUM) + 22.;
         let r = Rect::new(x + 13., y + 14., w, 29.).clamp_inside(self.size.inset(5.));
-        p.alpha = 1.;
-        p.shadow(r, 6., 10., 0.23);
-        p.panel(
-            r,
-            6.,
-            p.theme.panel(),
-            Some(mix(p.theme.background, p.theme.foreground, 0.24)),
-        );
+        p.popup(r, radius::CONTROL, 10., 0.23);
         p.centered(r, hint, 12., FontWeight::MEDIUM, p.theme.text());
     }
 

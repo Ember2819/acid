@@ -235,24 +235,19 @@ impl View {
                 t.text(),
             );
         }
-        let x = area.x + 26.;
+        // Keep the caret and count fixed while the field fades in around them.
+        let opacity = p.alpha;
+        p.alpha *= progress;
+        p.panel(area, radius::CONTROL, t.background, Some(t.ink(0.16)));
+        p.alpha = opacity;
         p.icon(
             Icon::Search,
-            Rect::new(area.x, bar.y, 20., bar.h),
+            Rect::new(area.x + 9., bar.y, 20., bar.h),
             16.,
             t.secondary(0.70),
         );
-        p.round(
-            Rect::new(
-                area.right() - area.w * progress,
-                bar.bottom() + 1.,
-                area.w * progress,
-                1.,
-            ),
-            0.,
-            t.ink(0.24),
-        );
-        let input = Rect::new(x, bar.y, area.right() - x - label_w - 18., bar.h);
+        let x = area.x + 35.;
+        let input = Rect::new(x, bar.y, area.right() - x - label_w - 24., bar.h);
         let hint = if input.w > 244. {
             "Filter by title, folder or number"
         } else {
@@ -265,7 +260,7 @@ impl View {
             self.hit(Target::Menu, area);
         }
         p.text(
-            Rect::new(area.right() - label_w - 2., bar.y, label_w + 2., bar.h),
+            Rect::new(area.right() - label_w - 12., bar.y, label_w + 2., bar.h),
             &label,
             12.,
             W::MEDIUM,
