@@ -390,7 +390,8 @@ impl Workspace {
             return false;
         };
         let changes = term.take_changes();
-        let command_status = term.exited.filter(|_| term.custom_command);
+        let custom_command = term.custom_command;
+        let command_status = term.exited.filter(|_| custom_command);
         let visible = self.visible.contains(&id) || self.detached.contains_key(&id);
         let mut repaint = changes.bell && term.activity.ring();
         if let Some(title) = changes.title
@@ -421,6 +422,10 @@ impl Workspace {
                 if self.hold_command {
                     return true;
                 }
+            } else if custom_command {
+                // A terminal I/O error can end a pane without a wait status.
+                // A caller must never mistake a lost command for success.
+                self.command_result.set(ExitCode::FAILURE);
             }
             self.close(id, cx);
             return true;
