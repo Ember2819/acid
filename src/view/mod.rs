@@ -238,6 +238,8 @@ struct View {
     modifiers: gpui::Modifiers,
     mouse_cell: Option<(Id, usize, usize)>,
     size: Rect,
+    /// May this window send its geometry to live terminals? See windows::settle.
+    settled: bool,
     hits: Vec<Hit>,
     surfaces: Vec<Surface>,
     dividers: Vec<Divider>,
@@ -290,6 +292,7 @@ impl View {
     fn new(
         workspace: Entity<Workspace>,
         single: Option<Id>,
+        settled: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -357,6 +360,7 @@ impl View {
             modifiers: Default::default(),
             mouse_cell: None,
             size: Rect::default(),
+            settled,
             hits: vec![],
             surfaces: vec![],
             dividers: vec![],

@@ -748,7 +748,7 @@ impl View {
         let metrics = desk.metrics(scale);
         let t = desk.terms.get_mut(&id).unwrap();
         let live = full && !detached;
-        if live && dest.w >= 1. && dest.h >= 1. {
+        if live && self.settled && dest.w >= 1. && dest.h >= 1. {
             let mut size = metrics.fit(dest, scale);
             let mut measure = None;
             if let Some(reflows) = &mut self.reflows

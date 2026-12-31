@@ -1069,6 +1069,43 @@ def detach_and_reopen(desk):
 
 
 @test
+def reattach_preserves_terminal_size(desk):
+    """The foreground job sees the compositor's final size, never the startup geometry."""
+    app = desk.app()
+    [shell] = app.launch()
+    (app.dir / "winch.py").write_text("""
+import os, signal, sys
+with open(sys.argv[1], "a", buffering=1) as log:
+    def record(*_):
+        print(*os.get_terminal_size(0), file=log)
+    signal.signal(signal.SIGWINCH, record)
+    record()
+    while True:
+        signal.pause()
+""")
+    app.run("python3 -I -S $MT_DIR/winch.py $MT_DIR/sizes")
+    app.wait_file("sizes")
+    initial = shell.size()
+    for narrower in (False, True):
+        app.press("ctrl+shift+b")
+        desk.until("the window to close", lambda: not app.windows())
+        if narrower:
+            desk.app(attach_keyboard=False).launch()
+        client = desk.spawn(app.args, log=app.log, env=app.env)
+        desk.until("the second launch to return", lambda: client.poll() is not None)
+        equal(client.returncode, 0, "Exit code of the second launch")
+        app.wait_main()
+        if narrower:
+            desk.until("the tile to shrink", lambda: shell.size()[0] < initial[0] * 0.6)
+        # Catch transient changes even when the final size is the original one.
+        time.sleep(0.45)
+        seen = [tuple(map(int, line.split())) for line in app.file("sizes").splitlines()]
+        equal(seen, [initial, shell.size()] if narrower else [initial], "Sizes received by the job")
+    app.press("ctrl+c")
+    app.expect_shell(shell, where="after reopening in a smaller tile")
+
+
+@test
 def closing_a_busy_terminal_asks(desk):
     """A running program is ended only after confirmation, without its neighbours."""
     app = desk.app("--tabs", "2")

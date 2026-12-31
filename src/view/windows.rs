@@ -75,6 +75,7 @@ fn open_reserved(
         },
         ..Default::default()
     };
+    let first_launch = startup.is_some();
     let owner = workspace.clone();
     let launch_error = Rc::new(Cell::new(None));
     let failed = launch_error.clone();
@@ -102,7 +103,11 @@ fn open_reserved(
             }
             cx.notify();
         });
-        cx.new(|cx| View::new(workspace, pane, window, cx))
+        let view = cx.new(|cx| View::new(workspace, pane, first_launch, window, cx));
+        if !first_launch {
+            settle(view.downgrade(), window, 3);
+        }
+        view
     });
     cx.activate(true);
     cx.spawn(async move |cx| {
@@ -126,6 +131,25 @@ fn open_reserved(
         }
         launch_error.take().map_or(Ok(()), Err)
     })
+}
+
+/// GPUI draws once at the requested size. The compositor can then choose a
+/// different tile and scale after the first buffer. Sway acknowledges that
+/// buffer just before sending the new size, so the third frame sees both.
+///
+/// Avoid telling existing jobs about transient sizes. Editors can permanently
+/// change their split ratios even when the final size is unchanged. Count
+/// display callbacks, since typing can cause extra draws between them.
+fn settle(view: gpui::WeakEntity<View>, window: &Window, frames: u8) {
+    window.on_next_frame(move |window, cx| {
+        let open = view.update(cx, |this, cx| {
+            this.settled = frames == 1;
+            cx.notify();
+        });
+        if frames > 1 && open.is_ok() {
+            settle(view, window, frames - 1);
+        }
+    });
 }
 
 pub(super) fn open_later(
