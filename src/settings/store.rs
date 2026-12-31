@@ -21,6 +21,10 @@ pub fn atomic_update(path: &Path, edit: impl Fn(&str) -> Result<String>) -> Resu
         let target = resolve(path)?;
         let source = read(&target)?;
         let data = edit(&source)?;
+        ensure!(
+            data.len() <= super::MAX_DOCUMENT,
+            "The edited file exceeds 1 MiB"
+        );
         if data == source {
             return Ok(());
         }

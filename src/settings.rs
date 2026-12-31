@@ -91,24 +91,33 @@ impl Default for Settings {
     }
 }
 
-/// A FIFO in the config tree must never hold the UI waiting for a writer.
-pub(crate) fn open_document(path: &Path) -> std::io::Result<fs::File> {
+/// All documents edited by the app must also be readable on the next launch.
+/// Check the open file, then limit the read too in case another writer grows it.
+pub(crate) const MAX_DOCUMENT: usize = 1 << 20;
+
+pub(crate) fn read_document(path: &Path) -> std::io::Result<String> {
+    let too_large = || std::io::Error::new(ErrorKind::InvalidData, "File exceeds 1 MiB");
+    // A FIFO in the config tree must never hold the UI waiting for a writer.
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(std::io::Error::new(
             ErrorKind::InvalidInput,
             "Expected a regular file",
         ));
     }
-    Ok(file)
-}
-
-pub(crate) fn read_document(path: &Path) -> std::io::Result<String> {
+    if meta.len() > MAX_DOCUMENT as u64 {
+        return Err(too_large());
+    }
     let mut text = String::new();
-    open_document(path)?.read_to_string(&mut text)?;
+    file.take(MAX_DOCUMENT as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > MAX_DOCUMENT {
+        return Err(too_large());
+    }
     Ok(text)
 }
 
@@ -277,6 +286,23 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn configuration_reads_and_edits_share_a_size_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("oversize.toml");
+        let text = "#".repeat(MAX_DOCUMENT);
+        fs::write(&path, &text).unwrap();
+        assert_eq!(read_document(&path).unwrap(), text);
+        assert!(atomic_update(&path, |source| Ok(format!("{source}x"))).is_err());
+        assert_eq!(read_document(&path).unwrap(), text);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(MAX_DOCUMENT as u64 + 1).unwrap();
+        assert_eq!(
+            read_document(&path).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+
     #[test]
     fn realistic_inputs_and_limits() {
         let s =

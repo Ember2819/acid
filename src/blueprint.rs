@@ -29,14 +29,14 @@
 
 use crate::{
     layout::{Axis, Id, Layout, Tab, Tree},
-    settings::{Revision, WriteOutcome, atomic_write, open_document},
+    settings::{MAX_DOCUMENT, Revision, WriteOutcome, atomic_write, read_document},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     env, fs,
-    io::{ErrorKind, Read},
+    io::ErrorKind,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
@@ -52,7 +52,6 @@ const MAX_NAME: usize = 48;
 const MAX_TAB_NAME: usize = 512;
 /// Linux's `PATH_MAX`, which includes a terminating NUL.
 const MAX_PATH: usize = 4096;
-const MAX_FILE: usize = 1 << 20;
 
 /// A valid saved layout. Only [`Self::capture`] and [`Self::load`] create one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -262,7 +261,10 @@ impl Blueprint {
         self.check_directories()
             .map_err(|e| anyhow!("Layout not saved · {e}"))?;
         let data = toml::to_string(self)?;
-        ensure!(data.len() <= MAX_FILE, "The layout is too large to save");
+        ensure!(
+            data.len() <= MAX_DOCUMENT,
+            "The layout is too large to save"
+        );
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -274,23 +276,15 @@ impl Blueprint {
 
     fn load_in(dir: &Path, name: &str) -> Result<Self> {
         let path = file(dir, name)?;
-        let read = || -> Result<String> {
-            // Opening a pipe would block.
-            let mut source = String::new();
-            open_document(&path)?
-                .take(MAX_FILE as u64 + 1)
-                .read_to_string(&mut source)?;
-            ensure!(source.len() <= MAX_FILE, "The file is too large");
-            Ok(source)
-        };
-        read().and_then(|source| Self::parse(&source)).map_err(|e| {
-            match e.downcast_ref::<std::io::Error>() {
+        read_document(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|source| Self::parse(&source))
+            .map_err(|e| match e.downcast_ref::<std::io::Error>() {
                 Some(e) if e.kind() == ErrorKind::NotFound => {
                     anyhow!("There is no saved layout named {name}")
                 }
                 _ => anyhow!("Cannot load layout {name} · {e}"),
-            }
-        })
+            })
     }
 }
 
@@ -875,7 +869,7 @@ mod tests {
         let error = |name: &str| Blueprint::load_in(&dir, name).unwrap_err().to_string();
         assert_eq!(error("absent"), "There is no saved layout named absent");
         fs::write(dir.join("binary.toml"), b"\xff\xfe").unwrap();
-        fs::write(dir.join("huge.toml"), "#".repeat(MAX_FILE + 1)).unwrap();
+        fs::write(dir.join("huge.toml"), "#".repeat(MAX_DOCUMENT + 1)).unwrap();
         fs::create_dir(dir.join("folder.toml")).unwrap();
         for name in ["binary", "huge", "folder"] {
             let error = error(name);
