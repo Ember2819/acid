@@ -637,7 +637,7 @@ impl View {
         .clamp_inside(area);
         let pose = self.motion.animate(
             Key::Menu,
-            Pose::new(rect.scaled(0.965).offset(0., -6.), 0., 1.),
+            Pose::new(rect.offset(0., -6.), 0., 1.),
             Pose::new(rect, 1., 1.),
             155.,
         );
@@ -786,21 +786,17 @@ impl View {
                 if self.restoring.as_ref().is_some_and(|pending| pending.slow) {
                     self.draw_opening(p, Rect::new(r.x + 8., r.y + 8., r.w - 16., 38.));
                 } else if !anchored {
-                    let field = Rect::new(r.x + 8., r.y + 8., r.w - 16., 38.);
-                    p.panel(field, 10., t.background, Some(t.ink(0.155)));
-                    p.icon(
-                        if menu == Menu::Shortcuts {
-                            Icon::Keyboard
-                        } else {
-                            Icon::Search
-                        },
-                        Rect::new(field.x + 6., field.y, 27., field.h),
-                        16.,
-                        t.ink(0.68),
+                    let field = Rect::new(r.x + 8., r.y + 1., r.w - 16., 45.);
+                    // The panel is the field. One rule separates the query from
+                    // its results, which start on the same left edge.
+                    p.round(
+                        Rect::new(r.x + 1., field.bottom(), r.w - 2., 1.),
+                        0.,
+                        t.ink(0.14),
                     );
                     self.ime.field = Some(self.edit.draw(
                         p,
-                        Rect::new(field.x + 34., field.y, field.w - 47., field.h),
+                        Rect::new(field.x + 11., field.y, field.w - 22., field.h),
                         match menu {
                             Menu::Shortcuts => "Search keyboard shortcuts…",
                             Menu::Switch => "Go to terminal…",
@@ -839,7 +835,12 @@ impl View {
                         };
                         p.centered(highlight, empty, 13., W::NORMAL, t.ink(0.7));
                     } else {
-                        p.round(hi, 5., crate::theme::mix(t.panel(), t.accent, 0.18));
+                        let amount = if crate::theme::dark(t.panel()) {
+                            0.13
+                        } else {
+                            0.17
+                        };
+                        p.round(hi, 5., crate::theme::mix(t.panel(), t.accent, amount));
                     }
                     let number_w = p.number_width(desk.layout.address_digits()).max(26.);
                     for (i, item) in items.iter().enumerate().skip(start).take(n) {
@@ -915,24 +916,17 @@ impl View {
                                 W::NORMAL,
                                 t.ink(if selected { 0.82 } else { 0.66 }),
                             );
-                        } else if matches!(item.action, Action::ApplyLayout(_) | Action::Session(_))
-                        {
-                            p.text(
-                                Rect::new(b.x + 12., b.y, right - b.x - 12., b.h),
-                                &item.title,
-                                13.5,
-                                W::MEDIUM,
-                                fg,
-                            );
                         } else {
-                            let leading = Rect::new(b.x + 5., b.y, 26., b.h);
-                            if let Action::TabAt(number) = item.action {
-                                p.number(leading, &format!("{number:02}"), muted);
+                            // Right-click menus have a small, stable set of actions.
+                            // In the searchable list the names line up with the query.
+                            let inset = if anchored {
+                                p.icon(item.icon, Rect::new(b.x + 5., b.y, 26., b.h), 16., muted);
+                                35.
                             } else {
-                                p.icon(item.icon, leading, 16., muted);
-                            }
+                                12.
+                            };
                             p.text(
-                                Rect::new(b.x + 35., b.y, right - b.x - 35., b.h),
+                                Rect::new(b.x + inset, b.y, right - b.x - inset, b.h),
                                 &item.title,
                                 13.5,
                                 W::MEDIUM,

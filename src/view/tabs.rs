@@ -253,7 +253,7 @@ impl View {
         let y = bar.cy() - 16.;
         let tools = [
             (Action::Overview, Icon::Grid),
-            (Action::Commands, Icon::Palette),
+            (Action::Commands, Icon::More),
         ];
         if !tiny {
             self.tool(
@@ -487,7 +487,7 @@ impl View {
             (Action::Sidebar, Icon::Sidebar),
             (Action::Split(Axis::Columns), Icon::Columns),
             (Action::Overview, Icon::Grid),
-            (Action::Commands, Icon::Palette),
+            (Action::Commands, Icon::More),
         ]
         .into_iter()
         .enumerate()
@@ -496,12 +496,7 @@ impl View {
                 p,
                 action,
                 icon,
-                Rect::new(
-                    bottom.x + (bottom.w - 32.) * i as f32 / 3.,
-                    bottom.y,
-                    32.,
-                    32.,
-                ),
+                Rect::new(bottom.x + 36. * i as f32, bottom.y, 32., 32.),
                 17.,
             );
         }

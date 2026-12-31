@@ -457,6 +457,30 @@ impl View {
         self.hover.map(Target::cursor).unwrap_or_default()
     }
 
+    // A pointer can enter a header exactly over a control that only appears on
+    // hover. Give that control its highlight and tooltip without a second move.
+    fn revealed_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(parent @ (Target::Header(_) | Target::Thumbnail(_) | Target::Tab(_))) = self.hover
+        else {
+            return;
+        };
+        if self.drag.is_some() || self.menu.is_some() || !window.is_window_hovered() {
+            return;
+        }
+        let point = window.mouse_position();
+        let target = self.at(point.x.into(), point.y.into());
+        match (parent, target) {
+            (Target::Tab(a), Some(Target::TabMenu(b)))
+            | (Target::Header(a) | Target::Thumbnail(a), Some(Target::PaneAction(b, _)))
+                if a == b =>
+            {
+                self.hover_changed(target, cx);
+                window.request_animation_frame();
+            }
+            _ => {}
+        }
+    }
+
     fn hover_changed(&mut self, target: Option<Target>, cx: &mut Context<Self>) {
         if self.hover == target {
             return;
@@ -599,6 +623,7 @@ impl Render for View {
                                 };
                                 this.draw(area, desk, &mut paint);
                             });
+                            this.revealed_control(window, cx);
                         });
                     },
                 )

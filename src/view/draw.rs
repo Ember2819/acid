@@ -345,6 +345,17 @@ impl View {
             self.hits.truncate(hit_count);
             p.alpha = 1.;
         }
+        // In a split, show the working folders only if they distinguish
+        // panes. Compute this once, independent of the overview's toolbar.
+        let split_folder = if !overview && panes.len() > 1 {
+            let first = &desk.terms[&panes[0].0];
+            panes
+                .iter()
+                .all(|(id, _)| desk.terms[id].cwd == first.cwd)
+                .then(|| first.path())
+        } else {
+            None
+        };
         let ms = if draw_grid { 295. } else { 210. };
         let iter = if draw_grid { &overview_cells } else { &panes };
         let mut layers = Vec::with_capacity(iter.len());
@@ -432,7 +443,11 @@ impl View {
                     detail: pose.detail,
                     full,
                     ms,
-                    shared_folder: shared_folder.as_deref(),
+                    shared_folder: if full {
+                        split_folder.as_deref()
+                    } else {
+                        shared_folder.as_deref()
+                    },
                 },
                 desk,
                 p,
@@ -865,6 +880,7 @@ impl View {
             p.alpha *= ((head_h - 15.) / (cap - 15.).max(0.01)).clamp(0., 1.);
             let mut right = r.right() - 9. * detail;
             let mut buttons = vec![];
+            let mut reveal = 1.;
             if native || detached {
                 buttons.push((Action::Dock, Icon::Dock));
             } else if !full {
@@ -881,24 +897,29 @@ impl View {
                     (Action::Zoom, Icon::Zoom),
                 ]);
             } else if split {
-                buttons.push((
-                    Action::Zoom,
-                    if self.zoomed {
-                        Icon::Restore
-                    } else {
-                        Icon::Zoom
-                    },
-                ));
-                if hot || active {
-                    buttons.push((Action::PopOut, Icon::External));
+                reveal = self
+                    .motion
+                    .value(Key::PaneTools(id), hot as u8 as f32, 112.);
+                // Keep restore visible while the other panes are out of sight.
+                if self.zoomed {
+                    buttons.push((Action::Zoom, Icon::Restore));
+                } else if hot || reveal > 0.005 {
+                    buttons.push((Action::Zoom, Icon::Zoom));
                 }
-                if r.w > 248. && (active || hot) {
-                    buttons.push((Action::Split(Axis::Rows), Icon::Rows));
+                if hot || reveal > 0.005 {
+                    buttons.push((Action::PopOut, Icon::External));
+                    if r.w > 248. {
+                        buttons.push((Action::Split(Axis::Rows), Icon::Rows));
+                    }
                 }
             }
             if r.w > 133. {
                 for (action, icon) in buttons {
                     let slot = Rect::new(right - 26., head.cy() - 12., 26., 24.);
+                    let alpha = p.alpha;
+                    if icon != Icon::Restore {
+                        p.alpha *= reveal;
+                    }
                     self.pane_tool(
                         p,
                         id,
@@ -907,20 +928,16 @@ impl View {
                         slot,
                         if hot || active { 0.76 } else { 0.62 },
                     );
+                    p.alpha = alpha;
                     right -= 28.;
                 }
             }
             let mut x = head.x + (pad - 2.) * detail;
             let mut mark_slot = Rect::new(x, head.y, 18., head.h);
-            if split && full && !lift && !native {
-                let color = if active {
-                    theme.accent
-                } else {
-                    theme.ink(0.34)
-                };
-                p.round(Rect::new(x, head.cy() - 7., 2., 14.), 1., color);
-                x += 10.;
-                mark_slot.x = x;
+            let split_title = split && full && !lift;
+            if split_title {
+                x = head.x + pad * detail;
+                mark_slot.x = x - 2.;
             } else if desk.settings.tab_numbers
                 && right - x > p.number_width(label.number.len()) + 16.
             {
@@ -939,8 +956,11 @@ impl View {
             if desk.settings.activity && right - mark_slot.x >= mark_slot.w {
                 p.activity(mark_slot, desk.terms[&id].activity.mark());
             }
-            let color = if active || hot || selected {
+            let quiet = split_title && !active;
+            let color = if active || selected {
                 theme.text()
+            } else if quiet {
+                theme.secondary(if hot { 0.78 } else { 0.64 })
             } else {
                 theme.ink(0.90)
             };
@@ -948,7 +968,7 @@ impl View {
                 Rect::new(x, head.y, right - x - 5., head.h),
                 &label.title,
                 13.,
-                W::SEMIBOLD,
+                if quiet { W::MEDIUM } else { W::SEMIBOLD },
                 color,
             ) + 9.;
             if right - x > 44. && (r.w > 254. || full || detached) {
@@ -960,7 +980,7 @@ impl View {
                         "In own window"
                     } else if !label.group.is_empty() && (!full || native || lift) {
                         &label.group
-                    } else if !full && shared_folder == Some(&label.detail) {
+                    } else if shared_folder == Some(&label.detail) {
                         ""
                     } else {
                         &label.detail

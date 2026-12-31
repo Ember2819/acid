@@ -8,6 +8,7 @@ use crate::layout::{Id, Rect};
 pub enum Key {
     Pane(Id),
     Chrome(Id),
+    PaneTools(Id),
     Tab(Id, bool),
     Fan(Id),
     SideHighlight,

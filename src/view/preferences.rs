@@ -472,7 +472,7 @@ impl View {
                     let v = enabled as u8 as f32;
                     let pose = Pose::new(Rect::default(), v, 1.);
                     let t0 = self.motion.animate(Key::Toggle(i), pose, pose, 155.).alpha;
-                    let track = Rect::new(a.right() - 42., a.cy() - 9., 32., 18.);
+                    let track = Rect::new(a.right() - 43., a.cy() - 9., 32., 18.);
                     let knob = Rect::new(track.x + 3. + 14. * t0, track.y + 3., 12., 12.);
                     p.round(track, 9., mix(t.ink(0.24), t.accent, t0));
                     p.round(knob, 6., mix(t.text(), t.on_accent(), t0));
@@ -491,7 +491,7 @@ impl View {
                         .map(|s| (p.measure(s, 12., W::MEDIUM) + 23.).ceil().max(48.))
                         .collect();
                     let width: f32 = widths.iter().sum();
-                    let strip = Rect::new(a.right() - width - 11., a.cy() - 13., width + 4., 26.);
+                    let strip = Rect::new(a.right() - width - 15., a.cy() - 13., width + 4., 26.);
                     let index = options.iter().position(|v| *v == value).unwrap_or(0);
                     let piece = |j: usize| {
                         Rect::new(
@@ -532,7 +532,7 @@ impl View {
                     continue;
                 }
                 if matches!(field, Field::Font | Field::Theme) {
-                    let end = a.right() - 29.;
+                    let end = a.right() - 27.;
                     let width = (p.measure(&value, 13., W::MEDIUM).ceil() + 2.)
                         .min((end - a.x - label_w - 24.).max(8.));
                     let rect = Rect::new(end - width, a.y, width, a.h);
@@ -554,7 +554,7 @@ impl View {
                     );
                     self.hit(Target::Preference(i, 0), visible);
                 } else {
-                    let step = Rect::new(a.right() - 63., a.cy() - 12., 56., 24.);
+                    let step = Rect::new(a.right() - 67., a.cy() - 12., 56., 24.);
                     let label =
                         Rect::new(a.x + label_w + 20., a.y, step.x - a.x - label_w - 30., a.h);
                     let w = p.measure(&value, 13., W::MEDIUM).ceil() + 1.;
@@ -598,7 +598,7 @@ impl View {
             0.,
             rule,
         );
-        let save = Rect::new(r.right() - 110., bottom + footer * 0.5 - 16., 92., 32.);
+        let save = Rect::new(r.right() - 113., bottom + footer * 0.5 - 16., 92., 32.);
         let cancel = save.offset(-93., 0.);
         if self.saving_slowly() {
             p.centered(save, "Saving…", 13., W::MEDIUM, t.ink(0.72));

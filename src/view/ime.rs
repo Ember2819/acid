@@ -259,7 +259,15 @@ impl View {
             }
             Some(Owner::Menu(menu)) => {
                 let Some(field) = field else { return };
-                let bg = if matches!(menu, Menu::Find(_)) {
+                let bg = if matches!(
+                    menu,
+                    Menu::Find(_)
+                        | Menu::Commands
+                        | Menu::Shortcuts
+                        | Menu::Sessions
+                        | Menu::Layouts
+                ) || (menu == Menu::Switch && !self.filtering())
+                {
                     theme.panel()
                 } else {
                     theme.background

@@ -429,6 +429,32 @@ def compose_in_find(desk):
 
 
 @test
+def compose_in_commands(desk):
+    """Composition stays in the palette and its committed query picks the command."""
+    app, ime, [shell] = begin(desk)
+    program = Capture(app)
+    before = shell.size()
+    app.press("F1")
+    opened = pixels(desk)
+    ime.compose("コマンド")
+    change = difference(opened, pixels(desk))
+    check(change is not None, "Preedit is missing from command search")
+    x, y, right, bottom = change
+    check(bottom - y < 40 and right - x < 230 and W // 4 < x < W // 2 and y < H // 3,
+          f"The composition should fit in the command query, got {change}")
+    ime.cancel()
+    equal(difference(opened, pixels(desk)), None, "Clearing the composition restores the field")
+    ime.commit("split down")
+    settle(desk)
+    app.press("Return")
+    app.wait_shells(2)
+    desk.until("both rows in a split", lambda: shell.size()[1] < before[1])
+    app.press("ctrl+alt+Up")
+    program.expect("", "Command search must leave the terminal alone")
+    program.stop()
+
+
+@test
 def quick_shortcut_while_composing(desk):
     """A shortcut resets the input method even if it is released before the next frame."""
     app, ime, _ = begin(desk)

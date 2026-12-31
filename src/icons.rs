@@ -31,7 +31,6 @@ icons! {
     External: r#"<path d="M8 3H4.7C3 3 2.4 4 2.4 5.4v9.9c0 1.5.8 2.4 2.4 2.4h9.9c1.6 0 2.4-1 2.4-2.4V12M11.7 2.6h5.7v5.7M17 3 8.5 11.5"/>"#,
     Dock: r#"<path d="M8 3H4.7C3 3 2.4 4 2.4 5.4v9.9c0 1.5.8 2.4 2.4 2.4h9.9c1.6 0 2.4-1 2.4-2.4V12M14.4 11.4H8.6v-6M17.1 2.9l-8 8"/>"#,
     Plus: r#"<path d="M3 10h14M10 3v14" stroke-width="1.8"/>"#,
-    Palette: r#"<rect x="1.4" y="3.2" width="17.2" height="13.6" rx="2.6"/><path d="m5 7 3 3-3 3m5-.3h4.8"/>"#,
     Search: r#"<circle cx="8.5" cy="8.5" r="5.9"/><path d="m13 13 4.6 4.7" stroke-width="2"/>"#,
     More: r#"<path d="M4 10h.1M10 10h.1M16 10h.1" stroke-width="3.1"/>"#,
     Down: r#"<path d="m5 8 5 5 5-5" stroke-width="1.9"/>"#,

@@ -246,7 +246,7 @@ pub fn shortcut_commands() -> Vec<Command> {
         Action::Commands,
         "Open command palette",
         "",
-        Icon::Palette,
+        Icon::More,
     ));
     items.push(Command::new(
         Action::Dock,
