@@ -885,6 +885,46 @@ def independent_command(desk):
 
 
 @test
+def independent_command_reports_exit_status(desk):
+    """Scripts can distinguish a nonzero status and a terminating signal."""
+    failed = desk.app(command=["--", "sh", "-c", "exit 37"])
+    equal(failed.wait_exit(), 37, "Status of the independent command")
+    signalled = desk.app(command=["-e", "sh", "-c", "kill -TERM $$"])
+    equal(signalled.wait_exit(), 128 + signal.SIGTERM, "Shell-compatible signal status")
+
+
+@test
+def hold_preserves_the_last_output(desk):
+    """A completed command has searchable scrollback and no live PTY."""
+    script = "seq -f 'task-%03g' 300; printf 'last-line-without-newline'; exit 27"
+    app = desk.app("--hold", command=["--", "sh", "-c", script])
+    app.wait_main()
+
+    def released():
+        for fd in Path(f"/proc/{app.process.pid}/fd").iterdir():
+            try:
+                if os.readlink(fd).endswith("/ptmx"):
+                    return False
+            except FileNotFoundError:
+                continue
+        return True
+
+    desk.until("the PTY to be released", released)
+    app.press("ctrl+shift+a", "ctrl+shift+c")
+    desk.until("the last bytes of the command", lambda: "last-line-without-newline" in desk.clipboard())
+    app.press("ctrl+shift+f")
+    app.type("task-098")
+    app.press("ctrl+shift+c")
+    desk.until("an earlier line to be found", lambda: desk.clipboard() == "task-098")
+    app.press("Escape", "ctrl+alt+Return")
+    app.wait_floating()
+    app.press("ctrl+alt+Return")
+    app.wait_main()
+    app.press("ctrl+shift+w")
+    equal(app.wait_exit(), 27, "Status after closing a held command")
+
+
+@test
 def stale_display(desk):
     """A stale Wayland socket produces a launch error before any command runs."""
     log = "stale-display.log"

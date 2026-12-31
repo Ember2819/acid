@@ -545,18 +545,26 @@ impl View {
         let pad = (7. * (1. - detail) + inset * detail).min(r.w * 0.1).round();
         let top_pad =
             (7. * (1. - detail) + if regular { 12. * detail } else { 4. * detail }).round();
+        let exited = desk.terms[&id].exited;
+        // A held command has no live PTY to reflow. Give its status a final
+        // line of its own so even the last line of output can be selected.
+        let footer = if full && !detached && exited.is_some() && target.h - header >= 96. {
+            32.
+        } else {
+            0.
+        };
         let body = Rect::new(
             r.x + pad,
             head.bottom() + top_pad,
             r.w - 2. * pad,
-            r.h - head_h - top_pad - 6.,
+            r.h - head_h - top_pad - 6. - footer * detail,
         )
         .snapped(p.window.scale_factor());
         let dest = Rect::new(
             0.,
             0.,
             target.w - 2. * inset,
-            target.h - header - if regular { 18. } else { 10. },
+            target.h - header - footer - if regular { 18. } else { 10. },
         );
         let scale = p.window.scale_factor();
         let metrics = desk.metrics(scale);
@@ -652,7 +660,14 @@ impl View {
             {
                 draw_copy_status(p, body, screen.cursor.1, sized.height, status);
             }
-            self.hit(Target::Pane(id), r);
+            if let Some(status) = exited
+                && footer > 0.
+                && !animate
+            {
+                let strip = Rect::new(body.x, r.bottom() - footer, body.w, footer);
+                draw_completion(p, strip, status, &desk.bindings.label(Action::Close));
+            }
+            self.hit(Target::Pane(id), Rect::new(r.x, r.y, r.w, r.h - footer));
             self.hit(Target::Header(id), head);
             self.surfaces.push(Surface {
                 id,
@@ -894,6 +909,37 @@ impl View {
         p.panel(rect, 7., p.theme.panel(), Some(p.theme.ink(0.18)));
         p.centered(rect, &label, 12., W::MEDIUM, p.theme.text());
         p.alpha = 1.;
+    }
+}
+
+fn draw_completion(p: &mut Paint, strip: Rect, status: std::process::ExitStatus, shortcut: &str) {
+    use std::os::unix::process::ExitStatusExt;
+    let (message, color) = match status.code() {
+        Some(0) => ("Command finished".to_owned(), p.theme.secondary(0.75)),
+        Some(code) => (format!("Exited with code {code}"), p.theme.ansi[1]),
+        None => (
+            format!("Stopped by signal {}", status.signal().unwrap_or_default()),
+            p.theme.ansi[1],
+        ),
+    };
+    p.round(
+        Rect::new(strip.x, strip.y, strip.w, 1.),
+        0.,
+        p.theme.ink(0.12),
+    );
+    let used = p.text(strip, &message, 12., W::MEDIUM, color);
+    if !shortcut.is_empty() {
+        let hint = format!("{shortcut}   Close terminal");
+        let w = p.measure(&hint, 12., W::NORMAL).ceil();
+        if used + 24. + w <= strip.w {
+            p.text(
+                Rect::new(strip.right() - w, strip.y, w, strip.h),
+                &hint,
+                12.,
+                W::NORMAL,
+                p.theme.secondary(0.68),
+            );
+        }
     }
 }
 

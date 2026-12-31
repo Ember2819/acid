@@ -24,15 +24,16 @@ mod workspace;
 
 use anyhow::{Result, ensure};
 use launch::{Instance, Options};
+use std::process::ExitCode;
 use workspace::Workspace;
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let Some(opts) = Options::parse()? else {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     };
     let instance = launch::acquire(&opts)?;
     if matches!(instance, Instance::Attached) {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     ensure!(
         std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some(),

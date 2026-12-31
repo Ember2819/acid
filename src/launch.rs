@@ -39,7 +39,8 @@ Usage: multi-term [OPTIONS] [-- COMMAND [ARGS...]]
   -t, --tabs N         Start a new session with N shells
   -o, --overview       Start in the live overview
       --ephemeral      Start independently, exit when the last window closes
-  -e, -- COMMAND ...   Run a program in an independent terminal
+      --hold           Keep a command's output open after the program exits
+  -e, -- COMMAND ...   Run a program independently and return its exit status
   -V, --version        Print the version
   -h, --help           Show this message
 
@@ -58,6 +59,7 @@ pub struct Options {
     pub count: usize,
     pub overview: bool,
     pub ephemeral: bool,
+    pub hold: bool,
     pub command: Vec<String>,
 }
 
@@ -101,6 +103,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
     let mut count = 1;
     let mut overview = false;
     let mut ephemeral = false;
+    let mut hold = false;
     let mut command = Vec::new();
     while let Some(arg) = args.next() {
         // Long options also accept --option=value.
@@ -136,6 +139,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
             }
             b"-o" | b"--overview" => overview = true,
             b"--ephemeral" => ephemeral = true,
+            b"--hold" => hold = true,
             b"-e" | b"--" => {
                 command = args.map(text).collect::<Result<_>>()?;
                 ensure!(!command.is_empty(), "Expected a program to run");
@@ -153,6 +157,10 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
             OsStr::from_bytes(flag).display()
         );
     }
+    ensure!(
+        !hold || !command.is_empty(),
+        "Use --hold with -- COMMAND or -e COMMAND"
+    );
     let directory = match directory {
         Some(directory) => directory,
         // A terminal should still open from a directory that has been deleted.
@@ -167,6 +175,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
         count,
         overview,
         ephemeral,
+        hold,
         command,
     }))
 }
@@ -591,6 +600,7 @@ mod tests {
             count: 1,
             overview: false,
             ephemeral: false,
+            hold: false,
             command: vec![],
         }
     }
@@ -1017,7 +1027,10 @@ line
                 options.command,
                 ["ls", "--list-sessions", "--a=b", "--", "-h"]
             );
-            assert!(options.ephemeral);
+            assert!(options.ephemeral && !options.hold);
+            let hold = run(&["--hold", flag, "echo", "--hold"]);
+            assert!(hold.hold && hold.ephemeral);
+            assert_eq!(hold.command, ["echo", "--hold"]);
         }
         for flag in ["-l", "--list-sessions"] {
             assert!(matches!(parse(&[flag]).unwrap(), Action::List));
@@ -1038,6 +1051,8 @@ line
             &["-t", "many"],
             &["-e"],
             &["--"],
+            &["--hold"],
+            &["--hold=yes", "--", "true"],
             &["--overview=yes"],
             &["--list-sessions=x"],
             &["--=x"],

@@ -1,7 +1,11 @@
 //! Session ownership stays here, independent of the number of GPUI windows.
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
+    os::unix::process::ExitStatusExt,
     path::PathBuf,
+    process::ExitCode,
+    rc::Rc,
     time::Duration,
 };
 
@@ -44,6 +48,8 @@ pub struct Workspace {
     file_error: Option<String>,
     watched_theme: Option<PathBuf>,
     pub ephemeral: bool,
+    hold_command: bool,
+    command_result: Rc<Cell<ExitCode>>,
     pub reduced_motion: bool,
     pub(crate) sender: async_channel::Sender<Id>,
     pub(crate) next_id: Id,
@@ -56,7 +62,11 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(opts: Options, cx: &mut App) -> Result<Entity<Self>> {
+    pub fn new(
+        opts: Options,
+        command_result: Rc<Cell<ExitCode>>,
+        cx: &mut App,
+    ) -> Result<Entity<Self>> {
         let (sender, rx) = async_channel::unbounded();
         let (settings, mut alert) = match Settings::load() {
             Ok(s) => (s, None),
@@ -88,6 +98,8 @@ impl Workspace {
             sidebar: settings.vertical_tabs,
             overview_on_open: opts.overview,
             ephemeral: opts.ephemeral,
+            hold_command: opts.hold,
+            command_result,
             reduced_motion: settings.motion == crate::settings::Motion::Off,
             editing: None,
             watched_theme: settings.theme_path(),
@@ -355,6 +367,7 @@ impl Workspace {
             return false;
         };
         let changes = term.take_changes();
+        let command_status = term.exited.filter(|_| term.custom_command);
         let visible = self.visible.contains(&id) || self.detached.contains_key(&id);
         let mut repaint = changes.bell && term.activity.ring();
         if let Some(title) = changes.title
@@ -377,6 +390,15 @@ impl Workspace {
             }
         }
         if changes.exit {
+            if let Some(status) = command_status {
+                let code = status
+                    .code()
+                    .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+                self.command_result.set(ExitCode::from(code as u8));
+                if self.hold_command {
+                    return true;
+                }
+            }
             self.close(id, cx);
             return true;
         }

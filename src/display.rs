@@ -1,6 +1,8 @@
 //! Window lifetime is shorter than shell lifetime. Serialize Wayland/X11
 //! connect and disconnect operations so a fast reattach never gets lost.
-use std::{cell::Cell, io::Write, os::unix::net::UnixListener, rc::Rc, time::Duration};
+use std::{
+    cell::Cell, io::Write, os::unix::net::UnixListener, process::ExitCode, rc::Rc, time::Duration,
+};
 
 use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender};
@@ -12,17 +14,19 @@ use crate::{
     view,
 };
 
-pub fn run(options: Options, instance: Instance) -> Result<()> {
+pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
     let mut display = GraphicalEnvironment::detect();
     // GPUI takes the activation token from the process when it starts.
     display.activation_token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
     let inherited = std::env::var_os("WAYLAND_SOCKET").is_some();
     let error = Rc::new(Cell::new(None));
     let failed = error.clone();
+    let exit = Rc::new(Cell::new(ExitCode::SUCCESS));
+    let command_result = exit.clone();
     let start = move |result: Result<()>, cx: &mut App| {
         let workspace = result
             .context("Could not connect to the display")
-            .and_then(|()| Workspace::new(options, cx));
+            .and_then(|()| Workspace::new(options, command_result, cx));
         match workspace {
             Ok(workspace) => {
                 view::open(workspace.clone(), None, cx);
@@ -54,7 +58,7 @@ pub fn run(options: Options, instance: Instance) -> Result<()> {
                 .detach();
             });
     }
-    error.take().map_or(Ok(()), Err)
+    error.take().map_or(Ok(exit.get()), Err)
 }
 
 pub struct Session {

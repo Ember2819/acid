@@ -2,6 +2,7 @@ use std::{
     fs::{self, File},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
+    process::ExitStatus,
     sync::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
@@ -48,6 +49,8 @@ pub struct Changes {
 #[derive(Default)]
 struct Pending {
     changes: Changes,
+    /// The parser drains the child's final output before sending Exit.
+    status: Option<ExitStatus>,
     /// After the last window closes, only process exit needs the UI thread.
     detached: bool,
     /// One notification covers everything until the UI reads this mailbox.
@@ -115,7 +118,11 @@ impl EventListener for Proxy {
                 self.replies.respond(event);
                 return;
             }
-            Event::MouseCursorDirty | Event::CursorBlinkingChange | Event::ChildExit(_) => return,
+            Event::ChildExit(status) => {
+                self.mailbox.pending.lock().unwrap().status = Some(status);
+                return;
+            }
+            Event::MouseCursorDirty | Event::CursorBlinkingChange => return,
             Event::Wakeup if self.mailbox.unseen.swap(true, Ordering::AcqRel) => return,
             _ => {}
         }
@@ -235,7 +242,7 @@ pub struct Terminal {
     tx: EventLoopSender,
     mailbox: Arc<Mailbox>,
     replies: Arc<Replies>,
-    master: File,
+    master: Option<File>,
     pid: u32,
     shell: Option<(u64, u64)>,
     cache: Option<Arc<Screen>>,
@@ -246,6 +253,7 @@ pub struct Terminal {
     pub title: String,
     pub activity: Activity,
     pub custom_command: bool,
+    pub exited: Option<ExitStatus>,
     pub scroll_pixels: f32,
 }
 
@@ -318,7 +326,7 @@ impl Terminal {
             tx,
             mailbox,
             replies,
-            master,
+            master: Some(master),
             pid,
             shell: exe_id(pid),
             cache: None,
@@ -329,6 +337,7 @@ impl Terminal {
             title: String::new(),
             activity: Activity::default(),
             custom_command: !command.is_empty(),
+            exited: None,
             scroll_pixels: 0.,
         };
         terminal.refresh_process();
@@ -342,7 +351,11 @@ impl Terminal {
             return Changes::default();
         }
         let changes = std::mem::take(&mut pending.changes);
-        if changes.output {
+        if changes.exit {
+            self.exited = pending.status.take();
+            self.master = None;
+        }
+        if changes.output || changes.exit {
             self.cache = None;
         }
         changes
@@ -392,7 +405,11 @@ impl Terminal {
         if let Some(mode) = &mut self.copy {
             mode.sync(&mut term);
         }
-        let snapshot = Arc::new(Screen::capture(&term, self.size));
+        let mut screen = Screen::capture(&term, self.size);
+        if self.exited.is_some() && self.copy.is_none() {
+            screen.cursor.2 = CursorShape::Hidden;
+        }
+        let snapshot = Arc::new(screen);
         self.cache = Some(snapshot.clone());
         snapshot
     }
@@ -440,16 +457,24 @@ impl Terminal {
             grid.resize(size);
         }
         self.cache = None;
-        let _ = self.tx.send(Msg::Resize(size.winsize()));
+        if self.master.is_some() {
+            let _ = self.tx.send(Msg::Resize(size.winsize()));
+        }
     }
 
     fn foreground(&self) -> u32 {
+        let Some(master) = &self.master else {
+            return self.pid;
+        };
         // SAFETY: master owns a live PTY file descriptor for this call.
-        let fg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        let fg = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
         if fg > 0 { fg as u32 } else { self.pid }
     }
 
     pub fn busy(&self) -> bool {
+        if self.master.is_none() {
+            return false;
+        }
         self.custom_command
             || self.foreground() != self.pid
             || replaced(self.pid, self.shell)
@@ -464,15 +489,22 @@ impl Terminal {
     /// When the kernel is collecting lines, ask before ending that work. A
     /// shell without a line editor may also ask at an idle prompt.
     fn line_mode(&self) -> bool {
+        let Some(master) = &self.master else {
+            return false;
+        };
         let mut mode = std::mem::MaybeUninit::<libc::termios>::uninit();
         // SAFETY: master is an open PTY, and mode is only read once it was filled.
         unsafe {
-            libc::tcgetattr(self.master.as_raw_fd(), mode.as_mut_ptr()) == 0
+            libc::tcgetattr(master.as_raw_fd(), mode.as_mut_ptr()) == 0
                 && mode.assume_init().c_lflag & libc::ICANON != 0
         }
     }
 
     pub fn refresh_process(&mut self) -> bool {
+        // A held buffer can outlive the process and even reuse of its PID.
+        if self.master.is_none() {
+            return false;
+        }
         let activity_changed = {
             let term = self.term.lock();
             self.activity
@@ -508,6 +540,9 @@ impl Terminal {
     }
 
     pub fn mode(&self) -> TermMode {
+        if self.exited.is_some() {
+            return TermMode::empty();
+        }
         *self.term.lock().mode()
     }
 
@@ -519,13 +554,13 @@ impl Terminal {
     }
 
     fn send(&self, bytes: Vec<u8>) {
-        if !bytes.is_empty() {
+        if self.master.is_some() && !bytes.is_empty() {
             let _ = self.tx.send(Msg::Input(bytes.into()));
         }
     }
 
     pub fn input(&mut self, bytes: Vec<u8>) {
-        if self.copy.is_some() || bytes.is_empty() {
+        if self.master.is_none() || self.copy.is_some() || bytes.is_empty() {
             return;
         }
         self.activity.acknowledge();
