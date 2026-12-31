@@ -1,10 +1,13 @@
 //! Preferences are plain TOML. The settings panel only writes fields the user
 //! changed and re-reads the file before applying a patch, preserving comments.
+mod store;
 pub(crate) mod watch;
+
+pub use store::{atomic_update, atomic_write};
 
 use std::{
     env, fs,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
@@ -89,11 +92,24 @@ impl Default for Settings {
 }
 
 fn read(path: &Path) -> Result<String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(e).with_context(|| format!("Cannot read {}", path.display())),
-    }
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path);
+    let mut file = match opened {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(e).with_context(|| format!("Cannot read {}", path.display())),
+    };
+    ensure!(
+        file.metadata()?.is_file(),
+        "{} is not a regular file",
+        path.display()
+    );
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .with_context(|| format!("Cannot read {}", path.display()))?;
+    Ok(text)
 }
 
 pub fn config_dir() -> PathBuf {
@@ -110,7 +126,11 @@ impl Settings {
     }
 
     pub fn load() -> Result<Self> {
-        let mut config = Self::parse(&read(&Self::path())?)?;
+        Self::effective(&read(&Self::path())?)
+    }
+
+    fn effective(source: &str) -> Result<Self> {
+        let mut config = Self::parse(source)?;
         if let Ok(font) = env::var("MULTI_TERM_FONT") {
             config.font = font;
         }
@@ -213,59 +233,34 @@ impl Settings {
         }
         let prior = toml::Table::try_from(before)?;
         let changes = toml::to_string(after)?.parse::<DocumentMut>()?;
-        let mut file = read(path)?
-            .parse::<DocumentMut>()
-            .map_err(|_| anyhow::anyhow!("Could not save · config.toml contains invalid TOML"))?;
         let current = toml::Table::try_from(after)?;
-        for (key, value) in &current {
-            if prior.get(key) == Some(value) {
-                continue;
+        atomic_update(path, |source| {
+            let latest = toml::Table::try_from(Self::effective(source)?)?;
+            let mut file = source
+                .parse::<DocumentMut>()
+                .context("Cannot edit config.toml")?;
+            for (key, value) in &current {
+                if prior.get(key) == Some(value) || latest.get(key) == Some(value) {
+                    continue;
+                }
+                ensure!(
+                    latest.get(key) == prior.get(key),
+                    "{key} changed on disk · Reopen Preferences"
+                );
+                let mut next = changes[key].clone();
+                if let (Some(old), Some(new)) = (
+                    file.get(key).and_then(|i| i.as_value()),
+                    next.as_value_mut(),
+                ) {
+                    *new.decor_mut() = old.decor().clone();
+                }
+                file[key] = next;
             }
-            let mut next = changes[key].clone();
-            if let (Some(old), Some(new)) = (
-                file.get(key).and_then(|i| i.as_value()),
-                next.as_value_mut(),
-            ) {
-                *new.decor_mut() = old.decor().clone();
-            }
-            file[key] = next;
-        }
-        let data = file.to_string();
-        Self::parse(&data)?;
-        atomic_write(path, &data)
+            let data = file.to_string();
+            Self::parse(&data)?;
+            Ok(data)
+        })
     }
-}
-
-pub fn atomic_write(path: &Path, data: &str) -> Result<()> {
-    // Keep a dotfiles symlink intact. A stale or unresolvable link should fail
-    // cleanly rather than being silently replaced.
-    let path = if path.is_symlink() {
-        fs::canonicalize(path)?
-    } else {
-        path.to_path_buf()
-    };
-    let dir = path.parent().context("Missing configuration directory")?;
-    fs::create_dir_all(dir)?;
-    let temporary = dir.join(format!(
-        ".{}.{}.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
-    let mut out = fs::OpenOptions::new()
-        .mode(0o600)
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    let result = (|| -> Result<()> {
-        out.write_all(data.as_bytes())?;
-        out.sync_all()?;
-        fs::rename(&temporary, &path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result
 }
 
 #[cfg(test)]
@@ -296,6 +291,29 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_edits_leave_the_whole_external_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let original = Settings::default();
+        let ours = Settings {
+            padding: 24,
+            activity: false,
+            ..original.clone()
+        };
+        let external = "padding = 29 # changed externally\n";
+        fs::write(&file, external).unwrap();
+        let error = Settings::write_to(&file, &original, &ours).unwrap_err();
+        assert!(error.to_string().contains("padding"));
+        assert_eq!(read(&file).unwrap(), external);
+
+        fs::write(&file, "padding = 24 # same change\n").unwrap();
+        Settings::write_to(&file, &original, &ours).unwrap();
+        let merged = read(&file).unwrap();
+        assert!(merged.contains("padding = 24 # same change"));
+        assert!(!Settings::parse(&merged).unwrap().activity);
+    }
+
+    #[test]
     fn partial_save_keeps_comments_external_changes_and_symlinks() {
         let dir = std::env::temp_dir().join(format!("multi-term-prefs-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -307,7 +325,10 @@ mod tests {
         )
         .unwrap();
         std::os::unix::fs::symlink(&path, &link).unwrap();
-        let mut s = Settings::default();
+        let mut s = Settings {
+            font_size: 16,
+            ..Settings::default()
+        };
         let before = s.clone();
         s.font_size = 20;
         s.previews = false;

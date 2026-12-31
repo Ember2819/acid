@@ -2720,6 +2720,7 @@ dependencies = [
  "serde",
  "smol",
  "swash",
+ "tempfile",
  "toml",
  "toml_edit",
  "unicode-normalization",
