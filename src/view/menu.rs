@@ -171,6 +171,7 @@ impl Editor {
 impl View {
     pub(super) fn show_menu(&mut self, menu: Menu, desk: &Workspace) {
         self.menu = Some(menu);
+        self.filter_origin = self.filtering().then(|| self.selected(desk));
         self.strip = false;
         self.menu_scroll = Default::default();
         self.choice = if menu == Menu::Switch {

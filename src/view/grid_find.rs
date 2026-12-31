@@ -95,6 +95,18 @@ impl View {
         ranked.into_iter().map(|(_, id)| id).collect()
     }
 
+    /// The highlighted overview tile may be different from the last tab.
+    /// A query with no matches must keep that starting point for Escape.
+    pub(super) fn select_match(&mut self, ids: &[Id], desk: &Workspace) {
+        let fallback = self.filter_origin.filter(|i| desk.terms.contains_key(i));
+        self.mode = Mode::Grid(
+            ids.first()
+                .copied()
+                .or(fallback)
+                .unwrap_or_else(|| desk.layout.focused()),
+        );
+    }
+
     pub(super) fn grid_find_key(
         &mut self,
         k: &Keystroke,
@@ -124,9 +136,7 @@ impl View {
             self.edit.edit(k, cx);
             // Resolve immediately. A second key, including Enter, may arrive
             // before the next GPUI frame.
-            if let Some(id) = self.matching_terminals(desk).first() {
-                self.mode = Mode::Grid(*id);
-            }
+            self.select_match(&self.matching_terminals(desk), desk);
             return;
         }
         let ids = self.matching_terminals(desk);

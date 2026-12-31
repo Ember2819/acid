@@ -55,11 +55,7 @@ impl View {
         if let Some(ids) = &filtered
             && !ids.contains(&self.selected(desk))
         {
-            self.mode = Mode::Grid(
-                ids.first()
-                    .copied()
-                    .unwrap_or_else(|| desk.layout.focused()),
-            );
+            self.select_match(ids, desk);
         }
         let selected = self.selected(desk);
         let focused = p.window.is_window_active()
