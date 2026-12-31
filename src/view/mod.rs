@@ -17,6 +17,7 @@ mod save;
 mod shortcuts;
 mod tabs;
 mod trace;
+mod windows;
 
 use std::{
     cell::Cell,
@@ -41,124 +42,7 @@ use crate::{
     workspace::{Startup, Workspace},
 };
 
-/// Returns after GPUI has drawn the first frame, or the existing window
-/// has received the activation request.
-pub fn open(
-    workspace: Entity<Workspace>,
-    startup: Option<Startup>,
-    cx: &mut App,
-) -> Task<Result<()>> {
-    if let Some(handle) = workspace.read(cx).main {
-        let result = handle.update(cx, |root, window, cx| {
-            if let Ok(view) = root.downcast::<View>() {
-                view.update(cx, |this, _| this.keep_open());
-            }
-            window.activate_window();
-        });
-        cx.activate(true);
-        return Task::ready(result);
-    }
-    if workspace.update(cx, |desk, _| desk.opening.insert(None)) {
-        return open_reserved(workspace, None, startup, cx);
-    }
-    // A pop-out may already be opening the main window to dock itself.
-    cx.spawn(async move |cx| {
-        while workspace.read_with(cx, |desk, _| desk.opening.contains(&None)) {
-            cx.background_executor()
-                .timer(Duration::from_millis(5))
-                .await;
-        }
-        workspace.read_with(cx, |desk, _| desk.main.context("Could not open the window"))?;
-        Ok(())
-    })
-}
-
-/// Opens a window already listed in `Workspace::opening`.
-fn open_reserved(
-    workspace: Entity<Workspace>,
-    pane: Option<Id>,
-    startup: Option<Startup>,
-    cx: &mut App,
-) -> Task<Result<()>> {
-    let floating = pane.is_some();
-    let window_size = if floating {
-        let screen = cx
-            .primary_display()
-            .map(|d| d.bounds().size)
-            .unwrap_or(size(px(1280.), px(800.)));
-        size(
-            (screen.width * 0.72).clamp(px(320.), px(970.)),
-            (screen.height * 0.72).clamp(px(200.), px(640.)),
-        )
-    } else {
-        size(px(1180.), px(760.))
-    };
-    let options = WindowOptions {
-        titlebar: None,
-        app_id: Some("multi-term".into()),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            window_size,
-            cx,
-        ))),
-        window_min_size: Some(size(px(320.), px(200.))),
-        window_decorations: Some(WindowDecorations::Client),
-        kind: if floating {
-            WindowKind::Floating
-        } else {
-            WindowKind::Normal
-        },
-        ..Default::default()
-    };
-    let owner = workspace.clone();
-    let launch_error = Rc::new(Cell::new(None));
-    let failed = launch_error.clone();
-    let task = cx.open_window(options, move |window, cx| {
-        workspace.update(cx, |desk, cx| {
-            desk.opening.remove(&pane);
-            if let Some(startup) = startup
-                && let Err(error) = desk.start(startup)
-            {
-                // GPUI needs a root view even for a window that will close
-                // immediately. Skip the overview when no tabs were created.
-                desk.overview_on_open = false;
-                failed.set(Some(error));
-                window.remove_window();
-                return;
-            }
-            if desk.opened && desk.main.is_none() && desk.detached.is_empty() {
-                desk.attach_ui();
-            }
-            desk.opened = true;
-            if let Some(id) = pane {
-                desk.detached.insert(id, window.window_handle());
-            } else {
-                desk.main = Some(window.window_handle());
-            }
-            cx.notify();
-        });
-        cx.new(|cx| View::new(workspace, pane, window, cx))
-    });
-    cx.activate(true);
-    cx.spawn(async move |cx| {
-        if let Err(error) = task.await {
-            owner.update(cx, |desk, cx| {
-                desk.opening.remove(&pane);
-                // Existing sessions stay alive and can try again.
-                if desk.opened {
-                    desk.alert = Some(format!("Window unavailable · {error}"));
-                    if desk.main.is_none() && desk.detached.is_empty() && desk.ephemeral {
-                        desk.quit(cx);
-                    } else {
-                        cx.notify();
-                    }
-                }
-            });
-            return Err(error).context("Could not open the window");
-        }
-        launch_error.take().map_or(Ok(()), Err)
-    })
-}
+pub use windows::open;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Mode {
@@ -305,6 +189,9 @@ struct View {
     workspace: Entity<Workspace>,
     focus: FocusHandle,
     single: Option<Id>,
+    /// The compositor switched directly from this session's main window.
+    from_main: bool,
+    dock_close: Option<Task<()>>,
     mode: Mode,
     zoomed: bool,
     pty_focus: Option<Id>,
@@ -368,7 +255,9 @@ impl View {
         window.focus(&focus, cx);
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            let active = window.is_window_active();
+            this.dock_focus(active, cx);
+            if !active {
                 this.pressed.clear();
                 this.repeats.mute();
                 this.modifiers = Default::default();
@@ -412,6 +301,8 @@ impl View {
             workspace,
             focus,
             single,
+            from_main: false,
+            dock_close: None,
             mode,
             zoomed: false,
             pty_focus: None,

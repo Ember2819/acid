@@ -1010,7 +1010,9 @@ impl View {
             if right - x > 44. && (r.w > 254. || full || detached) {
                 p.text(
                     Rect::new(x, head.y, right - x - 5., head.h),
-                    if full && detached {
+                    if native && desk.docking == Some(id) {
+                        "Select main window to dock"
+                    } else if full && detached {
                         "Click to bring here"
                     } else if detached {
                         "In own window"
@@ -1114,6 +1116,9 @@ impl View {
             Action::Zoom if self.zoomed => ("Restore panes", None),
             Action::Zoom => ("Zoom pane", None),
             Action::PopOut => ("Open in floating window", None),
+            Action::Dock if self.single.is_some() && self.single == desk.docking => {
+                ("Cancel docking", None)
+            }
             Action::Dock => ("Return to main window", None),
             Action::Float => ("Return to overview", None),
             _ => return,

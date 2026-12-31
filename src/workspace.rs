@@ -36,6 +36,10 @@ pub struct Workspace {
     closing: Vec<Weak<()>>,
     pub main: Option<AnyWindowHandle>,
     pub detached: HashMap<Id, AnyWindowHandle>,
+    /// Retain the original surface until the compositor has focused the destination.
+    pub docking: Option<Id>,
+    /// Exists for the dispatch that moved keyboard focus off the main surface.
+    pub main_blur: Option<gpui::Task<()>>,
     /// Windows requested but not created yet. `None` is the main window.
     pub opening: HashSet<Option<Id>>,
     /// Whether any window has opened yet.
@@ -115,6 +119,8 @@ impl Workspace {
             closing: Vec::new(),
             main: None,
             detached: HashMap::new(),
+            docking: None,
+            main_blur: None,
             opening: HashSet::new(),
             opened: false,
             session: None,
@@ -378,6 +384,7 @@ impl Workspace {
         }
         self.previews.remove(id);
         self.layout.remove(id);
+        self.docking.take_if(|pending| *pending == id);
         if let Some(win) = self.detached.remove(&id) {
             cx.defer(move |cx| {
                 let _ = win.update(cx, |_, w, _| w.remove_window());
@@ -413,6 +420,8 @@ impl Workspace {
         }
         if self.main.is_some_and(|h| h.window_id() == id) {
             self.main = None;
+            self.main_blur = None;
+            self.docking = None;
             self.visible.clear();
             self.previews.begin();
             if let Some(tab) = self.layout.tabs.get(self.layout.index)
@@ -429,6 +438,7 @@ impl Workspace {
             }
             !closed
         });
+        self.docking = self.docking.filter(|id| self.detached.contains_key(id));
         if self.main.is_none() && self.detached.is_empty() && self.opening.is_empty() {
             if self.ephemeral {
                 self.quit(cx);

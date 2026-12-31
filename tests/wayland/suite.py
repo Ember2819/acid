@@ -346,6 +346,203 @@ def native_popout_and_dock(desk):
     app.expect_shell(one, where="in the tab that was never popped out")
 
 
+@contextmanager
+def second_output(desk, mode, scale):
+    """Another monitor to the right of the first, unplugged at the end."""
+    names = lambda: {o["name"] for o in desk.swaymsg("-t", "get_outputs")}
+    before = names()
+    desk.swaymsg("create_output")
+    [name] = desk.until("the second output", lambda: names() - before)
+    try:
+        desk.swaymsg(f"output {name} resolution {mode} scale {scale} position 1400 0")
+        yield name
+    finally:
+        desk.swaymsg(f"output {name} unplug")
+        desk.until("the second output to go", lambda: names() == before)
+
+
+@test
+def dock_from_another_output(desk):
+    """Docking takes the keyboard back to the main window, not to what is next to the pop-out."""
+
+    def move_away(window, output):
+        desk.swaymsg(f"[con_id={window['id']}] move container to output {output}")
+        desk.swaymsg(f"[con_id={window['id']}] focus")
+        app.wait_floating()
+
+    def dock():
+        app.press("ctrl+alt+Return")
+        desk.until("the floating window to close", lambda: not app.floating())
+        app.wait_main()
+        app.wait_selected(two)
+
+    # Sway only marks the window as urgent by default. Omarchy allows this in Hyprland.
+    desk.swaymsg("focus_on_window_activation focus")
+    try:
+        with second_output(desk, "2560x1600", 2) as output:
+            app = desk.app("--tabs", "2")
+            one, two = app.launch()
+            app.press("alt+2")
+            app.wait_selected(two)
+            app.run("MARK=popped")
+            docked = two.size()
+
+            app.press("ctrl+alt+Return")
+            window = app.wait_floating()
+            desk.until("the terminal to fit its window", lambda: two.size() != docked)
+            floating = two.size()
+            move_away(window, output)
+            app.expect_shell(two, "popped", "on the other output")
+            equal(two.size(), floating, "Terminal size at another whole scale")
+            dock()
+            app.expect_shell(two, "popped", "after docking from the other output")
+            desk.until("the docked terminal to regain its size", lambda: two.size() == docked)
+
+            # The main window has moved on to another tab in the meantime.
+            app.press("ctrl+alt+Return")
+            window = app.wait_floating()
+            desk.swaymsg(f"[con_id={app.main()['id']}] focus")
+            app.press("alt+1")
+            app.wait_selected(one)
+            move_away(window, output)
+            dock()
+            app.expect_shell(two, "popped", "after docking next to another tab")
+    finally:
+        desk.swaymsg("focus_on_window_activation urgent")
+
+
+@test
+def dock_when_activation_is_denied(desk):
+    """On a different output, a rejected focus request must not give the next keys to a neighbor."""
+    desk.swaymsg("focus_on_window_activation urgent")
+    with second_output(desk, "1920x1200", 1.5) as output:
+        app = desk.app("--tabs", "2")
+        one, two = app.launch()
+        main = app.main()
+        app.press("alt+2", "ctrl+alt+Return")
+        pop = app.wait_floating()
+        desk.swaymsg(f"[con_id={pop['id']}] move container to output {output}")
+        desk.swaymsg(f"[con_id={main['id']}] focus")
+        app.press("alt+1")
+        app.wait_selected(one)
+        desk.swaymsg(f"[con_id={pop['id']}] focus")
+        app.wait_floating()
+        app.press("ctrl+alt+Return")
+        desk.until("the activation request", lambda: app.main()["urgent"])
+        app.expect_shell(two, where="when the compositor declined activation")
+        desk.swaymsg(f"[con_id={main['id']}] focus")
+        desk.until("the pop-out to finish docking", lambda: not app.floating())
+        app.wait_main()
+        app.expect_shell(two, where="after finishing the dock")
+
+
+@test
+def dock_with_another_app_on_the_same_monitor(desk):
+    """A neighbor now next in the focus order must never receive the next command."""
+    desk.swaymsg("focus_on_window_activation urgent")
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.press("alt+2", "ctrl+alt+Return")
+    pop = app.wait_floating()
+    main = app.main()
+    desk.swaymsg(f"[con_id={main['id']}] focus")
+    app.press("alt+1")
+    app.wait_selected(one)
+
+    other = desk.app(attach_keyboard=False)
+    other.launch()
+    desk.swaymsg(f"[con_id={pop['id']}] focus")
+    app.wait_floating()
+    app.press("ctrl+alt+Return")
+    desk.until("the activation request", lambda: app.main()["urgent"])
+    app.expect_shell(two, where="with a neighbor on the same output")
+    app.press("ctrl+alt+Return")  # Cancel, then visit main without completing a dock.
+    desk.swaymsg(f"[con_id={main['id']}] focus")
+    app.wait_selected(one)
+    check(app.floating(), "A cancelled request docked on the next visit")
+    desk.swaymsg(f"[con_id={pop['id']}] focus")
+    app.wait_floating()
+    desk.wtype(*app.chords("ctrl+alt+Return"), "rec immediate", "-k", "Return")
+    receipt = dict(line.split("=", 1) for line in app.wait_file("rec-immediate").splitlines())
+    equal(int(receipt["pid"]), two.pid, "The whole first command after Dock")
+    desk.until("the direct return to the main window", lambda: not app.floating())
+    app.wait_main()
+    app.expect_shell(two, where="on a direct return to the main window")
+
+
+@test
+def docking_keeps_the_keyboard_in_its_terminal(desk):
+    """Typing continues in a docked terminal, whatever the main window showed."""
+    for main in ("lift", "closed"):
+        app = desk.app("--tabs", "2")
+        one, two = app.launch()
+        app.press("alt+2")
+        app.wait_selected(two)
+        app.press("ctrl+alt+Return")
+        window = app.wait_floating()
+        desk.swaymsg(f"[con_id={app.main()['id']}] focus")
+        desk.until("the main window to have focus", lambda: app.main()["focused"])
+        app.press("ctrl+Page_Up")
+        app.wait_selected(one)
+        if main == "lift":
+            app.press("ctrl+shift+o", "space")
+            desk.swaymsg(f"[con_id={window['id']}] focus")
+        else:
+            desk.swaymsg(f"[con_id={app.main()['id']}] kill")
+            desk.until("the main window to close", lambda: not app.main())
+        app.wait_floating()
+        app.press("ctrl+alt+Return")
+        desk.until("the pane to dock", lambda: not app.floating())
+        app.wait_main()
+        app.wait_selected(two)
+        app.expect_shell(two, where=f"after docking (main window: {main})")
+        app.stop()
+
+
+@test
+def dock_does_not_accept_a_dialog(desk):
+    """Return meant for a pop-out cannot approve Quit in the main window."""
+    desk.swaymsg("focus_on_window_activation focus")
+    try:
+        app = desk.app("--tabs", "2")
+        one, two = app.launch()
+        app.press("alt+2", "ctrl+alt+Return")
+        pop = app.wait_floating()
+        main = app.main()
+        desk.swaymsg(f"[con_id={main['id']}] focus")
+        app.press("alt+1", "ctrl+shift+q")
+        app.wait_selected(one)
+        desk.swaymsg(f"[con_id={pop['id']}] focus")
+        app.wait_floating()
+        app.press("ctrl+alt+Return")
+        app.expect_shell(two, where="when Quit was open in the main window")
+        desk.swaymsg(f"[con_id={main['id']}] focus")
+        app.wait_main()
+        app.press("Escape")
+        app.expect_shell(one, where="after explicitly dismissing Quit")
+        check(app.floating(), "The blocked Dock request remained pending")
+    finally:
+        desk.swaymsg("focus_on_window_activation urgent")
+
+
+@test
+def popout_fits_a_small_output(desk):
+    """The frame, with its Dock button, stays on an output smaller than the usual pop-out."""
+    with second_output(desk, "1920x1080", 2) as output:
+        desk.swaymsg(f"focus output {output}")
+        app = desk.app()
+        app.launch()
+        app.press("ctrl+alt+Return")
+        r = app.wait_floating()["rect"]
+        o = next(o["rect"] for o in desk.swaymsg("-t", "get_outputs") if o["name"] == output)
+        check(
+            o["x"] <= r["x"] and o["y"] <= r["y"]
+            and r["x"] + r["width"] <= o["x"] + o["width"]
+            and r["y"] + r["height"] <= o["y"] + o["height"],
+            f"The pop-out {r} does not fit on {o}",
+        )
+
+
 @test
 def splits_and_dividers(desk):
     """Panes are separate shells, and each divider moves only its own panes."""
@@ -1838,9 +2035,19 @@ def keyboard_hotplug(desk):
     app.hotplug(*app.chords("ctrl+alt+Return"), unplug_first=True)
     app.wait_floating()
     app.expect_shell(one, where="after losing keyboard focus during pop-out", hotplug=True)
+    # There was no keyboard during the trip from main, so the application
+    # cannot tell which window is next in the focus order. Sway may refuse
+    # activation. In that case select the window asking for attention.
     app.hotplug(*app.chords("ctrl+alt+Return"))
+    main = desk.until("activation or urgency after docking", lambda: (
+        w if (w := app.main()) and (w["urgent"] or w["focused"]) else None
+    ))
+    if not main["focused"]:
+        app.wait_floating()
+        desk.swaymsg(f"[con_id={main['id']}] focus")
     app.wait_main()
     app.expect_shell(one, where="after restoring the main window", hotplug=True)
+    desk.until("the pending dock on keyboard reattachment", lambda: not app.floating())
 
 
 @test

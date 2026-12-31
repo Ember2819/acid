@@ -31,21 +31,6 @@ impl View {
         desk.focus(id);
     }
 
-    // The user chose to work here. Move ownership now so even a key in
-    // this batch reaches the shell. A Wayland compositor can decline to
-    // activate another surface, and the PTY is independent of both windows.
-    pub(super) fn bring_here(id: Id, desk: &mut Workspace, cx: &mut Context<Workspace>) {
-        if let Some(window) = desk.detached.remove(&id) {
-            if let Some(term) = desk.terms.get_mut(&id) {
-                term.focus(false);
-            }
-            cx.defer(move |cx| {
-                let _ = window.update(cx, |_, w, _| w.remove_window());
-            });
-            cx.notify();
-        }
-    }
-
     pub(super) fn lift(&mut self, id: Id, desk: &mut Workspace, cx: &mut Context<Workspace>) {
         Self::bring_here(id, desk, cx);
         self.pause_filter(id);
@@ -208,13 +193,11 @@ impl View {
                     self.return_to_grid(id, desk);
                 }
                 if self.single.is_some() {
-                    if desk.main.is_some() || open_later(desk, cx, None) {
-                        w.remove_window();
-                    }
+                    self.request_dock(id, w, desk, cx);
                 } else if desk.detached.contains_key(&id) {
                     Self::bring_here(id, desk, cx);
                 } else if action == PopOut {
-                    open_later(desk, cx, Some(id));
+                    windows::open_later(desk, cx, Some(id));
                 }
             }
             Sidebar => {
@@ -365,6 +348,7 @@ impl View {
             if desk.terms.is_empty() {
                 return;
             }
+            self.finish_dock(desk, cx);
             let k = &event.keystroke;
             let m = k.modifiers;
             let key = k.key.as_str();
@@ -636,6 +620,15 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         self.link_press = None;
+        if self.single.is_none() && self.menu.is_none() && self.workspace.read(cx).docking.is_some()
+        {
+            self.workspace
+                .clone()
+                .update(cx, |desk, cx| self.finish_dock(desk, cx));
+            // The old hit map belongs to the tab we just left.
+            cx.notify();
+            return;
+        }
         let desk = self.workspace.read(cx);
         if self.saving.is_some() || !desk.terms.contains_key(&self.selected(desk)) {
             return;
@@ -1330,30 +1323,6 @@ impl View {
             .clone()
             .update(cx, |desk, cx| self.invoke(action, w, desk, cx));
     }
-}
-
-fn open_later(desk: &mut Workspace, cx: &mut Context<Workspace>, id: Option<Id>) -> bool {
-    // Reserve it now. This window may close, or the key repeat, before it opens.
-    if desk.opening.contains(&id) {
-        return true;
-    }
-    if !crate::resources::window() {
-        desk.alert =
-            Some("Open file limit reached. Close a terminal before opening a window.".into());
-        return false;
-    }
-    desk.opening.insert(id);
-    let desk = cx.entity();
-    cx.defer(move |cx| {
-        let task = open_reserved(desk, id, None, cx);
-        cx.spawn(async move |_| {
-            if let Err(error) = task.await {
-                let _ = writeln!(std::io::stderr(), "{error:#}");
-            }
-        })
-        .detach();
-    });
-    true
 }
 
 fn button_code(button: MouseButton) -> u8 {
