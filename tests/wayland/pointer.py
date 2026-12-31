@@ -428,6 +428,32 @@ def ctrl_click_requires_focus(desk):
 
 
 @test
+def browse_layout_preview(desk):
+    """Browsing the diagram leaves the saved focus and the current shells alone."""
+    base, folder, _ = suite.cli_layout(desk)
+    app, mouse, [one] = start(desk)
+    suite.layout_sheet(app, save=False)
+    app.type(base.name)
+    settle(desk)
+    # Step through the tab pages of the preview, then inspect a pane.
+    mouse.click(W / 2 + 280, H * 0.15 + 64)
+    app.press("alt+Left", "alt+Right")
+    mouse.move(W / 2 + 117, H * 0.15 + 162)
+    settle(desk)
+    equal(app.shells(), [one], "Preview started a shell")
+    # The diagram now shows the first tab. Opening adds both saved tabs,
+    # with the right-hand pane in the second tab still focused.
+    mouse.click(W / 2 - 156, H * 0.15 + 66)
+    first, lone, left, right = app.wait_shells(4)
+    equal(first, one, "Original shell after opening")
+    app.wait_selected(right)
+    equal(app.expect_shell(right)["cwd"], str(folder), "Saved pane focus")
+    desk.until("saved columns to settle", lambda: left.size()[0] < right.size()[0])
+    app.press("alt+2")
+    app.expect_shell(lone)
+
+
+@test
 def click_to_edit_shortcut(desk):
     """Clicking a shortcut label records a new key without invoking the command."""
     app, mouse, [one] = start(desk)

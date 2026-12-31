@@ -238,8 +238,10 @@ impl View {
             }
             CreateSession => desk.show_session(self.edit.value().trim().to_owned(), true, cx),
             ApplyLayout(index) => {
-                if let Some(name) = catalog.names.get(index) {
-                    self.open_layout(name.clone(), cx);
+                if let Some(name) = catalog.names.get(index).cloned() {
+                    // Keep the selected row and its preview in place during startup.
+                    self.catalog = catalog;
+                    self.open_layout(name, cx);
                 }
             }
             Switch => self.show_menu(Menu::Switch, desk),
@@ -879,6 +881,7 @@ impl View {
                 Target::Preference(i, step) => self.change_preference(i, step, desk, cx),
                 Target::Option(i) => self.select_option(i, desk, cx),
                 Target::CloseOptions => self.close_options(),
+                Target::LayoutTab(forward) => self.browse_diagram(forward),
                 Target::MenuItem(i) => {
                     self.choice = i;
                     self.accept_menu(w, desk, cx);

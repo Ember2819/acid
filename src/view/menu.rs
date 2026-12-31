@@ -1,3 +1,4 @@
+use super::layout_preview::Position;
 use super::*;
 use crate::motion::Pose;
 use crate::{
@@ -482,6 +483,14 @@ impl View {
             return;
         }
         let key = k.key.as_str();
+        if menu == Menu::Layouts
+            && k.modifiers == gpui::Modifiers::alt()
+            && matches!(key, "left" | "right")
+            && Position::for_area(self.size.inset(9.)) != Position::Hidden
+        {
+            self.browse_diagram(key == "right");
+            return;
+        }
         if key == "escape" || (key == "g" && k.modifiers.control && !matches!(menu, Menu::Find(_)))
         {
             if matches!(menu, Menu::ReplaceLayout(_)) {
@@ -571,7 +580,17 @@ impl View {
         } else {
             0.
         };
-        let max_rows = ((area.h - head - footer - 15.) / row)
+        let space = if menu == Menu::Layouts {
+            Position::for_area(area)
+        } else {
+            Position::Hidden
+        };
+        let diagram = if items.is_empty() && self.catalog.pending.is_none() {
+            Position::Hidden
+        } else {
+            space
+        };
+        let max_rows = ((area.h - head - footer - diagram.extra_height() - 15.) / row)
             .floor()
             .clamp(1., 10.) as usize;
         let n = items.len().clamp(1, max_rows);
@@ -595,10 +614,10 @@ impl View {
             ),
             Menu::Sessions => Rect::new(10., 44., 373., head + n as f32 * row + 7.),
             Menu::Switch | Menu::Layouts => Rect::new(
-                area.cx() - 228.,
+                area.cx() - space.width() * 0.5,
                 (area.h * 0.15).min(136.),
-                456.,
-                head + n as f32 * row + 7.,
+                space.width(),
+                head + diagram.rows(n) as f32 * row + 7. + diagram.extra_height(),
             ),
             Menu::Record => area.center(414., 204.),
             Menu::Commands | Menu::Shortcuts => {
@@ -783,6 +802,7 @@ impl View {
                         },
                     ));
                 }
+                let r = self.draw_diagram(p, diagram, r, head);
                 let rows = Rect::new(
                     r.x + 1.,
                     r.y + head,
@@ -886,6 +906,15 @@ impl View {
                                 13.,
                                 W::NORMAL,
                                 t.ink(if selected { 0.82 } else { 0.66 }),
+                            );
+                        } else if matches!(item.action, Action::ApplyLayout(_) | Action::Session(_))
+                        {
+                            p.text(
+                                Rect::new(b.x + 12., b.y, right - b.x - 12., b.h),
+                                &item.title,
+                                13.5,
+                                W::MEDIUM,
+                                fg,
                             );
                         } else {
                             let leading = Rect::new(b.x + 5., b.y, 26., b.h);

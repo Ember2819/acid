@@ -7,6 +7,7 @@ mod glide;
 mod grid_find;
 mod history;
 mod ime;
+mod layout_preview;
 mod links;
 mod menu;
 mod preferences;
@@ -167,6 +168,8 @@ enum Target {
     Dismiss,
     Backdrop,
     MenuItem(usize),
+    LayoutTab(bool),
+    LayoutFolder(usize),
     EditShortcut(usize),
     ClearShortcut,
     ResetShortcut,
@@ -196,6 +199,7 @@ impl Target {
             | Self::Move
             | Self::Strip
             | Self::Menu
+            | Self::LayoutFolder(_)
             | Self::Backdrop
             | Self::Dismiss
             | Self::CloseOptions => CursorStyle::Arrow,
@@ -520,6 +524,7 @@ impl Render for View {
         let bg = self.workspace.read(cx).theme.base();
         let size = window.viewport_size();
         let area = Rect::new(0., 0., size.width.into(), size.height.into());
+        self.schedule_diagram(area, cx);
         div()
             .size_full()
             .overflow_hidden()

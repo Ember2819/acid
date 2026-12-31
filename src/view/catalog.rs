@@ -11,6 +11,7 @@ use std::rc::Rc;
 #[derive(Default)]
 pub(super) struct Catalog {
     pub names: Vec<String>,
+    pub preview: layout_preview::Preview,
     pub pending: Option<Pending>,
     matches: Option<(String, Rc<Vec<Command>>)>,
 }

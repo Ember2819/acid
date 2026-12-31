@@ -158,11 +158,32 @@ impl Blueprint {
             used.insert(tab.id);
             tree_ids(&tab.tree, &mut used);
         }
-        let mut leaf = |dir: &Path| -> Result<Id> {
+        self.materialize(layout, |dir| {
             let id = spawn(dir)?;
             ensure!(used.insert(id), "Pane ID {id} is already in use");
             Ok(id)
-        };
+        })
+    }
+
+    /// A private set of pane IDs indexing the returned directory list.
+    /// The picker needs only the saved structure, even on an offline mount.
+    /// Never probe a working directory or start a shell for a preview.
+    pub fn preview(&self) -> Result<(Layout, Vec<PathBuf>)> {
+        let mut directories = Vec::with_capacity(self.count());
+        let mut layout = Layout::default();
+        self.materialize(&mut layout, |path| {
+            let id = directories.len() as Id;
+            directories.push(path.to_owned());
+            Ok(id)
+        })?;
+        Ok((layout, directories))
+    }
+
+    fn materialize(
+        &self,
+        layout: &mut Layout,
+        mut leaf: impl FnMut(&Path) -> Result<Id>,
+    ) -> Result<()> {
         let mut tabs = Vec::with_capacity(self.tabs.len());
         for saved in &self.tabs {
             let tree = saved.tree(&mut leaf)?;
@@ -538,6 +559,18 @@ mod tests {
             dividers(first, ids);
             dividers(second, ids);
         }
+    }
+
+    #[test]
+    fn diagrams_keep_order_focus_and_ratios_without_visiting_the_folders() {
+        let original = sample();
+        let saved = Blueprint::capture(&original, |id| format!("/offline/{id}").into()).unwrap();
+        let (preview, paths) = saved.preview().unwrap();
+        assert_eq!(paths.len(), 7);
+        assert_eq!(preview.all(), (0..7).collect::<Vec<_>>());
+        assert_eq!(paths[preview.focused() as usize], Path::new("/offline/3"));
+        let round_trip = Blueprint::capture(&preview, |id| paths[id as usize].clone()).unwrap();
+        assert_eq!(round_trip, saved);
     }
 
     #[test]

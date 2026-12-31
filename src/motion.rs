@@ -26,6 +26,7 @@ pub enum Key {
     Toggle(usize),
     Segment(usize),
     Choice,
+    Diagram,
     Tooltip,
     Scroll,
     Alerts,
