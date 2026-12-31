@@ -13,6 +13,11 @@ Multi Term changes only `src/linux/wayland/client.rs`.
 - When keyboard focus disappears while opening a floating window, use the
   pointer-focused toplevel or the earliest remaining toplevel as its parent.
   This keeps transient terminals floating on tiling compositors.
+- Only enable text input after an enter event and clear preedit on leave.
+  Preserve the input object across device changes so input methods survive
+  keyboard and mouse hotplug.
+- Treat one ASCII character that ends a composition as committed text. This
+  keeps a late commit from acting as a shortcut in a different pane.
 
-When updating GPUI, check both paths on Wayland and remove the local package
+When updating GPUI, repeat the keyboard, pointer and IME tests on Wayland and remove the local package
 once the published version covers them.

@@ -18,12 +18,9 @@ use gpui::{
     ElementInputHandler, EntityInputHandler, Font, Keystroke, Pixels, Point, ShapedLine, TextAlign,
     TextRun, UTF16Selection, UnderlineStyle, point,
 };
-use std::ops::Range;
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 const CARET: f32 = 1.5;
-/// GPUI asks whether text is accepted once per frame, and a draw may happen between two of those.
-/// Refusing for two draws makes sure that it notices, which resets the input method.
-const RESET_DRAWS: u8 = 2;
 
 /// What receives composed text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +59,8 @@ pub(super) struct Composition {
     menu: Option<Menu>,
     marked: Option<Marked>,
     placed: Option<Placed>,
-    refuse: u8,
+    /// Refuse text for now, so that the backend resets the input method.
+    refuse: Rc<Cell<bool>>,
 }
 
 impl Composition {
@@ -73,8 +71,12 @@ impl Composition {
 
     /// A finished dead key or compose sequence arrives as a key with text, without GPUI removing
     /// the accent it had marked. Keys that continue the sequence have no text.
+    ///
+    /// A shortcut such as alt-2 has text too, but is not typed. The composition must outlive it for
+    /// [`Self::settle`] to notice that its owner lost the focus.
     pub fn key_down(&mut self, k: &Keystroke) {
-        if k.key_char.is_some() {
+        let m = k.modifiers;
+        if k.key_char.is_some() && !m.control && !m.alt && !m.platform {
             self.clear();
         }
     }
@@ -104,15 +106,15 @@ impl Composition {
         (!text.is_empty()).then_some((owner, text))
     }
 
-    /// Advance to the next draw. Returns whether text must be refused to reset the input method,
-    /// because its composition belonged to something that lost the focus.
+    /// Drop a composition that belonged to something which lost the focus. Returns whether it did,
+    /// in which case text is refused until [`Self::refuse`] is unset.
     fn settle(&mut self, owner: Option<Owner>) -> bool {
-        self.refuse = self.refuse.saturating_sub(1);
-        if self.marked.as_ref().is_some_and(|m| Some(m.owner) != owner) {
+        let lost = self.marked.as_ref().is_some_and(|m| Some(m.owner) != owner);
+        if lost {
             self.clear();
-            self.refuse = RESET_DRAWS;
+            self.refuse.set(true);
         }
-        self.refuse > 0
+        lost
     }
 
     fn selection(&self) -> Range<usize> {
@@ -199,7 +201,7 @@ impl View {
     }
 
     fn ime_owner(&self, window: &Window, cx: &App) -> Option<Owner> {
-        if self.ime.refuse > 0 {
+        if self.ime.refuse.get() {
             return None;
         }
         self.ime_route(window, self.workspace.read(cx))
@@ -212,7 +214,13 @@ impl View {
         self.ime.menu = field.and(self.menu);
         let owner = self.ime_route(p.window, desk);
         if self.ime.settle(owner) {
-            p.window.request_animation_frame();
+            // The backend asks whether text is accepted at the end of each frame. Key events may
+            // draw any number of times between frames, so count frames and not draws. The first
+            // callback runs before the backend has asked, the second after.
+            let refuse = self.ime.refuse.clone();
+            p.window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |_, _| refuse.set(false));
+            });
         }
         let old = self.ime.placed.take().map(|old| (old.cell, old.x));
         let theme = p.theme;
@@ -539,16 +547,19 @@ mod tests {
     }
 
     #[test]
-    fn focus_change_resets_the_input_method_for_a_full_frame() {
+    fn focus_change_resets_the_input_method_once() {
         let mut ime = Composition::default();
         assert!(!ime.settle(Some(ONE)));
         ime.mark(ONE, "ni", None);
         assert!(!ime.settle(Some(ONE)));
         assert_eq!(text(&ime), Some("ni"));
+        assert!(!ime.refuse.get());
         assert!(ime.settle(Some(TWO)));
         assert!(ime.marked.is_none());
-        assert!(ime.settle(Some(TWO)));
+        // More draws before the next frame do not end the refusal.
         assert!(!ime.settle(Some(TWO)));
+        assert!(!ime.settle(Some(TWO)));
+        assert!(ime.refuse.get());
     }
 
     #[test]
@@ -559,6 +570,17 @@ mod tests {
         assert_eq!(text(&ime), Some("´"));
         ime.key_down(&key("eacute", Some("é")));
         assert!(ime.marked.is_none());
+    }
+
+    #[test]
+    fn composition_outlives_a_shortcut_that_has_text() {
+        let mut ime = Composition::default();
+        ime.mark(ONE, "ni", None);
+        let mut alt_2 = key("2", Some("2"));
+        alt_2.modifiers.alt = true;
+        ime.key_down(&alt_2);
+        assert_eq!(text(&ime), Some("ni"));
+        assert_eq!(ime.commit(Some(TWO), "你"), None);
     }
 
     #[test]

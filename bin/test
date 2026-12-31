@@ -18,6 +18,7 @@ case "${1:-}" in
         app=${CARGO_TARGET_DIR:-target}/release/multi-term
         bin/test-wayland "$app"
         bin/test-pointer "$app"
+        bin/test-ime "$app"
         ;;
     *) echo "Usage: bin/test [--shell|--terminal|--wayland]" >&2; exit 2 ;;
 esac

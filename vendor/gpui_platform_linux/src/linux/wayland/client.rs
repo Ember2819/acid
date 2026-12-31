@@ -372,6 +372,8 @@ pub(crate) struct WaylandClientState {
     data_device: Option<wl_data_device::WlDataDevice>,
     primary_selection: Option<zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1>,
     text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
+    /// Whether the text input is between its enter and leave events.
+    text_input_entered: bool,
     pre_edit_text: Option<String>,
     ime_pre_edit: Option<String>,
     ime_pre_edit_range: Option<Range<usize>>,
@@ -780,6 +782,11 @@ impl WaylandClientStatePtr {
     pub fn enable_ime(&self) {
         let client = self.get_client();
         let mut state = client.borrow_mut();
+        // Enabling is only valid after an enter event, which enables it by itself.
+        // Sway ignores that second request, so an input method started later stays off.
+        if state.text_input.is_some() && !state.text_input_entered {
+            return;
+        }
         state.ime_enabled = Some(true);
         state.last_ime_cursor_rectangle = None;
         let Some(text_input) = state.text_input.take() else {
@@ -1162,6 +1169,7 @@ impl WaylandConnection {
             data_device,
             primary_selection,
             text_input: None,
+            text_input_entered: false,
             pre_edit_text: None,
             ime_pre_edit: None,
             ime_pre_edit_range: None,
@@ -2087,17 +2095,15 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
             if capabilities.contains(wl_seat::Capability::Keyboard) {
                 let keyboard = seat.get_keyboard(qh, ());
 
-                if let Some(text_input) = state.text_input.take() {
-                    text_input.destroy();
-                    state.ime_pre_edit = None;
-                    state.composing = false;
+                // Keep it when another capability changes, such as when a mouse is
+                // plugged in. A new one may get no enter event until the focus moves.
+                if state.text_input.is_none() {
+                    state.text_input = state
+                        .globals
+                        .text_input_manager
+                        .as_ref()
+                        .map(|text_input_manager| text_input_manager.get_text_input(seat, qh, ()));
                 }
-
-                state.text_input = state
-                    .globals
-                    .text_input_manager
-                    .as_ref()
-                    .map(|text_input_manager| text_input_manager.get_text_input(seat, qh, ()));
 
                 if let Some(wl_keyboard) = &state.wl_keyboard {
                     wl_keyboard.release();
@@ -2378,15 +2384,24 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
         let mut state = client.borrow_mut();
         match event {
             zwp_text_input_v3::Event::Enter { .. } => {
+                state.text_input_entered = true;
                 drop(state);
                 this.enable_ime();
             }
             zwp_text_input_v3::Event::Leave { .. } => {
+                state.text_input_entered = false;
+                state.ime_pre_edit = None;
+                state.ime_pre_edit_range = None;
+                let window = state.keyboard_focused_window.clone();
                 drop(state);
                 this.disable_ime();
+                // The keyboard focus stays when the input method itself went away.
+                if let Some(window) = window {
+                    window.handle_ime(ImeInput::DeleteText);
+                }
             }
             zwp_text_input_v3::Event::CommitString { text } => {
-                state.composing = false;
+                let composed = std::mem::take(&mut state.composing);
                 let Some(window) = state.keyboard_focused_window.clone() else {
                     return;
                 };
@@ -2395,7 +2410,8 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                     drop(state);
                     // IBus Intercepts keys like `a`, `b`, but those keys are needed for vim mode.
                     // We should only send ASCII characters to Zed, otherwise a user could remap a letter like `か` or `相`.
-                    if commit_text.len() == 1 {
+                    // The result of a composition is text, which must not follow the focus elsewhere.
+                    if commit_text.len() == 1 && !composed {
                         window.handle_input(PlatformInput::KeyDown(KeyDownEvent {
                             keystroke: Keystroke {
                                 modifiers: Modifiers::default(),
