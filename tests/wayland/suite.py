@@ -805,6 +805,36 @@ def session_picker_reconnects_by_name(desk):
 
 
 @test
+def session_picker_uses_the_requesting_workspace(desk):
+    """The session being raised has no current input. Its picker does."""
+    desk.swaymsg("workspace 1")
+    previous = desk.env
+    try:
+        # A launcher's token should never be inherited by the shell.
+        desk.env = previous | {"XDG_ACTIVATION_TOKEN": "test-launch-1"}
+        first = desk.app()
+    finally:
+        desk.env = previous
+    original, = first.launch()
+    first.run("MARK=original")
+    first.expect_shell(original, "original")
+    desk.swaymsg("workspace 2")
+    try:
+        desk.swaymsg("focus_on_window_activation focus")
+        second = desk.app()
+        current, = second.launch()
+        desk.wtype(*second.chords("ctrl+shift+g"), first.name, "-k", "Return")
+        first.wait_selected(original)
+        first.run('test -z "${XDG_ACTIVATION_TOKEN+x}" && rec unchanged')
+        first.wait_file("rec-unchanged")
+        first.expect_shell(original, "original")
+        equal(second.shells(), [current], "Lost the picker shell")
+    finally:
+        desk.swaymsg("focus_on_window_activation urgent")
+        desk.swaymsg("workspace 1")
+
+
+@test
 def layout_picker_tracks_filtered_choice(desk):
     """One burst of keys filters, moves, and opens. Escape discards the first picker."""
     app = desk.app()

@@ -30,6 +30,11 @@ Unknown transitions leave the hint empty.
 
 ## Wayland
 
+- `Desktop::activation_token` requests a single-use
+  [activation token](https://wayland.app/protocols/xdg-activation-v1)
+  from the latest key or pointer press. A launcher can pass it to another
+  client, which uses `Desktop::activate` on its own surface. A missing
+  token never blocks opening a window. Focus policy belongs to the compositor.
 - The Wayland keymap state backports Benjamin Houx’s
   [GPUI #494](https://github.com/zed-industries/gpui/pull/494) to the published
   0.3.0 API. Sway may deliver keyboard modifiers before a keymap. Preserve
@@ -42,7 +47,7 @@ Unknown transitions leave the hint empty.
   keyboard and mouse hotplug.
 - Treat one ASCII character that ends a composition as committed text. This
   keeps a late commit from acting as a shortcut in a different pane.
-- GPUI's `read_from_clipboard_async` and the local `Selections::primary`
+- GPUI's `read_from_clipboard_async` and the local `Desktop::primary`
   handle receive in the background. Reject an external transfer after four
   seconds without progress or above 64 MiB. Synchronous reads have a
   one-second total limit.
@@ -52,7 +57,7 @@ Unknown transitions leave the hint empty.
 - Keep each file offer separate from the clipboard. Acknowledge the
   compositor's drag serial for copy only. Report the position to GPUI
   on enter, then make the actual transfer available once through
-  `Selections::dropped_files` during Submit. Reject incomplete or non-local
+  `Desktop::dropped_files` during Submit. Reject incomplete or non-local
   URI lists, and cap transfers at 4 MiB.
 
 ## X11

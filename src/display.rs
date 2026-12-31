@@ -5,6 +5,7 @@ use std::{cell::Cell, io::Write, process::ExitCode, rc::Rc, time::Duration};
 use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender};
 use gpui::{App, Entity, GraphicalEnvironment, QuitMode, WindowingRequest};
+use gpui_platform_linux::Desktop;
 
 use crate::{
     Workspace,
@@ -15,15 +16,15 @@ use crate::{
 pub fn run(options: Options, instance: Instance) -> Result<ExitCode> {
     let mut display = GraphicalEnvironment::detect();
     // GPUI takes the activation token from the process when it starts.
-    display.activation_token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+    display.activation_token = launch::startup_token();
     let inherited = std::env::var_os("WAYLAND_SOCKET").is_some();
     let error = Rc::new(Cell::new(None));
     let failed = error.clone();
     let exit = Rc::new(Cell::new(ExitCode::SUCCESS));
     let command_result = exit.clone();
-    let (app, selections) = gpui_platform_linux::application_with_selections();
+    let (app, desktop) = gpui_platform_linux::application_with_desktop();
     let start = move |result: Result<()>, cx: &mut App| {
-        cx.set_global(selections);
+        cx.set_global(desktop);
         cx.spawn(async move |cx| {
             let startup = async {
                 result.context("Could not connect to the display")?;
@@ -116,7 +117,7 @@ fn listen(workspace: Entity<Workspace>, requests: Receiver<Request>, cx: &mut Ap
             .await;
             match event {
                 Event::End => break,
-                Event::Show(request) => {
+                Event::Show(mut request) => {
                     // The windows of a display that just disappeared may still be closing.
                     while cx.update(|cx| {
                         cx.graphical_environment().is_none() && !cx.windows().is_empty()
@@ -125,11 +126,13 @@ fn listen(workspace: Entity<Workspace>, requests: Receiver<Request>, cx: &mut Ap
                             .timer(Duration::from_millis(5))
                             .await;
                     }
+                    let mut token = request.token.take();
                     let connect = cx.update(|cx| {
                         cx.graphical_environment().is_none().then(|| {
-                            cx.request_windowing(WindowingRequest::Windowed(
-                                GraphicalEnvironment::detect(),
-                            ))
+                            // GPUI uses the token for the new connection's first window.
+                            let mut display = GraphicalEnvironment::detect();
+                            display.activation_token = token.take();
+                            cx.request_windowing(WindowingRequest::Windowed(display))
                         })
                     });
                     if let Some(job) = connect
@@ -145,6 +148,15 @@ fn listen(workspace: Entity<Workspace>, requests: Receiver<Request>, cx: &mut Ap
                     let shown = cx
                         .update(|cx| view::open(workspace.clone(), None, cx))
                         .await;
+                    if shown.is_ok()
+                        && let Some(token) = token
+                    {
+                        cx.update(|cx| {
+                            if let Some(window) = workspace.read(cx).main {
+                                cx.global::<Desktop>().activate(window, token);
+                            }
+                        });
+                    }
                     request.finish(shown.is_ok());
                     if let Err(error) = shown {
                         let _ = writeln!(std::io::stderr(), "{error:#}");

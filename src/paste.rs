@@ -267,7 +267,7 @@ impl Workspace {
         }
         let read = match selection {
             Selection::Primary => {
-                let read = cx.global::<gpui_platform_linux::Selections>().primary();
+                let read = cx.global::<gpui_platform_linux::Desktop>().primary();
                 if read.is_ready() {
                     match smol::block_on(read) {
                         Ok(None) => return false,
@@ -279,9 +279,7 @@ impl Workspace {
             }
             Selection::Clipboard => cx.read_from_clipboard_async(),
             // Reserve the position in the input queue at release time.
-            Selection::Files => cx
-                .global::<gpui_platform_linux::Selections>()
-                .dropped_files(),
+            Selection::Files => cx.global::<gpui_platform_linux::Desktop>().dropped_files(),
         };
         t.wait_for_paste(selection, |ticket| {
             cx.spawn(async move |desk, cx| {

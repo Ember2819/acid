@@ -32,7 +32,7 @@ pub(crate) use x11::*;
 
 use std::rc::Rc;
 
-use gpui::{ClipboardItem, ClipboardReadError, Task, WindowingModes};
+use gpui::{AnyWindowHandle, ClipboardItem, ClipboardReadError, Task, WindowingModes};
 
 thread_local! {
     static FOCUS_FROM: std::cell::Cell<Option<gpui::WindowId>> = const { std::cell::Cell::new(None) };
@@ -63,13 +63,28 @@ pub(crate) enum SelectionKind {
     FileDrop,
 }
 
-/// The Linux selections GPUI does not expose asynchronously. A weak
-/// reference follows this application's display changes.
-pub struct Selections(std::rc::Weak<LinuxPlatform>);
+/// Asynchronous selections and cross-process activation. A weak reference
+/// follows the application's display changes without keeping it alive.
+pub struct Desktop(std::rc::Weak<LinuxPlatform>);
 
-impl gpui::Global for Selections {}
+impl gpui::Global for Desktop {}
 
-impl Selections {
+impl Desktop {
+    /// Ask for permission to activate another client from the latest press.
+    pub fn activation_token(&self, app_id: &str) -> Task<Option<String>> {
+        match self.0.upgrade() {
+            Some(platform) => platform.activation_token(app_id),
+            None => Task::ready(None),
+        }
+    }
+
+    /// Give a launcher's token to the compositor that owns this window.
+    pub fn activate(&self, window: AnyWindowHandle, token: String) {
+        if let Some(platform) = self.0.upgrade() {
+            platform.activate_with_token(window, token);
+        }
+    }
+
     fn read(
         &self,
         which: SelectionKind,
@@ -91,10 +106,10 @@ impl Selections {
     }
 }
 
-pub fn application_with_selections() -> (gpui::Application, Selections) {
+pub fn application_with_desktop() -> (gpui::Application, Desktop) {
     let platform = Rc::new(LinuxPlatform::new(default_modes(false)));
-    let selections = Selections(Rc::downgrade(&platform));
-    (gpui::Application::with_platform(platform), selections)
+    let desktop = Desktop(Rc::downgrade(&platform));
+    (gpui::Application::with_platform(platform), desktop)
 }
 
 /// Returns the default platform implementation for the current OS.

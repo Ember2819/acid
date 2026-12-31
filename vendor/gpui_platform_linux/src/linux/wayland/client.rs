@@ -615,6 +615,8 @@ pub(crate) enum PendingActivation {
     Path(PathBuf),
     /// A window from ourselves to raise.
     Window(ObjectId),
+    /// A user request to focus a window owned by a different client.
+    Transfer(smol::channel::Sender<String>),
 }
 
 impl WaylandClientState {
@@ -1549,6 +1551,42 @@ impl WaylandConnection {
         self.0.borrow().cursor_hidden_window.is_none()
     }
 
+    pub(crate) fn activation_token(&self, app_id: &str) -> Task<Option<String>> {
+        let state = self.0.borrow();
+        let (Some(activation), Some(context)) = (
+            &state.globals.activation,
+            state.serial_tracker.activation_context(),
+        ) else {
+            return Task::ready(None);
+        };
+        let (tx, rx) = smol::channel::bounded(1);
+        let token =
+            activation.get_activation_token(&state.globals.qh, PendingActivation::Transfer(tx));
+        token.set_serial(context.serial.as_raw(), &state.wl_seat);
+        token.set_surface(&context.requesting_surface);
+        token.set_app_id(app_id.to_owned());
+        token.commit();
+
+        // A display may go away before Done. Activation is optional.
+        let executor = state.common.borrow().background_executor.clone();
+        let timeout = executor.timer(Duration::from_millis(150));
+        executor.spawn(async move {
+            smol::future::or(async { rx.recv().await.ok() }, async {
+                timeout.await;
+                None
+            })
+            .await
+        })
+    }
+
+    pub(crate) fn activate_with_token(&self, handle: AnyWindowHandle, token: String) {
+        let state = self.0.borrow();
+        let window = state.windows.values().find(|w| w.handle() == handle);
+        if let (Some(activation), Some(window)) = (&state.globals.activation, window) {
+            activation.activate(token, &window.surface());
+        }
+    }
+
     pub(crate) fn open_uri(&self, uri: &str) {
         let state = self.0.borrow();
         if let (Some(activation), Some(context)) = (
@@ -2115,6 +2153,9 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
                 }
                 PendingActivation::Path(path) => {
                     reveal_path_internal(executor, path.clone(), Some(token), environment)
+                }
+                PendingActivation::Transfer(sender) => {
+                    let _ = sender.try_send(token);
                 }
                 PendingActivation::Window(window) => {
                     let activation = state.globals.activation.clone();
@@ -3111,7 +3152,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                 let position = Point::new(x.into(), y.into());
                 state.drag.enter(id, window.clone(), position, legacy);
                 drop(state);
-                // Empty paths denote a deferred read through Selections.
+                // Empty paths denote a deferred read through Desktop.
                 window.handle_input(PlatformInput::FileDrop(FileDropEvent::Entered {
                     position,
                     paths: gpui::ExternalPaths::default(),

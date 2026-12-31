@@ -43,10 +43,14 @@ impl Workspace {
             .terms
             .get(&self.layout.focused())
             .map(|t| t.cwd.clone());
+        let token = cx
+            .global::<gpui_platform_linux::Desktop>()
+            .activation_token("multi-term");
         cx.spawn(async move |weak, cx| {
+            let token = token.await;
             let request = cx
                 .background_executor()
-                .spawn(async move { open(&name, create, cwd, executable) })
+                .spawn(async move { open(&name, create, cwd, executable, token) })
                 .await;
             if let Err(error) = request {
                 let _ = weak.update(cx, |desk, cx| {
@@ -150,9 +154,15 @@ impl Workspace {
     }
 }
 
-fn open(name: &str, create: bool, cwd: Option<PathBuf>, executable: Option<PathBuf>) -> Result<()> {
+fn open(
+    name: &str,
+    create: bool,
+    cwd: Option<PathBuf>,
+    executable: Option<PathBuf>,
+    token: Option<String>,
+) -> Result<()> {
     launch::validate_name(name)?;
-    if launch::activate(name)? {
+    if launch::activate(name, token.as_deref())? {
         return Ok(());
     }
     anyhow::ensure!(create, "Session {name} has ended");
@@ -167,6 +177,9 @@ fn open(name: &str, create: bool, cwd: Option<PathBuf>, executable: Option<PathB
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
+    if let Some(token) = token {
+        cmd.env("XDG_ACTIVATION_TOKEN", token);
+    }
     if let Some(cwd) = cwd.filter(|p| p.is_dir()) {
         cmd.current_dir(cwd);
     }

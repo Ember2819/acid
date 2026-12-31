@@ -328,6 +328,23 @@ impl LinuxPlatform {
         self.connection.borrow().read_selection(which)
     }
 
+    #[cfg_attr(not(feature = "wayland"), allow(unused_variables))]
+    pub(crate) fn activation_token(&self, app_id: &str) -> Task<Option<String>> {
+        #[cfg(feature = "wayland")]
+        if let DisplayConnection::Wayland(connection) = &*self.connection.borrow() {
+            return connection.activation_token(app_id);
+        }
+        Task::ready(None)
+    }
+
+    #[cfg_attr(not(feature = "wayland"), allow(unused_variables))]
+    pub(crate) fn activate_with_token(&self, window: AnyWindowHandle, token: String) {
+        #[cfg(feature = "wayland")]
+        if let DisplayConnection::Wayland(connection) = &*self.connection.borrow() {
+            connection.activate_with_token(window, token);
+        }
+    }
+
     /// Creates the platform, headless until `run` connects it in its initial mode.
     pub(crate) fn new(allowed_modes: WindowingModes) -> Self {
         let startup = StartupEnvironment {

@@ -1,12 +1,14 @@
 //! One in-memory multiplexer per user, graphical display and session name.
-//! A second launch only asks it to show its window. No terminal input,
-//! environment variables or shell commands travel over this socket.
+//! A second launch only asks it to show its window. No terminal input or
+//! shell commands travel over this socket.
 //!
 //! The session name is held by a listening abstract socket, so the kernel frees
 //! it when the owner exits and no stale file can remain. Connecting is the whole
-//! request. A client sends nothing and the owner returns one byte once the UI
-//! has handled the request or the session has reported why it can't. If
-//! the owner exits before answering, a launch can start the session itself.
+//! request. A client may add the activation token its launcher gave it, since
+//! only the owner can raise its window, and then stops writing. The owner
+//! returns one byte once the UI has handled the request or the session has
+//! reported why it can't. If the owner exits before answering, a launch can
+//! start the session itself.
 use crate::blueprint::Blueprint;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -16,6 +18,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     mem::offset_of,
+    net::Shutdown,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         linux::net::SocketAddrExt,
@@ -58,6 +61,10 @@ F1 shows commands. Ctrl+Shift+Q ends a session after confirmation.";
 const LAUNCH_WAIT: Duration = Duration::from_secs(10);
 const ACTIVATE_WAIT: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_millis(10);
+/// How long an owner waits for a client to stop writing. Older ones never do.
+const TOKEN_WAIT: Duration = Duration::from_millis(50);
+/// Far above any known token, and small enough that sending one never blocks.
+const TOKEN_LIMIT: usize = 1024;
 
 #[derive(Debug)]
 pub struct Options {
@@ -313,6 +320,7 @@ fn acquire_in(scope: &str, options: &Options, wait: Duration) -> Result<Instance
     validate_name(&options.name)?;
     let socket = format!("{scope}{}", options.name);
     let addr = SocketAddr::from_abstract_name(&socket)?;
+    let token = startup_token();
     let deadline = Instant::now() + wait;
     loop {
         match UnixListener::bind_addr(&addr) {
@@ -320,7 +328,9 @@ fn acquire_in(scope: &str, options: &Options, wait: Duration) -> Result<Instance
             Err(e) if e.kind() == io::ErrorKind::AddrInUse => {}
             Err(e) => return Err(e).context("Could not create the session"),
         }
-        if notify(&socket, deadline).context("Could not reconnect to the running session")? {
+        if notify(&socket, token.as_deref(), deadline)
+            .context("Could not reconnect to the running session")?
+        {
             return Ok(Instance::Attached);
         }
         // Another launch is between bind and listen, or the owner just left.
@@ -335,18 +345,18 @@ fn acquire_in(scope: &str, options: &Options, wait: Duration) -> Result<Instance
 /// Asks a running session to show its window. Returns false if it is not running.
 /// Never starts a session. Waits up to three seconds for that session's UI, so
 /// call this from a background thread rather than the UI thread.
-pub fn activate(name: &str) -> Result<bool> {
-    activate_in(&scope(), name, ACTIVATE_WAIT)
+pub fn activate(name: &str, token: Option<&str>) -> Result<bool> {
+    activate_in(&scope(), name, token, ACTIVATE_WAIT)
 }
 
-fn activate_in(scope: &str, name: &str, wait: Duration) -> Result<bool> {
+fn activate_in(scope: &str, name: &str, token: Option<&str>, wait: Duration) -> Result<bool> {
     validate_name(name)?;
-    notify(&format!("{scope}{name}"), Instant::now() + wait)
+    notify(&format!("{scope}{name}"), token, Instant::now() + wait)
         .with_context(|| format!("Could not activate session {name}"))
 }
 
 /// Returns whether the owner took the request, or false if there is no listener.
-fn notify(socket: &str, deadline: Instant) -> Result<bool> {
+fn notify(socket: &str, mut token: Option<&str>, deadline: Instant) -> Result<bool> {
     let mut closed = false;
     loop {
         let stream = match connect(socket.as_bytes()) {
@@ -366,6 +376,8 @@ fn notify(socket: &str, deadline: Instant) -> Result<bool> {
             // The request is queued. Waiting could block the UI that must take it.
             return Ok(true);
         }
+        // Only once: a version that closes connections unread would reset them all.
+        send_token(&stream, token.take());
         match reply(stream, deadline)? {
             Reply::Taken => return Ok(true),
             Reply::NoCapacity => bail!(
@@ -460,13 +472,62 @@ fn reply(mut stream: UnixStream, deadline: Instant) -> Result<Reply> {
     }
 }
 
+pub fn startup_token() -> Option<String> {
+    let wayland = env::var_os("WAYLAND_DISPLAY")?;
+    if wayland.is_empty() {
+        return None;
+    }
+    env::var("XDG_ACTIVATION_TOKEN")
+        .ok()
+        .filter(|s| valid_token(s))
+}
+
+fn valid_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= TOKEN_LIMIT && !token.contains(char::is_control)
+}
+
+/// Ends the request, after the token if there is one. An owner that has
+/// already left is noticed when its reply is read.
+fn send_token(mut stream: &UnixStream, token: Option<&str>) {
+    if let Some(token) = token.filter(|token| valid_token(token)) {
+        let _ = stream.write_all(token.as_bytes());
+    }
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
+/// The token of a request that ended in time. Without one it is still valid.
+fn receive_token(mut stream: &UnixStream) -> Option<String> {
+    let deadline = Instant::now() + TOKEN_WAIT;
+    let mut data = [0; TOKEN_LIMIT + 1];
+    let mut len = 0;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || len > TOKEN_LIMIT {
+            return None;
+        }
+        stream.set_read_timeout(Some(left)).ok()?;
+        match stream.read(&mut data[len..]) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    let token = str::from_utf8(&data[..len]).ok()?;
+    valid_token(token).then(|| token.into())
+}
+
 /// The client waits for an explicit result from the windowing task. No socket
 /// IO happens on the UI thread, including when that task gets cancelled.
-pub struct Request(mpsc::SyncSender<bool>);
+pub struct Request {
+    /// Lets the compositor raise the window. Works once, so never log it.
+    pub token: Option<String>,
+    respond: mpsc::SyncSender<bool>,
+}
 
 impl Request {
     pub fn finish(self, shown: bool) {
-        let _ = self.0.try_send(shown);
+        let _ = self.respond.try_send(shown);
     }
 }
 
@@ -505,8 +566,9 @@ fn serve(listener: UnixListener, tx: async_channel::Sender<Request>) {
             let _ = stream.write_all(&[0]);
             continue;
         }
+        let token = receive_token(&stream);
         let (respond, response) = mpsc::sync_channel(1);
-        if tx.try_send(Request(respond)).is_err() {
+        if tx.try_send(Request { token, respond }).is_err() {
             return;
         }
         let reply = loop {
@@ -696,11 +758,16 @@ mod tests {
 
     impl Launch {
         fn new(display: &str, name: &str) -> Self {
+            Self::with_token(display, name, "")
+        }
+
+        fn with_token(display: &str, name: &str, token: &str) -> Self {
             // Unlike current_exe, this works after a rebuild replaces the binary.
             let mut child = Command::new("/proc/self/exe")
                 .args(["--exact", "launch::tests::child_process", "--nocapture"])
                 .env("MULTI_TERM_TEST_SESSION", name)
                 .env("WAYLAND_DISPLAY", display)
+                .env("XDG_ACTIVATION_TOKEN", token)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -893,24 +960,24 @@ line
     fn activates_only_running_sessions() {
         let display = display();
         let scope = scope_for(&display);
-        assert!(!activate_in(&scope, "wörk 1", WAIT).unwrap());
+        assert!(!activate_in(&scope, "wörk 1", None, WAIT).unwrap());
         assert!(sessions_in(&scope).unwrap().is_empty());
         let mut owner = Launch::new(&display, "wörk 1");
         assert_eq!(owner.next(), "owner");
         assert_eq!(sessions_in(&scope).unwrap(), ["wörk 1"]);
-        assert!(activate_in(&scope, "wörk 1", WAIT).unwrap());
+        assert!(activate_in(&scope, "wörk 1", None, WAIT).unwrap());
         assert_eq!(owner.next(), "shown");
-        assert!(!activate_in(&scope, "wörk", WAIT).unwrap());
+        assert!(!activate_in(&scope, "wörk", None, WAIT).unwrap());
         owner.stop();
-        assert!(!activate_in(&scope, "wörk 1", WAIT).unwrap());
-        assert!(activate_in(&scope, "a\nb", WAIT).is_err());
+        assert!(!activate_in(&scope, "wörk 1", None, WAIT).unwrap());
+        assert!(activate_in(&scope, "a\nb", None, WAIT).is_err());
     }
 
     #[test]
     fn activating_a_session_from_its_own_process_does_not_wait() {
         let scope = scope_for(&display());
         let requests = listen(own(&scope, "main")).unwrap();
-        assert!(activate_in(&scope, "main", Duration::ZERO).unwrap());
+        assert!(activate_in(&scope, "main", None, Duration::ZERO).unwrap());
         requests.recv_blocking().unwrap();
     }
 
@@ -999,6 +1066,82 @@ line
     }
 
     #[test]
+    fn a_launch_passes_on_its_activation_token() {
+        let socket = format!("{}main", scope_for(&display()));
+        let requests = listen(bind(&socket)).unwrap();
+        let longest = "é".repeat(TOKEN_LIMIT / 2);
+        let long = "n".repeat(TOKEN_LIMIT + 1);
+        for (sent, received) in [
+            (Some("a b/c_TIME1"), Some("a b/c_TIME1")),
+            (Some(longest.as_str()), Some(longest.as_str())),
+            (Some(long.as_str()), None),
+            (Some("a\nb"), None),
+            (Some(""), None),
+            (None, None),
+        ] {
+            thread::scope(|threads| {
+                let launch = threads.spawn(|| {
+                    // The owner's process does not ask itself, so skip that check.
+                    let stream = connect(socket.as_bytes()).unwrap();
+                    send_token(&stream, sent);
+                    reply(stream, soon()).unwrap()
+                });
+                let request = requests.recv_blocking().unwrap();
+                assert_eq!(request.token.as_deref(), received);
+                request.finish(true);
+                assert_eq!(launch.join().unwrap(), Reply::Taken);
+            });
+        }
+    }
+
+    #[test]
+    fn unusable_or_unfinished_tokens_still_show_the_window() {
+        let socket = format!("{}main", scope_for(&display()));
+        let requests = listen(bind(&socket)).unwrap();
+        let long = [b'n'; TOKEN_LIMIT * 3];
+        for (data, finished) in [
+            (&b""[..], false),
+            (b"unfinished", false),
+            (b"a\0b", true),
+            (b"\xff", true),
+            (&long, true),
+            (&long, false),
+        ] {
+            let mut stream = connect(socket.as_bytes()).unwrap();
+            stream.write_all(data).unwrap();
+            if finished {
+                stream.shutdown(Shutdown::Write).unwrap();
+            }
+            let request = requests.recv_blocking().unwrap();
+            assert_eq!(request.token, None);
+            request.finish(true);
+            assert_eq!(reply(stream, soon()).unwrap(), Reply::Taken);
+        }
+    }
+
+    #[test]
+    fn a_token_does_not_break_owners_that_never_read() {
+        let name = display();
+        // One that answers.
+        let listener = own(&scope_for(&name), "main");
+        let mut launch = Launch::with_token(&name, "main", "token");
+        let (mut stream, _) = listener.accept().unwrap();
+        thread::sleep(SHORT);
+        stream.write_all(&[1]).unwrap();
+        drop(stream);
+        assert_eq!(launch.next(), "attached");
+
+        // One that never does. Closing with the token unread resets the connection.
+        let mut launch = Launch::with_token(&name, "main", "token");
+        for _ in 0..3 {
+            let (stream, _) = listener.accept().unwrap();
+            thread::sleep(SHORT);
+            drop(stream);
+        }
+        assert_eq!(launch.next(), "attached");
+    }
+
+    #[test]
     fn distinguishes_lost_connections() {
         let socket = format!("{}main", scope_for(&display()));
         let listener = bind(&socket);
@@ -1021,7 +1164,7 @@ line
             waiting.push(stream);
             assert!(waiting.len() < 10);
         }
-        assert!(activate_in(&scope, "main", SHORT).is_err());
+        assert!(activate_in(&scope, "main", None, SHORT).is_err());
         assert!(acquire_in(&scope, &options("main"), SHORT).is_err());
     }
 
@@ -1052,7 +1195,7 @@ line
         };
         assert_eq!(result, 0);
         assert!(sessions_in(&scope).unwrap().is_empty());
-        assert!(!activate_in(&scope, "main", SHORT).unwrap());
+        assert!(!activate_in(&scope, "main", None, SHORT).unwrap());
         assert!(acquire_in(&scope, &options("main"), SHORT).is_err());
         thread::scope(|threads| {
             let launch = threads.spawn(|| acquire_in(&scope, &options("main"), WAIT).unwrap());
