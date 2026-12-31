@@ -37,7 +37,7 @@ use crate::{
     paste::{Input, Queue, Ticket},
     prompts::{self, Output},
     text_index::{Hit, Link, TextIndex, link_at, wide},
-    theme::{Theme, ansi_rgb},
+    theme::{Theme, ansi_rgb, dark},
 };
 
 /// What a terminal has to tell the UI, merged until the UI takes it. Programs
@@ -89,17 +89,26 @@ struct Replies {
 
 impl Replies {
     fn reserve(&self) -> Option<Weak<()>> {
-        // The parser is the only producer. Only the consumer can free a slot.
+        // Producers hold the same terminal lock. Only the consumer can free a slot.
         (Arc::weak_count(&self.pending) < MAX_REPLIES).then(|| Arc::downgrade(&self.pending))
     }
 
-    /// Called by the parser under the terminal lock. Color overrides were
+    /// Called under the terminal lock. Color overrides were
     /// captured by the parser, so no grid lock or UI update is needed.
     fn respond(&self, event: Event) {
         let Some(token) = self.reserve() else { return };
         let text = match event {
             Event::PtyWrite(s) => s,
             Event::TextAreaSizeRequest(format) => format(self.settings.lock().unwrap().0.winsize()),
+            Event::ColorSchemeRequest => {
+                let theme = self.settings.lock().unwrap().1;
+                if dark(theme.background) {
+                    "\x1b[?997;1n"
+                } else {
+                    "\x1b[?997;2n"
+                }
+                .to_owned()
+            }
             Event::ColorRequest(i, format) if i <= NamedColor::DimForeground as usize => {
                 let theme = self.settings.lock().unwrap().1;
                 format(ansi_rgb(theme.indexed(i)))
@@ -124,7 +133,10 @@ struct Proxy {
 impl EventListener for Proxy {
     fn send_event(&self, event: Event) {
         match event {
-            Event::PtyWrite(_) | Event::TextAreaSizeRequest(_) | Event::ColorRequest(..) => {
+            Event::PtyWrite(_)
+            | Event::TextAreaSizeRequest(_)
+            | Event::ColorRequest(..)
+            | Event::ColorSchemeRequest => {
                 self.replies.respond(event);
                 return;
             }
@@ -787,7 +799,15 @@ impl Terminal {
     }
 
     pub fn set_theme(&self, theme: Theme) {
-        self.replies.settings.lock().unwrap().1 = theme;
+        // Serialize with subscription changes and explicit queries, including
+        // inside a detached session. A change of text contrast only affects
+        // painting and must not trigger a program to reload its colors.
+        let term = self.term.lock();
+        let mut old = std::mem::replace(&mut self.replies.settings.lock().unwrap().1, theme);
+        old.contrast = theme.contrast;
+        if old != theme && term.mode().contains(TermMode::REPORT_COLOR_SCHEME) {
+            self.replies.respond(Event::ColorSchemeRequest);
+        }
     }
 
     pub fn scroll(&mut self, by: Scroll) {
@@ -1064,6 +1084,38 @@ stty sane; printf '\r\nREADY\r\n'; read -r _"#);
         wait("the two color replies", || t.contains("READY"));
         assert!(t.contains("E]11;rgb:1212/3434/5656!E]11;rgb:1313/1616/1d1d!"));
         t.input(b"\r".to_vec());
+    }
+
+    #[test]
+    fn palette_reports_follow_the_subscription_and_ignore_local_overrides() {
+        let (mut t, _rx) = run(r#"stty raw -echo
+printf '\033[?2031$p\033[?996n\033[?2031h\033[?2031$p\033]11;#ffffff\007\033[?996n'
+dd bs=1 count=40 2>/dev/null | tr '\033' E
+printf '\r\nARMED\r\n'
+dd bs=1 count=18 2>/dev/null | tr '\033' E
+printf '\033[?2031l\033[?2031$p'
+dd bs=1 count=11 2>/dev/null | tr '\033' E
+printf '\r\nUNSUBSCRIBED\r\n'
+dd bs=1 count=1 2>/dev/null | tr '\033' E
+printf 'DONE'
+read -r _"#);
+        wait("color scheme requests", || t.contains("ARMED"));
+        assert!(t.contains("E[?2031;2$yE[?997;1nE[?2031;1$yE[?997;1n"));
+        t.set_theme(Theme::default());
+        let mut palette = Theme {
+            contrast: crate::contrast::Level::High,
+            ..Theme::default()
+        };
+        t.set_theme(palette);
+        palette.background = 0xf5f2eb;
+        t.set_theme(palette);
+        palette.ansi[1] = 0xab1133;
+        t.set_theme(palette);
+        wait("disable subscription", || t.contains("UNSUBSCRIBED"));
+        assert!(t.contains("E[?997;2nE[?997;2nE[?2031;2$y"));
+        t.set_theme(Theme::default());
+        t.input(b"!".to_vec());
+        wait("no stray notification", || t.contains("!DONE"));
     }
 
     #[test]

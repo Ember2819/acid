@@ -25,6 +25,8 @@ Multi Term carries the following compatibility and grid fixes.
   wide glyph when shrinking a raw grid to avoid endless reflow at width one.
 - Allocate the PTY read buffer with a zeroed vector. Untouched pages can stay
   unallocated when a workspace contains many idle shells.
+- Track private mode 2031, answer its status queries and forward requests for
+  the current light or dark palette to the application.
 - Keep the palette override at the instant of a color query. Carry an optional
   token with PTY replies until fully written, so the app can bound unread
   replies separately from keyboard input.
