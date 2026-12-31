@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     icons::Icon,
-    layout::{HEADER, overview_grid},
+    layout::{HEADER, overview_grid, successor},
     motion::Pose,
     theme::{dark, mix, rgb24},
 };
@@ -71,15 +71,23 @@ impl View {
         self.hits.clear();
         self.tab_slots.clear();
         self.dividers.clear();
-        self.positions.clear();
         self.surfaces.clear();
         if matches!(self.menu, Some(Menu::Rename(i) | Menu::Find(i) | Menu::Tab(i) | Menu::Context(i) | Menu::Confirm(i)) if !desk.terms.contains_key(&i))
         {
             self.menu = None;
         }
-        if matches!(self.mode, Mode::Grid(i) | Mode::Lift(i,_) if !desk.terms.contains_key(&i)) {
-            self.return_to_grid(desk.layout.focused(), desk);
+        if let Mode::Grid(gone) | Mode::Lift(gone, _) = self.mode
+            && !desk.terms.contains_key(&gone)
+        {
+            // Stay at this place in the overview, as drawn in the last frame.
+            let next = successor(&self.positions, gone, |id| desk.terms.contains_key(&id))
+                .unwrap_or_else(|| desk.layout.focused());
+            // Nothing is left to stand out from the dimmed tiles.
+            self.motion.remove(Key::Shade);
+            self.drag = None;
+            self.return_to_grid(next, desk);
         }
+        self.positions.clear();
         // A title or status change can add or remove matches even when no
         // key is pressed. Select the first visible result if the old one left.
         let filtered = self.filtering().then(|| self.matching_terminals(desk));
@@ -371,7 +379,7 @@ impl View {
             let pane = panes.iter().find(|(i, _)| *i == id).map(|(_, r)| *r);
             let is_lift = matches!(self.mode, Mode::Lift(i,_) if id == i);
             let target = match self.mode {
-                Mode::Lift(i, r) if id == i => r.clamp_inside(area.inset(8.)),
+                Mode::Lift(i, r) if id == i => r.placed_lift(area),
                 Mode::Grid(_) | Mode::Lift(..) => tile,
                 Mode::Tabs => pane.unwrap_or(tile.scaled(0.8).offset(0., -36.)),
             };

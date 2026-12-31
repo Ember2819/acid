@@ -93,6 +93,27 @@ impl Rect {
         )
     }
 
+    /// Draw and drag from the same position, even if the compositor has
+    /// made the window narrower or shorter since the pane was placed.
+    pub fn placed_lift(self, window: Self) -> Self {
+        self.clamp_inside(window.inset(8.))
+    }
+
+    pub fn drag_lift(self, window: Self, dx: f32, dy: f32, resize: bool) -> Self {
+        let shown = self.placed_lift(window);
+        if !resize {
+            return shown.offset(dx, dy).placed_lift(window).rounded();
+        }
+        let area = window.inset(8.);
+        Self::new(
+            shown.x,
+            shown.y,
+            (shown.w + dx).max(300.).min(area.right() - shown.x),
+            (shown.h + dy).max(180.).min(area.bottom() - shown.y),
+        )
+        .rounded()
+    }
+
     pub fn clamp_inside(self, area: Self) -> Self {
         let w = self.w.min(area.w);
         let h = self.h.min(area.h);
@@ -724,6 +745,17 @@ pub fn grid(area: Rect, count: usize) -> Vec<Rect> {
         .collect()
 }
 
+/// The tile to select when `gone` closes: the next one, or else the one before it.
+pub fn successor(rects: &[(Id, Rect)], gone: Id, open: impl Fn(Id) -> bool) -> Option<Id> {
+    let at = rects.iter().position(|(id, _)| *id == gone)?;
+    let (before, after) = rects.split_at(at);
+    after[1..]
+        .iter()
+        .chain(before.iter().rev())
+        .map(|(id, _)| *id)
+        .find(|&id| open(id))
+}
+
 /// Find the pane to focus in a direction. Prefer the closest one directly across
 /// that edge, then any that reaches farther, such as the end of a longer grid row.
 pub fn neighbor(rects: &[(Id, Rect)], from: Id, dx: f32, dy: f32) -> Option<Id> {
@@ -810,6 +842,38 @@ mod tests {
                 assert!(pane.right() <= w - 14. && pane.bottom() <= h - 18.);
             }
         }
+    }
+
+    #[test]
+    fn lift_drag_tracks_the_visible_corner_after_retiling() {
+        let old = Rect::new(785., 520., 550., 340.);
+        let window = Rect::new(0., 0., 700., 450.);
+        let shown = Rect::new(142., 102., 550., 340.);
+        assert_eq!(old.placed_lift(window), shown);
+        assert_eq!(
+            old.drag_lift(window, -4., -3., false),
+            shown.offset(-4., -3.)
+        );
+        assert_eq!(
+            old.drag_lift(window, -4., -3., true),
+            Rect::new(142., 102., 546., 337.)
+        );
+        assert_eq!(old.drag_lift(window, 100., 150., true), shown);
+
+        let tiny = Rect::new(0., 0., 245., 173.);
+        for resize in [false, true] {
+            assert_eq!(old.drag_lift(tiny, -5., -8., resize), tiny.inset(8.));
+        }
+    }
+
+    #[test]
+    fn overview_successor_preserves_filtered_order_when_multiple_tiles_end() {
+        let tiles = [8, 6, 12, 4, 2].map(|id| (id, Rect::default()));
+        assert_eq!(successor(&tiles, 6, |_| true), Some(12));
+        assert_eq!(successor(&tiles, 6, |i| matches!(i, 8 | 4)), Some(4));
+        assert_eq!(successor(&tiles, 2, |i| i != 4), Some(12));
+        assert_eq!(successor(&tiles, 3, |_| true), None);
+        assert_eq!(successor(&tiles, 4, |_| false), None);
     }
 
     #[test]

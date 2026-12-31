@@ -70,6 +70,9 @@ impl View {
     ) {
         use Action::*;
         let id = self.selected(desk);
+        if !desk.terms.contains_key(&id) {
+            return;
+        }
         if self.single.is_some()
             && matches!(
                 action,
@@ -633,7 +636,8 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         self.link_press = None;
-        if self.saving.is_some() {
+        let desk = self.workspace.read(cx);
+        if self.saving.is_some() || !desk.terms.contains_key(&self.selected(desk)) {
             return;
         }
         // An extra button during a left drag must not paste, open a menu or
@@ -1086,17 +1090,9 @@ impl View {
                 }
             }
             Drag::Lift(id, r, sx, sy, resize) => {
-                let rect = if resize {
-                    Rect::new(
-                        r.x,
-                        r.y,
-                        (r.w + x - sx).max(300.).min(self.size.w - r.x - 8.),
-                        (r.h + y - sy).max(180.).min(self.size.h - r.y - 8.),
-                    )
-                } else {
-                    r.offset(x - sx, y - sy)
-                };
-                self.mode = Mode::Lift(id, rect.clamp_inside(self.size.inset(8.)).rounded());
+                if matches!(self.mode, Mode::Lift(current, _) if current == id) {
+                    self.mode = Mode::Lift(id, r.drag_lift(self.size, x - sx, y - sy, resize));
+                }
             }
             Drag::Scrollbar(s, sy, offset) => {
                 if let Some(t) = desk.terms.get_mut(&s.id) {

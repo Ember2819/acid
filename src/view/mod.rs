@@ -463,10 +463,12 @@ impl View {
         }
     }
 
+    // Keep returning the visible pane until draw selects a successor. If it
+    // exits between frames, input handlers must drop events for that pane.
     fn selected(&self, desk: &Workspace) -> Id {
         self.single.unwrap_or_else(|| match self.mode {
-            Mode::Grid(id) | Mode::Lift(id, _) if desk.terms.contains_key(&id) => id,
-            _ => desk.layout.focused(),
+            Mode::Grid(id) | Mode::Lift(id, _) => id,
+            Mode::Tabs => desk.layout.focused(),
         })
     }
 
@@ -508,6 +510,7 @@ impl View {
     // A pointer can enter a header exactly over a control that only appears on
     // hover. Give that control its highlight and tooltip without a second move.
     fn revealed_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settled_hover(window, cx);
         let Some(parent @ (Target::Header(_) | Target::Thumbnail(_) | Target::Tab(_))) = self.hover
         else {
             return;
@@ -526,6 +529,26 @@ impl View {
                 window.request_animation_frame();
             }
             _ => {}
+        }
+    }
+
+    // Tiles move without the pointer when a terminal ends, a filter changes or a
+    // pane returns. Once they rest, highlight the one that is under the pointer.
+    fn settled_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hover.is_none()
+            || self.motion.running
+            || self.drag.is_some()
+            || !matches!(self.mode, Mode::Grid(_))
+            || self.menu.is_some() && !self.filtering()
+            || !window.is_window_hovered()
+        {
+            return;
+        }
+        let point = window.mouse_position();
+        let target = self.at(point.x.into(), point.y.into());
+        if target != self.hover {
+            self.hover_changed(target, cx);
+            window.request_animation_frame();
         }
     }
 

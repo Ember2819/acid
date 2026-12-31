@@ -111,6 +111,25 @@ def overview_and_lift(desk):
 
 
 @test
+def overview_neighbor_after_close(desk):
+    """Closing a tile or its lift keeps the selection in the same part of the grid."""
+    app = desk.app("--tabs", "5")
+    first, second, third, fourth, fifth = app.launch()
+    app.press("ctrl+shift+o", "Tab", "Tab")
+    app.wait_selected(third)
+    app.press("ctrl+shift+w")
+    app.wait_selected(fourth)
+    app.press("space")
+    app.run("exit")
+    app.wait_selected(fifth)
+    app.press("ctrl+shift+w")
+    app.wait_selected(second)
+    equal(app.wait_shells(2), [first, second], "Shells left after closing neighbors")
+    app.press("Return")
+    app.expect_shell(second, where="after closing the last tile")
+
+
+@test
 def overview_filter(desk):
     """Narrow the grid, open a multi-word title and pop out a numbered match."""
     app = desk.app("--tabs", "3")

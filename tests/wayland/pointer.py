@@ -1054,6 +1054,29 @@ def drag_and_resize_lifted_terminal(desk):
 
 
 @test
+def resize_lift_after_retile(desk):
+    """A lifted pane near the right edge must stay in reach when a neighbor opens."""
+    app, mouse, [one, _] = start(desk, "--tabs", "2")
+    app.press("ctrl+shift+o", "space")
+    settle(desk)
+    # Shrink the pane, then move its left edge past the middle of the display.
+    right, bottom = W * 0.88, H * 0.88
+    mouse.drag((right - 10, bottom - 10), (right - 510, bottom - 210))
+    mouse.drag((368, 127), (1008, 127))
+    other = desk.app()
+    other.wait_main()
+    desk.until("the window to be tiled", lambda: app.main()["rect"]["width"] == W // 2)
+    settle(desk)
+    before = one.size()[0]
+    width, _ = cell(one)
+    x, y = W / 2 - 8 - 10, bottom - 210
+    with mouse.dragging((x, y), (x - 100, y)):
+        desk.until("the visible corner to follow the mouse",
+                   lambda: abs(before - one.size()[0] - 100 / width) <= 1.1)
+    app.expect_shell(one, where="in the resized lift after retiling")
+
+
+@test
 def drag_tile_into_split(desk):
     """In the overview, dropping a tile on another's edge puts both in one tab."""
     app, mouse, shells = start(desk, "--tabs", "4")
