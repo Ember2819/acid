@@ -122,7 +122,7 @@ impl View {
         let selected = self.selected(desk);
         if let Some(Menu::Message(id)) = self.menu
             && (id != selected
-                || desk.member(id).is_none()
+                || desk.managed_member(id).is_none()
                 || matches!(self.mode, Mode::Grid(_))
                 || (self.single.is_none() && desk.detached.contains_key(&id)))
         {
@@ -130,10 +130,10 @@ impl View {
         }
         self.agents
             .drafts
-            .retain(|id, _| desk.member(*id).is_some());
+            .retain(|id, _| desk.managed_member(*id).is_some());
         self.agents
             .layouts
-            .retain(|id, _| desk.member(*id).is_some());
+            .retain(|id, _| desk.managed_member(*id).is_some());
         let held = p.window.is_window_active() && self.holding(desk);
         let focused = p.window.is_window_active()
             && !held
@@ -161,7 +161,8 @@ impl View {
         }
         let title = format!(
             "{}  —  {}  ·  Multi Term",
-            desk.terms[&selected].label(),
+            desk.member(selected)
+                .map_or_else(|| desk.terms[&selected].label(), |m| &m.title),
             desk.name
         );
         if self.last_title != title {
@@ -347,6 +348,7 @@ impl View {
             self.positions.clone_from(&panes);
         }
         let mut overview_cells = Vec::new();
+        let mut connections = Vec::new();
         // Keep toolbar and cards on a common margin. Filtering changes the
         // number of visible cards without shifting the search field.
         let gutter = match desk.terms.len() {
@@ -369,7 +371,9 @@ impl View {
                 area.w - gutter * 2.,
                 area.h - top - if area.h >= 560. { 66. } else { 12. },
             );
-            let cells = overview_grid(area, available, ids.len());
+            connections = Self::visible_connections(desk, &ids);
+            let cells = Self::team_tiles(available, &ids, &connections)
+                .unwrap_or_else(|| overview_grid(area, available, ids.len()));
             overview_cells = ids.into_iter().zip(cells).collect();
             if overview {
                 self.positions.clone_from(&overview_cells);
@@ -484,6 +488,14 @@ impl View {
                     selected: id == selected,
                 });
             }
+        }
+        if !connections.is_empty() && grid_progress > 0.01 && shade < 0.99 {
+            // Use the painted poses so routes follow the live surfaces through
+            // filtering, resizing and the transition into overview.
+            let tiles = layers.iter().filter(|l| !l.full).map(|l| (l.id, l.pose));
+            p.alpha = grid_progress * (1. - shade);
+            self.draw_connections(desk, &connections, tiles, p);
+            p.alpha = 1.;
         }
         layers.sort_by(Layer::order);
         let front = layers.last().map(|l| l.id);
@@ -755,7 +767,7 @@ impl View {
         let exited = desk.terms[&id].exited;
         // A held command has no live PTY to reflow. Give its status a final
         // line of its own so even the last line of output can be selected.
-        let managed = desk.member(id).is_some();
+        let managed = desk.managed_member(id).is_some();
         let footer = if managed && full && !detached {
             self.agent_footer_height(id, target.w, target.h - header, p)
         } else if full && !detached && exited.is_some() && target.h - header >= 96. {
@@ -1210,6 +1222,12 @@ impl View {
     fn draw_tooltip(&mut self, desk: &Workspace, p: &mut Paint) {
         let Some(target) = self.hover else { return };
         if self.drag.is_some() || !self.hover_ready {
+            return;
+        }
+        if matches!(target, Target::TabClose(_)) {
+            if let Some(hit) = self.hits.iter().rev().find(|h| h.target == target) {
+                self.tooltip(p, hit.bounds, "Close tab", self.sidebar(desk));
+            }
             return;
         }
         if target.tab().is_some() {

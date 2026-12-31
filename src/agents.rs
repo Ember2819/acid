@@ -112,6 +112,7 @@ pub struct Setup {
     pub manager: Provider,
     pub worker: Provider,
     pub count: usize,
+    pub automated: bool,
     pub edits: bool,
 }
 
@@ -121,6 +122,7 @@ impl Default for Setup {
             manager: Provider::Codex,
             worker: Provider::Codex,
             count: 2,
+            automated: false,
             edits: false,
         }
     }
@@ -129,8 +131,12 @@ impl Default for Setup {
 impl Setup {
     pub fn validate(self) -> Result<()> {
         ensure!(
+            !self.edits || self.automated,
+            "Editing policy only applies to automated teams"
+        );
+        ensure!(
             self.manager.managed() && self.worker.managed(),
-            "Managed teams support codex and claude"
+            "Teams support codex and claude"
         );
         ensure!(
             (1..=MAX_WORKERS).contains(&self.count),
@@ -217,6 +223,10 @@ impl Team {
     }
 
     pub fn job(&mut self, pane: Id, input: &str) -> Result<Job> {
+        ensure!(
+            self.setup.automated,
+            "Type directly into the agent terminal"
+        );
         ensure!(
             self.running.is_none(),
             "The team is working · stop it or wait for its reply"

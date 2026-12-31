@@ -12,6 +12,7 @@ use std::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use alacritty_terminal::{
@@ -333,6 +334,9 @@ pub struct Terminal {
     replies: Arc<Replies>,
     master: Option<Arc<File>>,
     pid: u32,
+    foreground_job: bool,
+    pub cli: Option<crate::agents::Provider>,
+    pending_cli: Option<Instant>,
     shell: Option<(u64, u64)>,
     cache: Option<Arc<Screen>>,
     copy: Option<CopyMode>,
@@ -404,6 +408,9 @@ impl Terminal {
             replies,
             master: None,
             pid: 0,
+            foreground_job: false,
+            cli: None,
+            pending_cli: None,
             shell: None,
             cache: None,
             copy: None,
@@ -695,6 +702,40 @@ impl Terminal {
         if fg > 0 { fg as u32 } else { self.pid }
     }
 
+    pub fn queue_cli(&mut self, provider: crate::agents::Provider) {
+        self.cli = Some(provider);
+        self.pending_cli = Some(Instant::now());
+    }
+
+    /// Wait for the shell's line editor to take over echo. Writing to a
+    /// freshly opened PTY echoes the command once before the first prompt
+    /// and a second time when readline consumes it. Shells without a line
+    /// editor can stay in canonical mode, so allow that after a short wait.
+    pub fn start_cli_if_ready(&mut self) -> Result<bool> {
+        let (Some(started), Some(provider)) = (self.pending_cli, self.cli) else {
+            return Ok(false);
+        };
+        let waited = started.elapsed();
+        let modes = self.local_modes().map(|m| m & (libc::ICANON | libc::ECHO));
+        let ready = modes == Some(0)
+            || (waited >= Duration::from_millis(750) && modes == Some(libc::ICANON | libc::ECHO));
+        if ready && self.foreground() == self.pid && !replaced(self.pid, self.shell) {
+            self.pending_cli = None;
+            // Provider names are fixed, never a path or user-supplied text.
+            let command = provider.command();
+            self.input(format!("{command}\r").into_bytes());
+        } else if waited >= Duration::from_secs(5) {
+            // Never type into a password prompt or a startup subprocess.
+            self.pending_cli = None;
+            self.cli = None;
+            anyhow::bail!(
+                "Shell was not ready. Run {} at the prompt.",
+                provider.command()
+            );
+        }
+        Ok(self.pending_cli.is_some())
+    }
+
     pub fn busy(&self) -> bool {
         if self.master.is_none() {
             return false;
@@ -782,13 +823,18 @@ impl Terminal {
                 .observe(term.command_status(), term.is_focused)
         };
         let pid = self.foreground();
+        let foreground_changed = self.foreground_job != (pid != self.pid);
+        if self.foreground_job && pid == self.pid && self.pending_cli.is_none() {
+            self.cli = None;
+        }
+        self.foreground_job = pid != self.pid;
         let old = (&self.process, &self.cwd);
         let path = PathBuf::from(format!("/proc/{pid}"));
         let process = fs::read_to_string(path.join("comm"))
             .map(|s| clean_label(s.trim()))
             .unwrap_or_else(|_| self.process.clone());
         let cwd = process_directory(&path).unwrap_or_else(|| self.cwd.clone());
-        let changed = activity_changed || old != (&process, &cwd);
+        let changed = activity_changed || foreground_changed || old != (&process, &cwd);
         if !process.is_empty() {
             self.process = process;
         }
@@ -882,7 +928,7 @@ impl Terminal {
 
     /// Not after the program has ended, nor in copy mode.
     pub fn accepts_paste(&self) -> bool {
-        self.master.is_some() && self.copy.is_none()
+        self.master.is_some() && self.copy.is_none() && self.pending_cli.is_none()
     }
 
     pub fn paste_queue_full(&self) -> bool {

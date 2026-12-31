@@ -517,7 +517,7 @@ impl View {
                 let tab = &desk.layout.tabs[i];
                 let hot = matches!(
                     self.hover,
-                    Some(Target::Tab(id) | Target::TabMenu(id) | Target::Preview(id))
+                    Some(Target::Tab(id) | Target::TabClose(id) | Target::Preview(id))
                         if tab.id == id
                 );
                 let line = if hot {
@@ -733,19 +733,16 @@ impl View {
         }
         p.activity(index, mark);
         let mut end = r.right() - inset;
-        let show_more = over && r.w >= 116. && self.drag.is_none();
-        if show_more {
+        if over && r.w >= 68. && self.drag.is_none() {
             let b = Rect::new(r.right() - 30., r.cy() - 11., 23., 22.);
-            if self.hover == Some(Target::TabMenu(tab.id)) {
+            if self.hover == Some(Target::TabClose(tab.id)) {
                 p.round(b, radius::KEY, p.theme.ink(0.16));
             }
-            // Leave a single ellipsis on a shortened title. The same
-            // chevron as the session name opens the tab's menu.
             let alpha = p.alpha;
             p.alpha *= hover;
-            p.icon(Icon::Down, b, 14., p.theme.ink(0.78));
+            p.icon(Icon::Close, b, 15., p.theme.ink(0.84));
             p.alpha = alpha;
-            self.hit(Target::TabMenu(tab.id), visible.intersect(b));
+            self.hit(Target::TabClose(tab.id), visible.intersect(b));
             end = b.x - 3.;
         } else if desk.detached.contains_key(&tab.active) {
             p.icon(

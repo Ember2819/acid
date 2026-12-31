@@ -1,5 +1,7 @@
 //! Draw the same live routes at two scales. A transfer is driven by a
 //! workspace event. No timers or redraws are left running between messages.
+mod overview;
+
 use super::*;
 use crate::paint::ink;
 use gpui::{PathBuilder, point};
@@ -36,6 +38,14 @@ impl Curve {
         let mix =
             |a, b, c, d| u * u * u * a + 3. * u * u * t * b + 3. * u * t * t * c + t * t * t * d;
         Point(mix(a.0, b.0, c.0, d.0), mix(a.1, b.1, c.1, d.1))
+    }
+
+    /// Exact left subdivision keeps the growing line tangent to the final path.
+    fn prefix(self, t: f32) -> Self {
+        let between = |a: Point, b: Point| Point(a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+        let [a, b, c, _] = self.0;
+        let ab = between(a, b);
+        Self([a, ab, between(ab, between(b, c)), self.at(t)])
     }
 
     fn line(self, p: &mut Paint, color: u32, width: f32) {

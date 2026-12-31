@@ -28,6 +28,7 @@ pub(super) enum Hit {
     Open(Provider),
     Provider(bool, Provider),
     Count(usize),
+    Automated(bool),
     Edits(bool),
     Create,
     Focus(Id),
@@ -55,14 +56,6 @@ impl Ui {
             .chain(self.team.map(Page::Map))
     }
 
-    fn items(&self) -> impl Iterator<Item = Provider> + '_ {
-        self.available.iter().copied().chain(
-            Provider::ALL
-                .into_iter()
-                .filter(|p| !self.available.contains(p)),
-        )
-    }
-
     fn missing(&self) -> Option<Provider> {
         [self.setup.manager, self.setup.worker]
             .into_iter()
@@ -73,8 +66,17 @@ impl Ui {
 impl View {
     pub(super) fn open_launcher(&mut self, setup: bool, desk: &mut Workspace) {
         let selected = self.selected(desk);
-        let manager = desk.team(selected).map(Team::manager);
-        self.agents.team = manager.or_else(|| desk.teams.last().map(Team::manager));
+        let manager = desk
+            .team(selected)
+            .filter(|t| t.setup.automated)
+            .map(Team::manager);
+        self.agents.team = manager.or_else(|| {
+            desk.teams
+                .iter()
+                .rev()
+                .find(|t| t.setup.automated)
+                .map(Team::manager)
+        });
         self.agents.project = desk.new_directory();
         self.agents.available = Provider::ALL
             .into_iter()
@@ -127,9 +129,15 @@ impl View {
         } else {
             desk.new_directory()
         };
+        let source = self.selected(desk);
+        let link = matches!(start, Start::Interactive(_))
+            && (desk.terms[&source].cli.is_some() || desk.member(source).is_some());
         self.hide_menu(desk);
         match desk.start_agent(start, dir, draw::viewport(desk, w)) {
             Ok(new) => {
+                if link {
+                    desk.agent_parents.insert(new, source);
+                }
                 self.change_tab(new, desk);
                 self.zoomed = false;
                 self.reveal_tab = true;
@@ -184,9 +192,14 @@ impl View {
                 self.agents.setup.count = n.clamp(1, MAX_WORKERS);
                 self.choice = 2;
             }
+            Hit::Automated(value) => {
+                self.agents.setup.automated = value;
+                self.agents.setup.edits = false;
+                self.choice = 3;
+            }
             Hit::Edits(value) => {
                 self.agents.setup.edits = value;
-                self.choice = 3;
+                self.choice = 4;
             }
             Hit::Create => {
                 if let Some(missing) = self.agents.missing() {
@@ -197,7 +210,7 @@ impl View {
             }
             Hit::Focus(id) => self.open_member(id, desk, cx),
             Hit::Compose(id) | Hit::Submit(id) => {
-                if desk.member(id).is_none() {
+                if desk.managed_member(id).is_none() {
                     return;
                 }
                 if self.single.is_none() && self.mode == Mode::Tabs {
@@ -261,8 +274,8 @@ impl View {
         }
         let team = self.agents.team.and_then(|id| desk.team(id));
         let count = match self.agents.page {
-            Page::Open => Provider::ALL.len(),
-            Page::Setup => 5,
+            Page::Open => self.agents.available.len(),
+            Page::Setup => 5 + usize::from(self.agents.setup.automated),
             Page::Map(_) => team.map_or(0, |t| t.members.len()),
         };
         if count == 0 {
@@ -276,7 +289,12 @@ impl View {
             "enter" | "space" | "left" | "right" => {
                 let setup = self.agents.setup;
                 let action = match self.agents.page {
-                    Page::Open => self.agents.items().nth(self.choice).map(Hit::Open),
+                    Page::Open => self
+                        .agents
+                        .available
+                        .get(self.choice)
+                        .copied()
+                        .map(Hit::Open),
                     Page::Setup if key == "enter" && k.modifiers.control => Some(Hit::Create),
                     Page::Setup => match self.choice {
                         0 => Some(Hit::Provider(true, setup.manager.other())),
@@ -286,7 +304,8 @@ impl View {
                         } else {
                             setup.count % MAX_WORKERS + 1
                         })),
-                        3 => Some(Hit::Edits(!setup.edits)),
+                        3 => Some(Hit::Automated(!setup.automated)),
+                        4 if setup.automated => Some(Hit::Edits(!setup.edits)),
                         _ if key == "enter" || key == "space" => Some(Hit::Create),
                         _ => None,
                     },

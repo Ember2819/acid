@@ -54,6 +54,7 @@ pub enum Action {
     MoveLeft,
     MoveRight,
     Close,
+    CloseTab,
     Detach,
     Quit,
     Focus(Id),
@@ -250,6 +251,9 @@ pub fn commands(
         Icon::Motion,
     );
     add(Close, "End terminal", "Ctrl Shift W", Icon::Power);
+    if !popped {
+        add(CloseTab, "Close tab", "", Icon::Close);
+    }
     if !ephemeral && !popped {
         add(Detach, "Detach session", "Ctrl Shift B", Icon::Dock);
     }

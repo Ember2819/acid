@@ -100,6 +100,7 @@ enum Menu {
     Find(Id),
     History,
     Confirm(Id),
+    ConfirmTab(Id),
     Quit,
     Context(Id),
     Tab(Id),
@@ -136,7 +137,7 @@ enum Target {
     FindNext(bool),
     Regex,
     SearchScope,
-    TabMenu(Id),
+    TabClose(Id),
     Alert,
     DismissPaste(Id),
     CancelPaste(Id, crate::paste::Ticket),
@@ -148,7 +149,7 @@ enum Target {
 impl Target {
     fn tab(self) -> Option<Id> {
         match self {
-            Self::Tab(id) | Self::TabMenu(id) | Self::Preview(id) => Some(id),
+            Self::Tab(id) | Self::TabClose(id) | Self::Preview(id) => Some(id),
             _ => None,
         }
     }
@@ -496,7 +497,7 @@ impl View {
         let point = window.mouse_position();
         let target = self.at(point.x.into(), point.y.into());
         match (parent, target) {
-            (Target::Tab(a), Some(Target::TabMenu(b)))
+            (Target::Tab(a), Some(Target::TabClose(b)))
             | (Target::Header(a) | Target::Thumbnail(a), Some(Target::PaneAction(b, _)))
                 if a == b =>
             {
@@ -546,17 +547,20 @@ impl View {
         if self.hover == target {
             return;
         }
+        let was_closing = matches!(self.hover, Some(Target::TabClose(_)));
         let old = self.hover.and_then(Target::tab);
         let tab = target.and_then(Target::tab);
         self.hover = target;
         cx.notify();
-        // The menu affordance and preview are part of the same tab.
-        if tab.is_some() && tab == old {
+        // Give the close control its own tooltip instead of opening a
+        // preview strip under a pointer about to dismiss a tab.
+        let closing = matches!(target, Some(Target::TabClose(_)));
+        if tab.is_some() && tab == old && !closing && !was_closing {
             return;
         }
         self.hover_timer = None;
         self.hover_ready = false;
-        if tab.is_none() && target != Some(Target::Strip) {
+        if closing || tab.is_none() && target != Some(Target::Strip) {
             self.strip = false;
         }
         if self.drag.is_some()
@@ -567,11 +571,12 @@ impl View {
             return;
         }
         let settings = &self.workspace.read(cx).settings;
-        let delay = if tab.is_some() && settings.previews && !self.workspace.read(cx).sidebar {
-            settings.preview_delay
-        } else {
-            400
-        };
+        let delay =
+            if !closing && tab.is_some() && settings.previews && !self.workspace.read(cx).sidebar {
+                settings.preview_delay
+            } else {
+                400
+            };
         self.hover_timer = Some(cx.spawn(async move |weak, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(delay))
@@ -581,7 +586,7 @@ impl View {
                     return;
                 }
                 this.hover_ready = true;
-                if tab.is_some() && this.mode == Mode::Tabs {
+                if !closing && tab.is_some() && this.mode == Mode::Tabs {
                     let desk = this.workspace.read(cx);
                     this.strip =
                         desk.settings.previews && desk.layout.tabs.len() > 1 && !this.sidebar(desk);

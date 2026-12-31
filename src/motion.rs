@@ -19,6 +19,8 @@ pub enum Key {
     Sidebar,
     Grid,
     GridFilter,
+    Route(Id, Id),
+    RouteFocus(Id, Id),
     Shade,
     Card(Id),
     Hover(Id),

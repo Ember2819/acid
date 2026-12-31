@@ -22,9 +22,9 @@ Use **Ctrl+Alt+Enter** or **Shift+click** on a tile to give the terminal its own
 
 ## AI agents
 
-Press **Ctrl+Shift+L** or right-click **+**. Choose **Terminal** for an interactive Codex, Claude Code, OpenCode, Copilot, Pi or Gemini CLI tab. Multi Term uses the executables on your PATH and their existing sign-ins.
+Press **Ctrl+Shift+L** or right-click **+**. In **Open CLI**, choose Codex, Claude Code, OpenCode, Copilot, Pi or Gemini CLI. Multi Term starts your usual shell in the project directory and runs the CLI command. Exiting the CLI returns you to the same shell. Installed tools use your existing sign-ins and their own permission settings.
 
-Choose **New team** to pick a manager, a worker CLI and one to four workers. Mix Codex and Claude Code as needed. Press **Ctrl+Enter** to create the team. Type in the manager tab and press **Enter** to submit, or **Shift+Enter** for another line. Opening a team makes no model requests. Submitted work uses your providers’ accounts and can incur charges.
+Choose **New team** to open a manager and one to four workers. Pick Codex or Claude Code for each role, leave **CLI tabs** selected and press **Ctrl+Enter**. Each terminal takes its own input. In **Ctrl+Shift+O** overview, curves connect the manager to its workers. Opening an additional CLI from an agent tab also links the two. These links show how you opened the tabs. They don't forward keystrokes, screen contents or clipboard data.
 
 ```sh
 multi-term --agent claude
@@ -32,15 +32,19 @@ multi-term --team codex --worker claude --workers 2 -s review
 multi-term -s review
 ```
 
-From a managed tab, **Ctrl+Shift+L** opens **Team map**. Select any thread to inspect its transcript or send a direct follow-up. The manager can answer directly or dispatch parallel work. Workers can exchange one round of notes before the manager summarizes. A brief can use up to two CLI turns per worker plus two manager turns. Each turn has a 30-minute limit. **Ctrl+C** or the square stop button interrupts the current round.
+### Optional automated teams
 
-Teams start read-only. **Edit files** or `--allow-edits` gives workers write access in the same project. The manager remains read-only. Review changes and use trusted projects and CLI configurations. The manager receives the submitted text and worker reports. Multi Term does not forward other terminals’ screen contents or clipboard data automatically.
+Choose **Automated** in **New team**, or run `multi-term --team codex --worker claude --managed -s plan`, to send one task to a manager that can delegate it. In this mode each tab shows a transcript. Press **Enter** to send, **Shift+Enter** for another line and **Ctrl+Shift+L** to open **Team map**. Select a worker for a direct follow-up. **Ctrl+C** or the stop button interrupts the current round.
+
+Automated teams start read-only. **Edit files** or `--allow-edits` enables the automated runner with worker write access in the same project. The manager stays read-only. Use trusted projects and CLI configurations. A submitted brief can use up to two CLI turns per worker and two manager turns, including one exchange of peer notes and a final summary. Each turn has a 30-minute limit. Provider charges may apply.
 
 **Ctrl+Shift+B** detaches a named session. Reconnect with `multi-term -s NAME` to keep the same threads and work in progress. The default session for `--agent claude` is `claude`, and for `--team codex` it is `team-codex`. An existing session always reopens as it was. Use another name or the in-app launcher for a new team. Ending the session or rebooting clears the in-memory team. Each CLI may keep its own history.
 
 ## Everyday controls
 
 Hover over a top tab to [preview the visible terminals](docs/previews.png). Click a preview to switch to it. You can adjust the delay or turn previews off in Preferences.
+
+Hover over a tab and click **×**, middle-click it or choose **Close tab** from its right-click menu. Multi Term asks before closing a busy tab or a group of split panes. **Ctrl+Shift+W** ends just the focused terminal.
 
 Press **F1** to search commands and see the current shortcuts. Open **Keyboard shortcuts** there to change bindings.
 

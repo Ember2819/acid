@@ -48,7 +48,7 @@ def test(function):
 
 
 def tab(number):
-    """In a tab's title, away from the menu button that appears at its right."""
+    """In a tab's title, away from the close button that appears at its right."""
     return TAB_START + TAB_WIDTH * (number - 0.6), 22
 
 
@@ -1673,6 +1673,48 @@ def quick_clicks_where_the_bar_moves(desk):
     time.sleep(0.2)
     asked = [e for e in app.wayland_events(since)[0] if "set_maximized" in e or "toplevel#" in e and ".move(" in e]
     equal(asked, [], "Window requests from clicks on an arrow at its end")
+
+
+@test
+def close_tab_button(desk):
+    """Release on the same tab to close. A split asks once for the whole tab."""
+    app, mouse, (one, two, three) = start(desk, "--tabs", "3")
+    close = (TAB_START + TAB_WIDTH * 2 - 19, 22)
+    mouse.move(*close)
+    settle(desk)
+    mouse.drag(close, tab(2))
+    app.expect_shell(one, where="after cancelling a close gesture")
+    mouse.move(*close)
+    settle(desk)
+    mouse.click(*close)
+    equal(app.wait_shells(2), [one, three], "Background tab closed")
+    app.expect_shell(one, where="after closing a background tab")
+    app.press("alt+2")
+    app.wait_selected(three)
+    app.run("sleep 60")
+    settle(desk)
+    app.press("alt+1")
+    app.wait_selected(one)
+    mouse.move(*close)
+    settle(desk)
+    mouse.click(*close)
+    app.press("Escape")
+    app.expect_shell(one, where="after cancelling the close of a running job")
+    equal(app.shells(), [one, three], "Busy tab closed without confirmation")
+    app.press("alt+2", "ctrl+shift+d")
+    app.wait_shells(3)
+    app.press("alt+1")
+    app.wait_selected(one)
+    for key in ("Escape", "Return"):
+        mouse.move(*tab(2))
+        settle(desk)
+        mouse.move(*close)
+        settle(desk)
+        mouse.click(*close)
+        equal(len(app.shells()), 3, "Split closed without confirmation")
+        app.press(key)
+    equal(app.wait_shells(1), [one], "Both panes of the split closed")
+    app.expect_shell(one)
 
 
 @test

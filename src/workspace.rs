@@ -35,7 +35,7 @@ pub use documents::Documents;
 pub struct Workspace {
     pub layout: Layout,
     pub teams: Vec<crate::agents::Team>,
-    pub interactive_agents: HashMap<Id, crate::agents::Provider>,
+    pub agent_parents: HashMap<Id, Id>,
     pub terms: HashMap<Id, Terminal>,
     closing: Vec<Weak<()>>,
     pub main: Option<AnyWindowHandle>,
@@ -123,7 +123,7 @@ impl Workspace {
             bindings,
             layout: Layout::default(),
             teams: Vec::new(),
-            interactive_agents: HashMap::new(),
+            agent_parents: HashMap::new(),
             terms: HashMap::new(),
             closing: Vec::new(),
             main: None,
@@ -522,13 +522,18 @@ impl Workspace {
             return false;
         };
         let changes = term.take_changes();
-        let custom_command = term.custom_command && !self.interactive_agents.contains_key(&id);
+        let mut launch_error = false;
+        let waiting = !changes.exit
+            && term.start_cli_if_ready().unwrap_or_else(|error| {
+                self.alert = Some(error.to_string());
+                launch_error = true;
+                false
+            });
+        let custom_command = term.custom_command;
         let interrupted = changes.exit && term.interrupted_input();
-        let agent_failed = self.interactive_agents.contains_key(&id)
-            && term.exited.is_some_and(|status| !status.success());
         let command_status = term.exited.filter(|_| custom_command);
         let visible = self.visible.contains(&id) || self.detached.contains_key(&id);
-        let mut repaint = changes.bell && term.activity.ring();
+        let mut repaint = changes.bell && term.activity.ring() || launch_error;
         if let Some(title) = changes.title
             && !term.is_transcript()
             && title != term.title
@@ -550,11 +555,6 @@ impl Workspace {
             }
         }
         if changes.exit {
-            // Keep launch and sign-in errors readable even when the agent
-            // exits before the first frame. A shortcut is not a session's -e.
-            if agent_failed {
-                return true;
-            }
             if let Some(status) = command_status {
                 let code = status
                     .code()
@@ -572,8 +572,10 @@ impl Workspace {
             self.close(id, cx);
             return true;
         }
-        if changes.output {
+        if waiting || changes.output {
             self.refresh_later(id, cx);
+        }
+        if changes.output {
             if self.previews.visible(id) {
                 self.invalidate_preview(id, cx);
             }
@@ -600,6 +602,14 @@ impl Workspace {
                     if let Some(t) = desk.terms.get_mut(&id) {
                         t.watch_output();
                         changed |= t.refresh_process();
+                        match t.start_cli_if_ready() {
+                            Ok(true) => desk.refresh_later(id, cx),
+                            Ok(false) => {}
+                            Err(error) => {
+                                desk.alert = Some(error.to_string());
+                                changed = true;
+                            }
+                        }
                     }
                     if desk.main.is_some() && desk.terms.len() > 1 && desk.previews.should_warm(id)
                     {

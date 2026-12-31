@@ -149,7 +149,7 @@ impl View {
         desk: &mut Workspace,
         cx: &mut Context<Workspace>,
     ) {
-        if self.selected(desk) != id || desk.member(id).is_none() {
+        if self.selected(desk) != id || desk.managed_member(id).is_none() {
             self.hide_menu(desk);
             return;
         }

@@ -102,6 +102,7 @@ impl View {
                 New | Agents
                     | StartAgent(_)
                     | NewTeam
+                    | CloseTab
                     | Manager
                     | Overview
                     | Split(_)
@@ -351,7 +352,7 @@ impl View {
             Paste if desk.terms[&id].copy_status().is_some() => {
                 self.flash("Leave copy mode to paste", cx);
             }
-            Paste if desk.member(id).is_some() => {
+            Paste if desk.managed_member(id).is_some() => {
                 if matches!(self.mode, Mode::Grid(_)) {
                     self.lift(id, desk, cx);
                 }
@@ -404,6 +405,11 @@ impl View {
             Motion => {
                 desk.reduced_motion = !desk.reduced_motion;
             }
+            CloseTab => {
+                if let Some(index) = desk.layout.tab_for(id) {
+                    self.request_close_tab(desk.layout.tabs[index].id, desk, cx);
+                }
+            }
             Close => {
                 if desk.busy(id) {
                     self.show_menu(Menu::Confirm(id), desk);
@@ -416,6 +422,17 @@ impl View {
             Fullscreen => w.toggle_fullscreen(),
         }
         cx.notify();
+    }
+
+    fn request_close_tab(&mut self, tab_id: Id, desk: &mut Workspace, cx: &mut Context<Workspace>) {
+        let Some(tab) = desk.layout.tabs.iter().find(|tab| tab.id == tab_id) else {
+            return;
+        };
+        if tab.tree.ids().len() > 1 || desk.busy(tab.active) {
+            self.show_menu(Menu::ConfirmTab(tab_id), desk);
+        } else {
+            desk.close(tab.active, cx);
+        }
     }
 
     pub(super) fn key_down(
@@ -481,7 +498,7 @@ impl View {
             if let Some(Menu::Message(owner)) = self.menu {
                 // Drafts follow their own pane. An ordinary workspace shortcut
                 // can still switch tabs, pop out, search, or stop a session.
-                if owner != id || desk.member(id).is_none() {
+                if owner != id || desk.managed_member(id).is_none() {
                     self.hide_menu(desk);
                     self.repeats.mute();
                     return;
@@ -673,7 +690,7 @@ impl View {
                 self.flash("Click the pane to bring it here", cx);
                 return;
             }
-            if desk.member(id).is_some() && desk.terms[&id].copy_status().is_none() {
+            if desk.managed_member(id).is_some() && desk.terms[&id].copy_status().is_none() {
                 let scroll = match key {
                     "pageup" => Some(Scroll::PageUp),
                     "pagedown" => Some(Scroll::PageDown),
@@ -965,19 +982,27 @@ impl View {
             }
             // After + or an arrow, the second click can land on what took its place.
             let double = event.click_count == 2 && previous == Some(target);
-            if let Target::Tab(tab_id) | Target::TabMenu(tab_id) | Target::Preview(tab_id) = target
+            if let Target::Tab(tab_id) | Target::TabClose(tab_id) | Target::Preview(tab_id) = target
             {
                 let Some(tab) = desk.layout.tabs.iter().find(|t| t.id == tab_id) else {
                     return;
                 };
                 let id = tab.active;
+                if button == MouseButton::Left && matches!(target, Target::TabClose(_)) {
+                    // Commit only on release over the same tab.
+                    return;
+                }
+                if button == MouseButton::Middle && tab.tree.ids().len() > 1 {
+                    self.request_close_tab(tab_id, desk, cx);
+                    return;
+                }
                 // Closing a tab in the background is no reason to leave this one.
                 if button == MouseButton::Middle && id != desk.layout.focused() && !desk.busy(id) {
                     desk.close(id, cx);
                     return;
                 }
                 self.change_tab(id, desk);
-                if button == MouseButton::Right || matches!(target, Target::TabMenu(_)) {
+                if button == MouseButton::Right {
                     self.menu_anchor = (x, y);
                     self.show_menu(Menu::Tab(id), desk);
                 } else if button == MouseButton::Middle {
@@ -1384,6 +1409,18 @@ impl View {
         if e.button != MouseButton::Left {
             return;
         }
+        if let Some((target @ Target::TabClose(tab), _)) = self.last_press {
+            self.last_press = None;
+            if self.menu.is_none()
+                && self.at(e.position.x.into(), e.position.y.into()) == Some(target)
+            {
+                self.workspace
+                    .clone()
+                    .update(cx, |desk, cx| self.request_close_tab(tab, desk, cx));
+                cx.notify();
+            }
+            return;
+        }
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -1456,7 +1493,7 @@ impl View {
             Some(Target::Pane(id) | Target::Scrollbar(id)) => {
                 self.surface(id).map_or(20., |s| s.metrics.height)
             }
-            Some(Target::Tab(_) | Target::TabMenu(_) | Target::Strip | Target::Preview(_))
+            Some(Target::Tab(_) | Target::TabClose(_) | Target::Strip | Target::Preview(_))
                 if self.tab_step > 0. =>
             {
                 12.
@@ -1488,7 +1525,7 @@ impl View {
             target,
             Some(
                 Target::Tab(_)
-                    | Target::TabMenu(_)
+                    | Target::TabClose(_)
                     | Target::Strip
                     | Target::Preview(_)
                     | Target::ScrollTabs(_)

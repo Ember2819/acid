@@ -18,6 +18,7 @@ impl Menu {
     fn action_target_gone(self, desk: &Workspace) -> bool {
         matches!(self, Self::Context(i) | Self::Tab(i) | Self::Confirm(i)
             if !desk.terms.contains_key(&i))
+            || matches!(self, Self::ConfirmTab(id) if !desk.layout.tabs.iter().any(|t| t.id == id))
     }
 }
 
@@ -433,7 +434,7 @@ impl View {
                             | Float
                             | PopOut
                             | Dock
-                            | Close
+                            | CloseTab
                             | BreakOut
                             | JoinNext
                             | Balance
@@ -503,6 +504,14 @@ impl View {
             Some(Menu::Record) => self.save_shortcut(cx),
             Some(Menu::Quit) => {
                 desk.quit(cx);
+            }
+            Some(Menu::ConfirmTab(tab_id)) => {
+                self.hide_menu(desk);
+                if let Some(tab) = desk.layout.tabs.iter().find(|tab| tab.id == tab_id) {
+                    for id in tab.tree.ids() {
+                        desk.close(id, cx);
+                    }
+                }
             }
             Some(Menu::Confirm(id)) => {
                 self.hide_menu(desk);
@@ -605,7 +614,10 @@ impl View {
             return;
         }
         if menu.action_target_gone(desk)
-            || matches!(menu, Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout(_))
+            || matches!(
+                menu,
+                Menu::Quit | Menu::Confirm(_) | Menu::ConfirmTab(_) | Menu::ReplaceLayout(_)
+            )
         {
             if key == "enter" {
                 self.accept_menu(w, desk, cx);
@@ -728,7 +740,9 @@ impl View {
             Menu::Agents | Menu::Message(_) | Menu::Preferences | Menu::Find(_) | Menu::History => {
                 unreachable!()
             }
-            Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout(_) => area.center(376., 156.),
+            Menu::Quit | Menu::Confirm(_) | Menu::ConfirmTab(_) | Menu::ReplaceLayout(_) => {
+                area.center(376., 156.)
+            }
             Menu::Rename(_) => area.center(404., 105.),
             Menu::SaveLayout => area.center(
                 404.,
@@ -778,6 +792,7 @@ impl View {
                 | Menu::Rename(_)
                 | Menu::Quit
                 | Menu::Confirm(_)
+                | Menu::ConfirmTab(_)
                 | Menu::SaveLayout
                 | Menu::ReplaceLayout(_)
         ) {
@@ -832,7 +847,7 @@ impl View {
                     draw_warning(p, rect, error);
                 }
             }
-            Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout(_) => {
+            Menu::Quit | Menu::Confirm(_) | Menu::ConfirmTab(_) | Menu::ReplaceLayout(_) => {
                 let (heading, detail, btn) = match menu {
                     Menu::ReplaceLayout(_) => (
                         "Replace saved layout?",
@@ -843,6 +858,20 @@ impl View {
                             "Replace"
                         },
                     ),
+                    Menu::ConfirmTab(id) => {
+                        let count = desk
+                            .layout
+                            .tabs
+                            .iter()
+                            .find(|tab| tab.id == id)
+                            .map_or(0, |tab| tab.tree.ids().len());
+                        let detail = if count > 1 {
+                            format!("All {count} terminals in this tab will stop.")
+                        } else {
+                            "Running jobs in this tab will stop.".into()
+                        };
+                        ("Close tab?", detail, "Close tab")
+                    }
                     Menu::Confirm(_) => (
                         "End this terminal?",
                         "Running jobs will stop.".into(),
@@ -988,7 +1017,10 @@ impl View {
                             row,
                         );
                         let selected = i == self.choice;
-                        let fg = if matches!(item.action, Action::Quit | Action::Close) {
+                        let fg = if matches!(
+                            item.action,
+                            Action::Quit | Action::Close | Action::CloseTab
+                        ) {
                             // The highlight takes contrast away from the red.
                             crate::theme::mix(t.ansi[1], t.text(), if selected { 0.2 } else { 0. })
                         } else {

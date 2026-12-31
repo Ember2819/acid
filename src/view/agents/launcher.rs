@@ -6,8 +6,15 @@ impl View {
         let t = p.theme;
         let page = self.agents.page;
         let (width, height) = match page {
-            Page::Open => (438., 386.),
-            Page::Setup => (466., 384.),
+            Page::Open => (414., 140. + self.agents.available.len().max(2) as f32 * 41.),
+            Page::Setup => (
+                450.,
+                if self.agents.setup.automated {
+                    410.
+                } else {
+                    366.
+                },
+            ),
             Page::Map(manager) => {
                 let n = desk.team(manager).map_or(0, |team| team.members.len());
                 (624., 164. + 72. * (n.saturating_sub(1).max(2) as f32))
@@ -42,18 +49,19 @@ impl View {
             let width = (top.w - 4.) / pages.len() as f32;
             Rect::new(top.x + 2. + width * i as f32, top.y + 2., width, top.h - 4.)
         };
-        p.round(top, radius::CONTROL, t.base());
+        p.round(
+            Rect::new(top.x + 3., top.bottom() - 1., top.w - 6., 1.),
+            0.,
+            t.ink(0.16),
+        );
         let chosen = segment(pages.iter().position(|v| *v == page).unwrap_or(0));
-        let thumb = Pose::new(chosen, 1., 0.);
-        let thumb = self
-            .motion
-            .animate(Key::Segment(100), thumb, thumb, 175.)
-            .rect;
-        p.panel(thumb, radius::SMALL, t.ink(0.135), Some(t.ink(0.18)));
+        let thumb = Rect::new(chosen.x + 5., top.bottom() - 2., chosen.w - 10., 2.);
+        let thumb = self.motion.rect(Key::Segment(100), thumb, thumb, 170.);
+        p.round(thumb, 1., t.text());
         for (i, &choice) in pages.iter().enumerate() {
             let hit = Target::Agent(Hit::Page(choice));
             let label = match choice {
-                Page::Open => "Terminal",
+                Page::Open => "Open CLI",
                 Page::Setup => "New team",
                 Page::Map(_) => "Team map",
             };
@@ -107,11 +115,13 @@ impl View {
             );
         }
         let mut hint = match page {
+            Page::Open if self.agents.available.is_empty() => "",
             Page::Open => "↑ ↓   Choose        Enter   Open        Tab   New team",
+            Page::Setup if !self.agents.setup.automated => "Each tab runs its CLI in your shell.",
             Page::Setup if self.agents.setup.edits => {
                 "Workers may change files in this shared directory."
             }
-            Page::Setup => "Read only    ·    No model calls until you send a message.",
+            Page::Setup => "The manager assigns work and collects replies.",
             Page::Map(_) => "Choose a thread to view its conversation.",
         };
         match page {
@@ -144,7 +154,24 @@ impl View {
     }
 
     fn draw_agent_list(&mut self, r: Rect, p: &mut Paint) {
-        let count = Provider::ALL.len();
+        let count = self.agents.available.len();
+        if count == 0 {
+            p.centered(
+                r.offset(0., -12.),
+                "No agent CLI found on PATH",
+                14.,
+                W::MEDIUM,
+                p.theme.text(),
+            );
+            p.centered(
+                r.offset(0., 13.),
+                "Install Codex or Claude Code to get started.",
+                12.,
+                W::NORMAL,
+                p.theme.secondary(0.76),
+            );
+            return;
+        }
         let rows = ((r.h / 28.).floor() as usize).clamp(1, count);
         let row = r.h / rows as f32;
         self.choice = self.choice.min(count - 1);
@@ -155,26 +182,19 @@ impl View {
         let target = Pose::new(selection, 1., 0.);
         let focus = self.motion.animate(Key::Choice, target, target, 110.).rect;
         p.round(focus, radius::CONTROL, t.ink(0.135));
-        let items = self
-            .agents
-            .items()
-            .skip(first)
-            .take(rows)
-            .collect::<Vec<_>>();
-        for (i, provider) in items.into_iter().enumerate() {
+        for i in 0..rows {
+            let provider = self.agents.available[first + i];
             let frame = line(i);
-            let ready = self.agents.available.contains(&provider);
             let here = i + first == self.choice;
             let hit = Target::Agent(Hit::Open(provider));
             let hot = self.hover == Some(hit);
-            if ready {
-                self.hit(hit, frame);
-            }
+            self.hit(hit, frame);
             if hot && !here {
                 p.round(frame, radius::CONTROL, t.ink(0.105));
             }
-            let color = if ready { t.text() } else { t.secondary(0.60) };
-            let name = Rect::new(frame.x + 12., frame.y, frame.w - 132., frame.h);
+            let color = if here || hot { t.text() } else { t.ink(0.88) };
+            let reserve = if frame.w >= 248. { 132. } else { 52. };
+            let name = Rect::new(frame.x + 12., frame.y, frame.w - reserve, frame.h);
             p.text(
                 name,
                 provider.label(),
@@ -182,15 +202,18 @@ impl View {
                 if here { W::SEMIBOLD } else { W::MEDIUM },
                 color,
             );
-            if !ready {
-                p.text(
-                    Rect::new(frame.right() - 106., frame.y, 100., frame.h),
-                    "Not installed",
-                    12.,
-                    W::NORMAL,
-                    t.secondary(0.62),
-                );
-            } else if here || hot {
+            if here || hot {
+                if frame.w >= 248. {
+                    let label = provider.command();
+                    let w = p.measure(label, 12., W::NORMAL).ceil() + 2.;
+                    p.text(
+                        Rect::new(frame.right() - 40. - w, frame.y, w, frame.h),
+                        label,
+                        12.,
+                        W::NORMAL,
+                        t.secondary(0.73),
+                    );
+                }
                 p.icon(
                     Icon::Return,
                     Rect::new(frame.right() - 38., frame.y, 34., frame.h),
@@ -206,13 +229,15 @@ impl View {
         let t = p.theme;
         let setup = self.agents.setup;
         let gap = if r.h < 190. { 3. } else { 7. };
-        let height = ((r.h - 4. * gap) / 5.).max(1.);
+        let fields = if setup.automated { 5 } else { 4 };
+        let height = ((r.h - fields as f32 * gap) / (fields + 1) as f32).max(1.);
         let row = |i| Rect::new(r.x, r.y + i as f32 * (height + gap), r.w, height);
         let small = r.w < 345. || height < 30.;
         let font = if small { 12. } else { 13. };
         let edge = if small { 80. } else { 126. };
-        for (i, label) in ["Manager", "Workers", "Count", "Access"]
+        for (i, label) in ["Manager", "Workers", "Count", "Mode", "Access"]
             .into_iter()
+            .take(fields)
             .enumerate()
         {
             let box_ = row(i);
@@ -229,12 +254,13 @@ impl View {
                 W::MEDIUM,
                 fg,
             );
-            p.panel(
-                control,
-                radius::CONTROL,
-                t.base(),
-                (self.choice == i).then_some(t.ink(0.32)),
-            );
+            if i == self.choice {
+                p.round(
+                    Rect::new(box_.x - 3., box_.cy() - 6., 2., 12.),
+                    1.,
+                    t.accent,
+                );
+            }
             let count = if i == 2 { MAX_WORKERS } else { 2 };
             let piece = (control.w - 4.) / count as f32;
             for n in 0..count {
@@ -252,6 +278,11 @@ impl View {
                         Hit::Provider(i == 0, provider),
                     ),
                     2 => ((n + 1).to_string(), n + 1 == setup.count, Hit::Count(n + 1)),
+                    3 => (
+                        ["CLI tabs", "Automated"][n].to_owned(),
+                        setup.automated == (n == 1),
+                        Hit::Automated(n == 1),
+                    ),
                     _ => (
                         ["Read only", "Edit files"][n].to_owned(),
                         setup.edits == (n == 1),
@@ -278,7 +309,7 @@ impl View {
                 p.centered(segment, &item, font, W::MEDIUM, color);
             }
         }
-        let button = row(4);
+        let button = row(fields);
         let hit = Target::Agent(Hit::Create);
         if let Some(missing) = self.agents.missing() {
             p.round(button, radius::CONTROL, t.ink(0.12));
@@ -290,10 +321,20 @@ impl View {
                 t.secondary(0.73),
             );
         } else {
-            let hover = self.hover == Some(hit) || self.choice == 4;
+            let hover = self.hover == Some(hit) || self.choice == fields;
             let bg = if hover { t.text() } else { t.ink(0.91) };
             p.round(button, radius::CONTROL, bg);
-            p.centered(button, "Create team", font, W::SEMIBOLD, t.background);
+            p.centered(
+                button,
+                if setup.automated {
+                    "Create automated team"
+                } else {
+                    "Open terminals"
+                },
+                font,
+                W::SEMIBOLD,
+                t.background,
+            );
             if button.w > 310. {
                 p.text(
                     Rect::new(button.right() - 62., button.y, 56., button.h),

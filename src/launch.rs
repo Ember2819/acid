@@ -49,10 +49,11 @@ Usage: multi-term [OPTIONS] [-- COMMAND [ARGS...]]
   -t, --tabs N         Start a new session with N shells
   -o, --overview       Start in the live overview
       --agent NAME     Open an interactive CLI (codex, claude, opencode, copilot, pi, gemini)
-      --team NAME      Start a manager and workers using codex or claude
+      --team NAME      Open linked CLI tabs for a manager and workers
       --workers N      Use 1 to 4 workers (default 2)
       --worker NAME    Worker CLI for --team (defaults to the manager CLI)
-      --allow-edits    Let managed workers edit this project (default read-only)
+      --managed        Use the automated task runner instead of interactive CLIs
+      --allow-edits    Enable the managed runner with worker edits allowed
       --ephemeral      Start independently, exit when the last window closes
       --hold           Keep a command's output open after the program exits
   -e, -- COMMAND ...   Run a program independently and return its exit status
@@ -141,6 +142,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
     let mut agent = None;
     let mut worker: Option<Provider> = None;
     let mut workers = None;
+    let mut managed = false;
     let mut edits = false;
     while let Some(arg) = args.next() {
         // Long options also accept --option=value.
@@ -205,6 +207,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
                         .context("Expected a worker count")?,
                 )
             }
+            b"--managed" => managed = true,
             b"--allow-edits" => edits = true,
             b"-o" | b"--overview" => overview = true,
             b"--ephemeral" => ephemeral = true,
@@ -234,12 +237,13 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
     if let Some(Start::Team(ref mut setup)) = agent {
         setup.worker = worker.unwrap_or(setup.manager);
         setup.count = workers.unwrap_or(setup.count);
+        setup.automated = managed || edits;
         setup.edits = edits;
         setup.validate()?;
     } else {
         ensure!(
-            worker.is_none() && workers.is_none() && !edits,
-            "Use --workers, --worker and --allow-edits with --team"
+            worker.is_none() && workers.is_none() && !managed && !edits,
+            "Use --workers, --worker, --managed and --allow-edits with --team"
         );
     }
     if agent.is_some() {
@@ -1311,10 +1315,24 @@ line
                 manager: Provider::Codex,
                 worker: Provider::Claude,
                 count: 4,
+                automated: true,
                 edits: true
             }))
         );
         assert_eq!(run(&["--team", "claude", "-s", "demo"]).name, "demo");
+        assert_eq!(
+            run(&["--team", "codex"]).agent,
+            Some(Start::Team(Setup::default()))
+        );
+        assert!(matches!(
+            run(&["--team", "claude", "--managed"]).agent,
+            Some(Start::Team(Setup {
+                automated: true,
+                edits: false,
+                ..
+            }))
+        ));
+        assert!(parse(&["--agent", "claude", "--managed"]).is_err());
         for args in [
             &["--agent", "bad program"][..],
             &["--team", "pi"],

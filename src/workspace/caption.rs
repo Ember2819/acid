@@ -33,18 +33,30 @@ impl Workspace {
 
     pub fn describe(&self, id: Id, tab: usize, pane: Option<usize>) -> Caption {
         let t = &self.terms[&id];
+        let member = self.member(id);
+        let label = if let Some(node) = member {
+            node.title.as_str()
+        } else if let Some(provider) = t.cli {
+            provider.label()
+        } else {
+            t.label()
+        };
         let mut caption = Caption::new(
             tab,
             pane,
             &self.layout.tabs[tab].name,
             &t.process,
-            self.interactive_agents
-                .get(&id)
-                .map_or_else(|| t.label(), |p| p.label()),
+            label,
             t.path(),
         );
-        if let Some(member) = self.member(id) {
-            caption.detail = format!("{}  ·  {}", member.provider.label(), member.phase.label());
+        if let Some(member) = member {
+            caption.detail = if self.managed_member(id).is_some() {
+                format!("{}  ·  {}", member.provider.label(), member.phase.label())
+            } else if t.cli.is_some() {
+                member.provider.label().into()
+            } else {
+                t.process.clone()
+            };
         }
         caption
     }

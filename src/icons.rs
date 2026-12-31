@@ -14,6 +14,7 @@ macro_rules! icons {
 }
 
 icons! {
+    Close: r#"<path d="m5 5 10 10M15 5 5 15" stroke-width="1.8"/>"#,
     Left: r#"<path d="m12.5 4.5-5.5 5.5 5.5 5.5"/>"#,
     Right: r#"<path d="m7.5 4.5 5.5 5.5-5.5 5.5"/>"#,
     Agents: r#"<circle cx="4" cy="10" r="2.15"/><circle cx="15.8" cy="4.5" r="2.15"/><circle cx="15.8" cy="15.5" r="2.15"/><path d="M6.2 10c4.6 0 2.6-5.5 7.45-5.5M6.2 10c4.6 0 2.6 5.5 7.45 5.5"/>"#,

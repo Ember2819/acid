@@ -49,7 +49,7 @@
 //! - Commands, in shells that mark their prompts: `previous-prompt` (ctrl-shift-up), `next-prompt`
 //!   (ctrl-shift-down), `select-output` (ctrl-shift-x), `next-alert` (includes bells)
 //! - Sessions: `sessions` (ctrl-shift-g), `save-layout`, `open-layout`, `toggle-motion`,
-//!   `end-terminal` (ctrl-shift-w), `detach` (ctrl-shift-b), `end-session` (ctrl-shift-q)
+//!   `end-terminal` (ctrl-shift-w), `close-tab`, `detach` (ctrl-shift-b), `end-session` (ctrl-shift-q)
 //! - `passthrough` turns a shortcut off and sends the key to the terminal.
 use std::path::Path;
 
@@ -136,6 +136,7 @@ const ACTIONS: &[(&str, Action)] = &[
     ("open-layout", Action::Layouts),
     ("toggle-motion", Action::Motion),
     ("end-terminal", Action::Close),
+    ("close-tab", Action::CloseTab),
     ("detach", Action::Detach),
     ("end-session", Action::Quit),
 ];

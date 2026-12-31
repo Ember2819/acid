@@ -1128,24 +1128,49 @@ def agent_call(app, pane, index):
 
 @test
 def agents_interactive(desk):
-    """Launch directly in a PTY, close it, then open another from the GUI."""
+    """Start normal shells, launch interactive CLIs, and return to the same shell on exit."""
     with offline_agents(desk):
         app = desk.app("--agent", "opencode", "-d", str(desk.dirs["home"]))
         app.wait_main()
         equal(json.loads(app.wait_file("pty-1")), ["opencode", [], str(desk.dirs["home"]), True], "Interactive CLI")
         app.press("ctrl+shift+l", "Down", "Return")
         equal(json.loads(app.wait_file("pty-2"))[0], "claude", "CLI selected in launcher")
+        one, two = app.wait_shells(2)
         app.type("quit", enter=True)
-        desk.until("the first tab to resume", lambda: len(descendants(app.process.pid)) == 1)
+        desk.until("the CLI to return control to the shell", lambda: not descendants(two.pid))
+        app.expect_shell(two, where="after exiting the CLI")
+        app.press("ctrl+shift+w")
+        equal(app.wait_shells(1), [one], "Remaining shell")
         app.type("here", enter=True)
         equal(json.loads(app.wait_file("typed-1")), "here", "Keystrokes in first PTY")
+
+
+@test
+def agents_cli_team(desk):
+    """Default teams have three independent interactive PTYs, including in overview."""
+    with offline_agents(desk):
+        app = desk.app("--team", "claude", "--worker", "codex", "--workers", "2")
+        app.wait_main()
+        shells = app.wait_shells(3)
+        for pane, name in enumerate(("claude", "codex", "codex"), 1):
+            provider, args, _, tty = json.loads(app.wait_file(f"pty-{pane}"))
+            equal((provider, args, tty), (name, [], True), "Interactive team CLI")
+        app.type("first message", enter=True)
+        equal(json.loads(app.wait_file("typed-1")), "first message", "Interactive manager")
+        app.press("ctrl+shift+o", "Tab", "space")
+        app.type("second message", enter=True)
+        equal(json.loads(app.wait_file("typed-2")), "second message", "Lifted worker")
+        app.press("Escape", "Escape", "alt+3")
+        app.type("quit", enter=True)
+        app.expect_shell(shells[2], where="after a worker quits")
+        check(not list(app.dir.glob("call-*")), "CLI tab invoked the automated runner")
 
 
 @test
 def agents_team(desk):
     """Run providers in parallel, route one peer note and resume each CLI by ID."""
     with offline_agents(desk), patch.dict(desk.env, MT_AGENT_DELAY="0.22"):
-        app = desk.app("--team", "codex", "--worker", "claude")
+        app = desk.app("--team", "codex", "--worker", "claude", "--managed")
         app.wait_main()
         check(not list(app.dir.glob("call-*")), "Team creation made a model call")
         app.type("parallel review")
@@ -1183,7 +1208,7 @@ def agents_cancel(desk):
     with offline_agents(desk):
         app = desk.app()
         shell, = app.launch()
-        app.press("ctrl+shift+l", "Tab", "ctrl+Return")
+        app.press("ctrl+shift+l", "Tab", "Down", "Down", "Down", "Right", "ctrl+Return")
         desk.until("the manager", lambda: app.main()["name"].startswith("Manager "))
         app.type("pause here", enter=True)
         tasks = [Process(pid) for pane in (3, 4) for pid in json.loads(app.wait_file(f"blocked-{pane}-1"))]

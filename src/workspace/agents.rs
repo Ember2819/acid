@@ -19,29 +19,60 @@ impl Workspace {
         self.team(id)?.member(id)
     }
 
+    /// Only the explicit task runner has a composer. CLI team members
+    /// use the same PTY, key handling and clipboard as every other shell.
+    pub fn managed_member(&self, id: Id) -> Option<&Member> {
+        self.team(id)
+            .filter(|team| team.setup.automated)?
+            .member(id)
+    }
+
     pub fn busy(&self, id: Id) -> bool {
         self.terms[&id].busy() || self.team(id).is_some_and(|t| t.running.is_some())
+    }
+
+    fn open_clis(
+        &mut self,
+        providers: impl ExactSizeIterator<Item = agents::Provider>,
+        dir: PathBuf,
+        viewport: Viewport,
+    ) -> Result<()> {
+        crate::resources::batch(providers.len())?;
+        let first = self.next_id;
+        // Reserve the whole set before typing the first command. A failed
+        // shell launch cannot leave half a team in the workspace.
+        let mut staged = Vec::with_capacity(providers.len());
+        for (index, provider) in providers.enumerate() {
+            let pane = first + index as Id;
+            let shell = self.spawn(pane, dir.clone(), &[], viewport.tab())?;
+            staged.push((pane, provider, shell));
+        }
+        for (pane, provider, mut shell) in staged {
+            shell.queue_cli(provider);
+            // Also check shells with a silent prompt.
+            let _ = self.sender.try_send(pane);
+            self.terms.insert(pane, shell);
+            self.layout.new_tab(pane);
+            self.next_id += 1;
+        }
+        self.focus(first);
+        Ok(())
     }
 
     pub fn start_agent(&mut self, start: Start, dir: PathBuf, viewport: Viewport) -> Result<Id> {
         let first = self.next_id;
         match start {
             Start::Interactive(provider) => {
-                let program = provider.require()?;
-                let cmd = program
-                    .to_str()
-                    .context("Agent executable path must be UTF-8")?
-                    .to_owned();
-                let term = self.spawn(first, dir, &[cmd], viewport.tab())?;
-                self.next_id += 1;
-                self.terms.insert(first, term);
-                self.layout.new_tab(first);
-                self.interactive_agents.insert(first, provider);
+                provider.require()?;
+                self.open_clis(std::iter::once(provider), dir, viewport)?;
             }
             Start::Team(setup) => {
-                // Validate all providers before modifying the layout. Starting
-                // an empty team does not make any model calls.
                 let team = Team::new(setup, &dir, first)?;
+                if !setup.automated {
+                    self.open_clis(team.members.iter().map(|m| m.provider), dir, viewport)?;
+                    self.teams.push(team);
+                    return Ok(first);
+                }
                 for member in &team.members {
                     let mut buffer = Terminal::transcript(
                         member.pane,
@@ -143,7 +174,7 @@ impl Workspace {
     }
 
     fn append(&mut self, id: Id, tone: Tone, text: &str, cx: &mut Context<Self>) {
-        if let Some(term) = self.terms.get_mut(&id) {
+        if let Some(term) = self.terms.get_mut(&id).filter(|term| term.is_transcript()) {
             term.append_message(tone, text);
             if self.previews.visible(id) {
                 self.invalidate_preview(id, cx);
@@ -217,10 +248,20 @@ impl Workspace {
     }
 
     pub(super) fn remove_agent(&mut self, id: Id, cx: &mut Context<Self>) {
-        self.interactive_agents.remove(&id);
+        self.agent_parents
+            .retain(|child, parent| *child != id && *parent != id);
         let Some(i) = self.teams.iter().position(|t| t.member(id).is_some()) else {
             return;
         };
+        if !self.teams[i].setup.automated {
+            if self.teams[i].manager() == id {
+                // The other real terminals remain intact and independent.
+                self.teams.remove(i);
+            } else {
+                self.teams[i].members.retain(|m| m.pane != id);
+            }
+            return;
+        }
         self.stop_team(id, cx);
         if self.teams[i].manager() == id {
             let team = self.teams.remove(i);

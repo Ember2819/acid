@@ -56,7 +56,7 @@ impl View {
         let from = desk.layout.tab_for(source)?;
         if let Some(hit) = self.hits.iter().rev().find(|h| h.bounds.contains(x, y)) {
             match hit.target {
-                Target::Tab(t) | Target::TabMenu(t) | Target::Preview(t) => {
+                Target::Tab(t) | Target::TabClose(t) | Target::Preview(t) => {
                     let dest = desk.layout.tabs.iter().find(|tab| tab.id == t)?;
                     if dest.id != desk.layout.tabs[from].id {
                         let bounds = self

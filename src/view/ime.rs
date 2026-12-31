@@ -229,7 +229,7 @@ impl View {
         let old = self.ime.placed.take().map(|old| (old.cell, old.x));
         let theme = p.theme;
         let (cell, area, font, size, bg, fg) = match owner {
-            Some(Owner::Terminal(id)) if desk.member(id).is_some() => {
+            Some(Owner::Terminal(id)) if desk.managed_member(id).is_some() => {
                 let Some(field) = field else { return };
                 (
                     field.caret,
@@ -408,7 +408,7 @@ impl EntityInputHandler for View {
             self.dismiss_hover();
             let workspace = self.workspace.clone();
             workspace.update(cx, |desk, cx| match owner {
-                Owner::Terminal(id) if desk.member(id).is_none() => {
+                Owner::Terminal(id) if desk.managed_member(id).is_none() => {
                     if let Some(t) = desk.terms.get_mut(&id) {
                         t.input(text_event(&text, t.mode()));
                     }
