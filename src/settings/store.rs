@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File, TryLockError},
     io::{ErrorKind, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -41,13 +41,58 @@ pub fn atomic_update(path: &Path, edit: impl Fn(&str) -> Result<String>) -> Resu
     bail!("Could not save · {} keeps changing", path.display())
 }
 
-/// Layouts are complete snapshots, so don't try to parse or merge the old file.
-pub fn atomic_write(path: &Path, data: &str) -> Result<()> {
+/// Identifies the file the user saw when we asked for confirmation. Check
+/// both replacement by rename and in-place edits without reading the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Revision {
+    device: u64,
+    inode: u64,
+    size: u64,
+    changed: (i64, i64),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum WriteOutcome {
+    Saved,
+    Confirm(Revision),
+}
+
+fn revision(path: &Path) -> Result<Option<Revision>> {
+    match fs::metadata(path) {
+        Ok(info) => {
+            ensure!(info.is_file(), "Cannot replace {}", path.display());
+            Ok(Some(Revision {
+                device: info.dev(),
+                inode: info.ino(),
+                size: info.len(),
+                changed: (info.ctime(), info.ctime_nsec()),
+            }))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Layouts are complete snapshots. A fresh save never overwrites another
+/// session's work, even when both sessions pick the same name at once.
+pub fn atomic_write(path: &Path, data: &str, confirmed: Option<Revision>) -> Result<WriteOutcome> {
     let target = resolve(path)?;
+    if let Some(current) = revision(&target)?
+        && Some(current) != confirmed
+    {
+        return Ok(WriteOutcome::Confirm(current));
+    }
     let staged = stage(&target, data, Access::Private)?;
+    let lock = File::open(parent(&target)?)?;
+    lock.try_lock()
+        .context("Another save is in progress. Try again.")?;
     ensure!(resolve(path)? == target, "Destination changed during save");
-    staged.persist(&target)?;
-    Ok(())
+    match revision(&target)? {
+        Some(current) if Some(current) != confirmed => return Ok(WriteOutcome::Confirm(current)),
+        Some(_) => staged.persist(&target)?,
+        None => staged.persist_noclobber(&target)?,
+    };
+    Ok(WriteOutcome::Saved)
 }
 
 fn parent(path: &Path) -> Result<&Path> {
@@ -105,6 +150,32 @@ fn stage(target: &Path, data: &str, access: Access) -> Result<NamedTempFile> {
 mod tests {
     use super::*;
     use std::{cell::Cell, os::unix::fs::symlink};
+
+    #[test]
+    fn replacement_confirms_the_version_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work.toml");
+        let attempt = |revision| atomic_write(&path, "ours", revision).unwrap();
+        assert_eq!(attempt(None), WriteOutcome::Saved);
+        let WriteOutcome::Confirm(first) = attempt(None) else {
+            panic!("overwritten")
+        };
+        fs::write(&path, "new on disk").unwrap();
+        let WriteOutcome::Confirm(second) = attempt(Some(first)) else {
+            panic!("edited")
+        };
+        assert_ne!(first, second);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new on disk");
+        let other = dir.path().join("other");
+        fs::write(&other, "replacement").unwrap();
+        fs::rename(&other, &path).unwrap();
+        let WriteOutcome::Confirm(third) = attempt(Some(second)) else {
+            panic!("replaced")
+        };
+        assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+        assert_eq!(attempt(Some(third)), WriteOutcome::Saved);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ours");
+    }
 
     #[test]
     fn preserve_unrelated_edits_even_during_the_write() {
@@ -180,7 +251,7 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(read(&path).unwrap(), "....");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-        assert!(atomic_write(dir.path(), "no").is_err());
+        assert!(atomic_write(dir.path(), "no", None).is_err());
         assert!(read(dir.path()).is_err());
     }
 }

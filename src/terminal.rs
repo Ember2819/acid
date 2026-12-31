@@ -1,7 +1,11 @@
 use std::{
     cell::RefCell,
+    ffi::OsStr,
     fs::{self, File},
-    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
     path::{Path, PathBuf},
     process::ExitStatus,
     sync::{
@@ -545,13 +549,34 @@ impl Terminal {
         let process = fs::read_to_string(path.join("comm"))
             .map(|s| clean_label(s.trim()))
             .unwrap_or_else(|_| self.process.clone());
-        let cwd = fs::read_link(path.join("cwd")).unwrap_or_else(|_| self.cwd.clone());
+        let cwd = process_directory(&path).unwrap_or_else(|| self.cwd.clone());
         let changed = activity_changed || old != (&process, &cwd);
         if !process.is_empty() {
             self.process = process;
         }
         self.cwd = cwd;
         changed
+    }
+
+    /// Sample the foreground process and its shell together. A long-running
+    /// program can work in a temporary directory or in another mount namespace.
+    pub fn layout_directories(&self) -> (PathBuf, Option<PathBuf>) {
+        if self.master.is_none() {
+            return (self.cwd.clone(), None);
+        }
+        let pid = self.foreground();
+        let shell = process_directory(Path::new(&format!("/proc/{}", self.pid)));
+        let current = if pid == self.pid {
+            shell.clone()
+        } else {
+            process_directory(Path::new(&format!("/proc/{pid}")))
+        };
+        (
+            current
+                .or_else(|| shell.clone())
+                .unwrap_or_else(|| self.cwd.clone()),
+            shell,
+        )
     }
 
     pub fn label(&self) -> &str {
@@ -793,6 +818,20 @@ impl Terminal {
     }
 }
 
+/// Linux appends " (deleted)" to the path of an unlinked directory, even
+/// after a build recreates it. Only strip that annotation on an unlinked
+/// inode. A real directory may have the suffix, or both names may exist.
+fn process_directory(process: &Path) -> Option<PathBuf> {
+    let cwd = process.join("cwd");
+    let dir = fs::read_link(&cwd).ok()?;
+    if let Some(name) = dir.as_os_str().as_bytes().strip_suffix(b" (deleted)")
+        && fs::metadata(cwd).is_ok_and(|info| info.nlink() == 0)
+    {
+        return Some(OsStr::from_bytes(name).into());
+    }
+    Some(dir)
+}
+
 /// (state, process group, session) of a process.
 fn stat_fields(pid: u32) -> Option<(char, u32, u32)> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -854,6 +893,41 @@ pub fn short_path(path: &Path) -> String {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn distinguish_deleted_worktrees_from_literal_directory_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let build = root.join("build");
+        let literal = root.join("build (deleted)");
+        let start = |dir: &Path| {
+            fs::create_dir(dir).unwrap();
+            std::process::Command::new("sleep")
+                .arg("20")
+                .current_dir(dir)
+                .spawn()
+                .unwrap()
+        };
+        let mut first = start(&build);
+        let mut second = start(&literal);
+        let read = |child: &std::process::Child| {
+            process_directory(Path::new(&format!("/proc/{}", child.id())))
+        };
+        let before = read(&first);
+        fs::remove_dir(&build).unwrap();
+        let missing = read(&first);
+        fs::create_dir(&build).unwrap();
+        let recreated = read(&first);
+        let named = read(&second);
+        for child in [&mut first, &mut second] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(before.as_ref(), Some(&build));
+        assert_eq!(missing.as_ref(), Some(&build));
+        assert_eq!(recreated, Some(build));
+        assert_eq!(named, Some(literal));
+    }
 
     #[test]
     fn tui_queries_work_before_first_window_or_event_poll() {

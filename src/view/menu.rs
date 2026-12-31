@@ -3,11 +3,27 @@ use crate::motion::Pose;
 use crate::{
     commands::{Command, commands, filter},
     icons::Icon,
+    settings::WriteOutcome,
     terminal::clean_label,
 };
 use gpui::{ClipboardItem, FontWeight as W, Keystroke};
 use unicode_segmentation::UnicodeSegmentation;
 mod paste;
+
+fn draw_warning(p: &mut Paint, rect: Rect, text: &str) {
+    let t = p.theme;
+    let ink = crate::theme::mix(t.text(), t.ansi[1], 0.6);
+    if let Some((first, second)) = p.wrap_once(text, rect.w, 12., W::NORMAL) {
+        let line = Rect {
+            h: rect.h * 0.5,
+            ..rect
+        };
+        p.text(line, first, 12., W::NORMAL, ink);
+        p.text(line.offset(0., line.h), second, 12., W::NORMAL, ink);
+    } else {
+        p.text(rect, text, 12., W::NORMAL, ink);
+    }
+}
 
 /// Keep the list still when moving the highlight within the visible rows.
 /// A trackpad can send many fractional deltas per row.
@@ -222,6 +238,13 @@ impl View {
         }
     }
 
+    pub(super) fn name_layout_again(&mut self) {
+        self.save_error = None;
+        self.menu = Some(Menu::SaveLayout);
+        self.edit.all = true;
+        self.hover = None;
+    }
+
     pub(super) fn hide_menu(&mut self, desk: &mut Workspace) {
         self.save_error = None;
         self.recorder = None;
@@ -372,19 +395,34 @@ impl View {
                 self.hide_menu(desk);
                 desk.close(id, cx);
             }
-            Some(Menu::SaveLayout | Menu::ReplaceLayout) => {
-                let name = self.edit.text.trim();
-                if self.menu == Some(Menu::SaveLayout) && self.names.iter().any(|n| n == name) {
-                    self.menu = Some(Menu::ReplaceLayout);
-                    return;
-                }
-                match desk.save_layout(name) {
-                    Ok(()) => {
-                        self.hide_menu(desk);
-                        self.flash("Layout saved", cx);
-                    }
-                    Err(e) => desk.alert = Some(e.to_string()),
-                }
+            Some(Menu::SaveLayout | Menu::ReplaceLayout(_)) => {
+                let confirmed = match self.menu {
+                    Some(Menu::ReplaceLayout(stamp)) => Some(stamp),
+                    _ => None,
+                };
+                let write = desk.layout_writer(self.edit.text.trim().to_owned(), confirmed);
+                self.write_document(
+                    write,
+                    move |this, desk, cx, outcome| match outcome {
+                        WriteOutcome::Saved => {
+                            this.hide_menu(desk);
+                            this.flash("Layout saved", cx);
+                            true
+                        }
+                        WriteOutcome::Confirm(stamp) => {
+                            this.menu = Some(Menu::ReplaceLayout(stamp));
+                            this.hover = None;
+                            if confirmed.is_some() {
+                                this.save_error = Some(format!(
+                                    "“{}” changed on disk. Replace it anyway?",
+                                    this.edit.text.trim()
+                                ));
+                            }
+                            false
+                        }
+                    },
+                    cx,
+                );
             }
             Some(Menu::Rename(id)) => {
                 if let Some(i) = desk.layout.tab_for(id) {
@@ -432,10 +470,14 @@ impl View {
         let key = k.key.as_str();
         if key == "escape" || (key == "g" && k.modifiers.control && !matches!(menu, Menu::Find(_)))
         {
-            self.hide_menu(desk);
+            if matches!(menu, Menu::ReplaceLayout(_)) {
+                self.name_layout_again();
+            } else {
+                self.hide_menu(desk);
+            }
             return;
         }
-        if matches!(menu, Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout) {
+        if matches!(menu, Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout(_)) {
             if key == "enter" {
                 self.accept_menu(w, desk, cx);
             }
@@ -467,6 +509,7 @@ impl View {
             return;
         }
         if matches!(menu, Menu::Rename(_) | Menu::SaveLayout) {
+            self.save_error = None;
             self.edit.edit(k, cx);
             return;
         }
@@ -519,8 +562,16 @@ impl View {
         let n = items.len().clamp(1, max_rows);
         let rect = match menu {
             Menu::Preferences | Menu::Find(_) | Menu::History => unreachable!(),
-            Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout => area.center(376., 156.),
-            Menu::Rename(_) | Menu::SaveLayout => area.center(404., 105.),
+            Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout(_) => area.center(376., 156.),
+            Menu::Rename(_) => area.center(404., 105.),
+            Menu::SaveLayout => area.center(
+                404.,
+                if self.save_error.is_some() {
+                    136.
+                } else {
+                    105.
+                },
+            ),
             Menu::Context(_) | Menu::Tab(_) => Rect::new(
                 self.menu_anchor.0,
                 self.menu_anchor.1,
@@ -562,7 +613,7 @@ impl View {
                 | Menu::Quit
                 | Menu::Confirm(_)
                 | Menu::SaveLayout
-                | Menu::ReplaceLayout
+                | Menu::ReplaceLayout(_)
         ) {
             p.alpha = pose.alpha * 0.29;
             p.round(self.size, 0., 0x030409);
@@ -576,7 +627,11 @@ impl View {
                 p.text(
                     Rect::new(r.x + 18., r.y + 10., r.w - 36., 28.),
                     if menu == Menu::SaveLayout {
-                        "Save current layout"
+                        if self.saving_slowly() {
+                            "Saving layout…"
+                        } else {
+                            "Save current layout"
+                        }
                     } else {
                         "Rename tab"
                     },
@@ -605,16 +660,24 @@ impl View {
                     Target::Confirm,
                     Rect::new(field.right() - 36., field.y, 36., field.h),
                 );
+                if let Some(error) = &self.save_error {
+                    let rect = Rect::new(r.x + 18., field.bottom() + 5., r.w - 36., 32.);
+                    draw_warning(p, rect, error);
+                }
             }
-            Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout => {
+            Menu::Quit | Menu::Confirm(_) | Menu::ReplaceLayout(_) => {
                 let (heading, detail, btn) = match menu {
-                    Menu::ReplaceLayout => (
+                    Menu::ReplaceLayout(_) => (
                         "Replace saved layout?",
                         format!(
                             "Overwrite “{}” with these tabs and splits?",
                             self.edit.text.trim()
                         ),
-                        "Replace",
+                        if self.saving_slowly() {
+                            "Saving…"
+                        } else {
+                            "Replace"
+                        },
                     ),
                     Menu::Confirm(_) => (
                         "End this terminal?",
@@ -641,13 +704,12 @@ impl View {
                     W::SEMIBOLD,
                     t.text(),
                 );
-                p.text(
-                    Rect::new(r.x + 21., r.y + 48., r.w - 42., 24.),
-                    &detail,
-                    14.,
-                    W::NORMAL,
-                    t.ink(0.86),
-                );
+                let note = Rect::new(r.x + 21., r.y + 48., r.w - 42., 24.);
+                if let Some(error) = &self.save_error {
+                    draw_warning(p, Rect { h: 36., ..note }, error);
+                } else {
+                    p.text(note, &detail, 14., W::NORMAL, t.ink(0.86));
+                }
                 let yes = Rect::new(r.right() - 142., r.bottom() - 52., 123., 34.);
                 let cancel = Rect::new(yes.x - 99., yes.y, 89., 34.);
                 p.round(
@@ -669,7 +731,12 @@ impl View {
                         0.12
                     }),
                 );
-                p.centered(cancel, "Cancel", 13., W::MEDIUM, t.text());
+                let back = if matches!(menu, Menu::ReplaceLayout(_)) {
+                    "Back"
+                } else {
+                    "Cancel"
+                };
+                p.centered(cancel, back, 13., W::MEDIUM, t.text());
                 self.hit(Target::Confirm, yes);
                 self.hit(Target::Cancel, cancel);
             }

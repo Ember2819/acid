@@ -29,7 +29,7 @@
 
 use crate::{
     layout::{Axis, Id, Layout, Tab, Tree},
-    settings::atomic_write,
+    settings::{Revision, WriteOutcome, atomic_write, open_document},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,7 @@ use std::{
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 const SCHEMA: u32 = 1;
 /// As many panes as a session can be launched with.
@@ -111,10 +112,10 @@ impl Blueprint {
         Ok(blueprint)
     }
 
-    /// Save under `name`, replacing any layout already called that. Check
-    /// [`Self::names`] first to ask before overwriting.
-    pub fn save(&self, name: &str) -> Result<()> {
-        self.save_in(&directory()?, name)
+    /// Save only a layout that can be reopened. Replacing an existing snapshot
+    /// requires confirmation for the particular revision on disk.
+    pub fn save(&self, name: &str, confirmed: Option<Revision>) -> Result<WriteOutcome> {
+        self.save_in(&directory()?, name, confirmed)
     }
 
     /// Every saved layout's name, in alphabetical order. The files aren't opened, so
@@ -170,8 +171,7 @@ impl Blueprint {
         Ok(())
     }
 
-    /// A PTY ignores a directory it can't enter and starts somewhere else, so find
-    /// out beforehand.
+    /// Report all missing directories before opening any terminals.
     fn check_directories(&self) -> Result<()> {
         let mut seen = HashSet::new();
         let mut failed = None;
@@ -229,8 +229,10 @@ impl Blueprint {
         Ok(blueprint)
     }
 
-    fn save_in(&self, dir: &Path, name: &str) -> Result<()> {
+    fn save_in(&self, dir: &Path, name: &str, confirmed: Option<Revision>) -> Result<WriteOutcome> {
         let path = file(dir, name)?;
+        self.check_directories()
+            .map_err(|e| anyhow!("Layout not saved · {e}"))?;
         let data = toml::to_string(self)?;
         ensure!(data.len() <= MAX_FILE, "The layout is too large to save");
         fs::DirBuilder::new()
@@ -238,16 +240,16 @@ impl Blueprint {
             .mode(0o700)
             .create(dir)
             .map_err(|e| anyhow!("Cannot create {} · {e}", dir.display()))?;
-        atomic_write(&path, &data).map_err(|e| anyhow!("Cannot save layout {name} · {e}"))
+        atomic_write(&path, &data, confirmed)
+            .map_err(|e| anyhow!("Cannot save layout {name} · {e}"))
     }
 
     fn load_in(dir: &Path, name: &str) -> Result<Self> {
         let path = file(dir, name)?;
         let read = || -> Result<String> {
             // Opening a pipe would block.
-            ensure!(fs::metadata(&path)?.is_file(), "Not a regular file");
             let mut source = String::new();
-            fs::File::open(&path)?
+            open_document(&path)?
                 .take(MAX_FILE as u64 + 1)
                 .read_to_string(&mut source)?;
             ensure!(source.len() <= MAX_FILE, "The file is too large");
@@ -395,20 +397,29 @@ fn directory() -> Result<PathBuf> {
     Ok(state.join("multi-term/layouts"))
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_NAME
-        && name.trim() == name
-        && !name.starts_with('.')
-        && !name.contains(|c: char| c == '/' || c.is_control())
+fn name_error(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("Give the layout a name.")
+    } else if name.starts_with('.') {
+        Some("Choose a name that doesn’t start with a period.")
+    } else if name.trim() != name {
+        Some("Remove the spaces around the name.")
+    } else if name.contains('/') {
+        Some("Remove the slash from the name.")
+    } else if name.contains(char::is_control) {
+        Some("Remove control characters from the name.")
+    } else if name.len() > 200 || name.graphemes(true).count() > MAX_NAME {
+        // Leave room for the temporary filename on a 255-byte filesystem.
+        Some("Shorten the name to 48 characters or fewer.")
+    } else {
+        None
+    }
 }
 
 fn file(dir: &Path, name: &str) -> Result<PathBuf> {
-    ensure!(
-        valid_name(name),
-        "Use a layout name of 1 to {MAX_NAME} bytes without slashes, control characters, \
-         a leading period or surrounding spaces"
-    );
+    if let Some(error) = name_error(name) {
+        bail!(error);
+    }
     Ok(dir.join(format!("{name}.toml")))
 }
 
@@ -423,7 +434,7 @@ fn names_in(dir: &Path) -> Result<Vec<String>> {
             let entry = entry?;
             if let Some(name) = entry.file_name().to_str()
                 && let Some(name) = name.strip_suffix(".toml")
-                && valid_name(name)
+                && name_error(name).is_none()
                 && entry.path().is_file()
             {
                 names.push(name.to_owned());
@@ -534,7 +545,7 @@ mod tests {
         let store = scratch.0.join("state/layouts");
         let saved = Blueprint::capture(&sample(), place).unwrap();
         assert_eq!(saved.count(), 7);
-        saved.save_in(&store, "Work").unwrap();
+        saved.save_in(&store, "Work", None).unwrap();
         let loaded = Blueprint::load_in(&store, "Work").unwrap();
         assert_eq!(loaded, saved);
 
@@ -750,7 +761,7 @@ mod tests {
         assert!(!dir.exists(), "listing must not create anything");
         let saved = capture(&sample());
         for name in ["beta", "Alpha", "données 1", "a.b"] {
-            saved.save_in(&dir, name).unwrap();
+            saved.save_in(&dir, name, None).unwrap();
         }
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         let beta = dir.join("beta.toml");
@@ -759,7 +770,14 @@ mod tests {
         // Replacing a file, even one opened up by hand, makes it private again.
         fs::set_permissions(&beta, fs::Permissions::from_mode(0o644)).unwrap();
         let small = one_tab(chain(1));
-        small.save_in(&dir, "beta").unwrap();
+        let WriteOutcome::Confirm(revision) = small.save_in(&dir, "beta", None).unwrap() else {
+            panic!("a new save must not replace an existing layout without confirmation");
+        };
+        assert_eq!(Blueprint::load_in(&dir, "beta").unwrap(), saved);
+        assert_eq!(
+            small.save_in(&dir, "beta", Some(revision)).unwrap(),
+            WriteOutcome::Saved
+        );
         assert_eq!(mode(&beta), 0o600);
         assert_eq!(Blueprint::load_in(&dir, "beta").unwrap(), small);
 
@@ -774,6 +792,23 @@ mod tests {
     }
 
     #[test]
+    fn a_layout_that_could_not_be_opened_does_not_replace_one_that_can() {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("layouts");
+        let gone = scratch.0.join("gone (deleted)");
+        let bad = one_tab(vec![Node::Pane(gone.clone())]);
+        let error = bad.save_in(&dir, "work", None).unwrap_err().to_string();
+        let expected = format!("Layout not saved · Cannot open {} · ", gone.display());
+        assert!(error.starts_with(&expected), "{error}");
+        assert!(!dir.exists(), "a failed save must not create anything");
+
+        let good = capture(&sample());
+        good.save_in(&dir, "work", None).unwrap();
+        assert!(bad.save_in(&dir, "work", None).is_err());
+        assert_eq!(Blueprint::load_in(&dir, "work").unwrap(), good);
+    }
+
+    #[test]
     fn unsafe_names_and_unreadable_files_are_errors() {
         let scratch = Scratch::new();
         let dir = scratch.0.join("layouts");
@@ -782,11 +817,22 @@ mod tests {
         for name in [
             "", " ", " a", "a ", ".", "..", ".a", "../a", "/a", "a/b", "a\0", "a\n", &long,
         ] {
-            assert!(saved.save_in(&dir, name).is_err(), "{name:?}");
+            assert!(saved.save_in(&dir, name, None).is_err(), "{name:?}");
             assert!(Blueprint::load_in(&dir, name).is_err(), "{name:?}");
         }
         assert!(!dir.exists(), "a bad name must not create anything");
-        saved.save_in(&dir, &long[1..]).unwrap();
+        for name in [
+            &long[1..],
+            &"作".repeat(MAX_NAME),
+            &"e\u{301}".repeat(MAX_NAME),
+        ] {
+            assert_eq!(
+                saved.save_in(&dir, name, None).unwrap(),
+                WriteOutcome::Saved
+            );
+            assert_eq!(Blueprint::load_in(&dir, name).unwrap(), saved);
+        }
+        assert!(file(&dir, &"👩‍💻".repeat(MAX_NAME)).is_err());
 
         let error = |name: &str| Blueprint::load_in(&dir, name).unwrap_err().to_string();
         assert_eq!(error("absent"), "There is no saved layout named absent");
@@ -798,7 +844,7 @@ mod tests {
             let expected = format!("Cannot load layout {name} · ");
             assert!(error.starts_with(&expected), "{error}");
         }
-        assert!(saved.save_in(&dir, "folder").is_err());
+        assert!(saved.save_in(&dir, "folder", None).is_err());
         let left = fs::read_dir(&dir).unwrap().filter(|entry| {
             let name = entry.as_ref().unwrap().file_name();
             name.to_string_lossy().ends_with(".tmp")

@@ -3,7 +3,7 @@
 mod store;
 pub(crate) mod watch;
 
-pub use store::{atomic_update, atomic_write};
+pub use store::{Revision, WriteOutcome, atomic_update, atomic_write};
 
 use std::{
     env, fs,
@@ -92,8 +92,8 @@ impl Default for Settings {
 }
 
 /// A FIFO in the config tree must never hold the UI waiting for a writer.
-pub(crate) fn read_document(path: &Path) -> std::io::Result<String> {
-    let mut file = fs::OpenOptions::new()
+pub(crate) fn open_document(path: &Path) -> std::io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)?;
@@ -103,8 +103,12 @@ pub(crate) fn read_document(path: &Path) -> std::io::Result<String> {
             "Expected a regular file",
         ));
     }
+    Ok(file)
+}
+
+pub(crate) fn read_document(path: &Path) -> std::io::Result<String> {
     let mut text = String::new();
-    file.read_to_string(&mut text)?;
+    open_document(path)?.read_to_string(&mut text)?;
     Ok(text)
 }
 

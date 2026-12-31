@@ -3,7 +3,8 @@
 use anyhow::{Context as _, Result};
 use gpui::Context;
 use std::{
-    env,
+    collections::HashMap,
+    env, fs,
     os::unix::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
@@ -12,6 +13,7 @@ use std::{
 use crate::{
     blueprint::Blueprint,
     launch,
+    settings::{Revision, WriteOutcome},
     terminal::{Size, Terminal},
     workspace::Workspace,
 };
@@ -41,11 +43,34 @@ impl Workspace {
         .detach();
     }
 
-    pub fn save_layout(&mut self, name: &str) -> Result<()> {
-        for term in self.terms.values_mut() {
-            term.refresh_process();
+    /// Sample process directories at the keystroke. Do path lookups,
+    /// serialization and the durable file write on a worker.
+    pub fn layout_writer(
+        &self,
+        name: String,
+        confirmed: Option<Revision>,
+    ) -> impl FnOnce() -> Result<WriteOutcome> + use<> {
+        let layout = self.layout.clone();
+        let candidates: HashMap<_, _> = self
+            .terms
+            .iter()
+            .map(|(&id, term)| (id, term.layout_directories()))
+            .collect();
+        move || {
+            Blueprint::capture(&layout, |id| {
+                let (foreground, shell) = &candidates[&id];
+                // A new shell cannot return to a deleted temporary folder. The
+                // parent shell is the next best choice, if it's available.
+                if let Some(parent) = shell
+                    && parent != foreground
+                    && fs::metadata(foreground.join(".")).is_err()
+                {
+                    return parent.clone();
+                }
+                foreground.clone()
+            })?
+            .save(&name, confirmed)
         }
-        Blueprint::capture(&self.layout, |id| self.terms[&id].cwd.clone())?.save(name)
     }
 
     pub fn load_layout(&mut self, name: &str) -> Result<usize> {

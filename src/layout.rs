@@ -162,7 +162,7 @@ impl Divider {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Tree {
     Leaf(Id),
     Split {
@@ -439,7 +439,7 @@ impl Tree {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Tab {
     /// Identifies the tab itself. It starts out as the first pane's ID, but that
     /// pane can close or move away, so never use it to look up a pane.
@@ -449,7 +449,7 @@ pub struct Tab {
     pub name: String,
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Clone, Debug)]
 pub struct Layout {
     pub tabs: Vec<Tab>,
     pub index: usize,

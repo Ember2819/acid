@@ -227,7 +227,8 @@ impl View {
                 }
             }
             Preferences => self.start_preferences(desk, w),
-            Sessions | Layouts | SaveLayout => {
+            SaveLayout => self.show_menu(Menu::SaveLayout, desk),
+            Sessions | Layouts => {
                 let source = if action == Sessions {
                     crate::launch::sessions().map_err(anyhow::Error::from)
                 } else {
@@ -237,10 +238,10 @@ impl View {
                     Ok(names) => {
                         self.names = names;
                         self.show_menu(
-                            match action {
-                                Sessions => Menu::Sessions,
-                                Layouts => Menu::Layouts,
-                                _ => Menu::SaveLayout,
+                            if action == Sessions {
+                                Menu::Sessions
+                            } else {
+                                Menu::Layouts
                             },
                             desk,
                         );
@@ -888,6 +889,9 @@ impl View {
                         t.fail_paste(ticket);
                         self.flash("Paste cancelled", cx);
                     }
+                }
+                Target::Cancel if matches!(self.menu, Some(Menu::ReplaceLayout(_))) => {
+                    self.name_layout_again()
                 }
                 Target::Dismiss | Target::Cancel if self.menu == Some(Menu::Record) => {
                     self.end_recording()

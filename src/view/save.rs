@@ -19,6 +19,24 @@ impl View {
         done: impl FnOnce(&mut Self, &mut Workspace, &mut Context<Workspace>) + 'static,
         cx: &mut Context<Workspace>,
     ) {
+        self.write_document(
+            write,
+            move |this, desk, cx, ()| {
+                done(this, desk, cx);
+                true
+            },
+            cx,
+        );
+    }
+
+    /// A first attempt may need confirmation. Only a completed save can
+    /// release a deferred window close.
+    pub(super) fn write_document<T: Send + 'static>(
+        &mut self,
+        write: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, &mut Workspace, &mut Context<Workspace>, T) -> bool + 'static,
+        cx: &mut Context<Workspace>,
+    ) {
         if self.saving.is_some() {
             return;
         }
@@ -50,15 +68,18 @@ impl View {
                 let Some(pending) = this.saving.take() else {
                     return;
                 };
-                let close = pending.close_after && result.is_ok();
-                this.workspace.clone().update(cx, |desk, cx| {
-                    match result {
-                        Ok(()) => done(this, desk, cx),
-                        Err(error) => this.save_error = Some(error.to_string()),
-                    }
+                let complete = this.workspace.clone().update(cx, |desk, cx| {
+                    let finished = match result {
+                        Ok(value) => done(this, desk, cx, value),
+                        Err(error) => {
+                            this.save_error = Some(error.to_string());
+                            false
+                        }
+                    };
                     cx.notify();
+                    finished
                 });
-                if close && this.can_close(cx) {
+                if pending.close_after && complete && this.can_close(cx) {
                     w.remove_window();
                 }
             });

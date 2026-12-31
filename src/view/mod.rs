@@ -138,7 +138,7 @@ enum Menu {
     Preferences,
     Sessions,
     SaveLayout,
-    ReplaceLayout,
+    ReplaceLayout(crate::settings::Revision),
     Layouts,
     Switch,
     Rename(Id),

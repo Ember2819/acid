@@ -308,6 +308,122 @@ def splits_and_dividers(desk):
     desk.until("the others to take its space", lambda: top.size()[0] > full[0] * 0.9)
 
 
+def layout_sheet(app, save):
+    app.press("F1")
+    app.type("save current layout" if save else "open saved layout", enter=True)
+
+
+def layout_file(desk, name):
+    return desk.dirs["state"] / "multi-term" / "layouts" / f"{name}.toml"
+
+
+@test
+def layouts_keep_their_directories(desk):
+    """Rebuilt folders and short-lived foreground jobs restore as fresh, correctly focused panes."""
+    app = desk.app()
+    left, = app.launch()
+    build = app.dir / "build"
+    build.mkdir()
+    app.run('cd "$MT_DIR/build"; MARK=left')
+    app.expect_shell(left, "left")
+    # The old inode is still this shell's cwd even after a new checkout.
+    build.rmdir()
+    build.mkdir()
+    app.press("ctrl+shift+d")
+    _, right = app.wait_shells(2)
+    equal(app.expect_shell(right)["cwd"], str(build), "New split after replacement")
+    app.run('cd "$MT_DIR"; mkdir job; MARK=right; (cd job; echo ready > started; exec sleep 60)')
+    app.wait_file("job/started")
+    (app.dir / "job/started").unlink()
+    (app.dir / "job").rmdir()
+    app.press("ctrl+alt+h")
+    original = sizes([left, right])
+    layout_sheet(app, save=True)
+    app.type(app.name, enter=True)
+    file = layout_file(desk, app.name)
+    desk.until("the saved layout", file.is_file)
+    text = file.read_text()
+    check(" (deleted)" not in text, "Saved a path with the kernel's deleted-file annotation")
+    check("MARK=" not in text and "sleep 60" not in text, "Commands leaked into the layout")
+    equal(file.stat().st_mode & 0o777, 0o600, "Saved layout permissions")
+    layout_sheet(app, save=False)
+    app.type(app.name, enter=True)
+    one, two, three, four = app.wait_shells(4)
+    equal([one, two], [left, right], "Existing shells after opening a layout")
+    desk.until("the saved split ratio", lambda: sizes([three, four]) == original)
+    equal(app.expect_shell(four, "")["cwd"], str(app.dir), "Temporary job fell back to its shell")
+    app.press("ctrl+alt+Left")
+    equal(app.expect_shell(three, "")["cwd"], str(build), "Rebuilt working directory")
+    app.press("alt+1", "ctrl+c")
+    app.expect_shell(right, "right", "after returning to the original tab")
+
+
+@test
+def layout_confirmation_does_not_overwrite_changes(desk):
+    """A name taken while typing or a second edit during the prompt needs confirmation."""
+    app = desk.app()
+    shell, = app.launch()
+    file = layout_file(desk, app.name)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    layout_sheet(app, save=True)
+    file.write_text("schema = 50\n")
+    app.type(app.name, enter=True)
+    time.sleep(0.35)
+    equal(file.read_text(), "schema = 50\n", "Silently replaced a newly taken name")
+
+    change = file.with_suffix(".new")
+    change.write_text("schema = 51\n")
+    change.replace(file)
+    app.press("Return")
+    time.sleep(0.35)
+    equal(file.read_text(), "schema = 51\n", "Replaced a newer version after stale confirmation")
+    app.press("Escape")
+    another = app.name + " 別"
+    app.type(another, enter=True)
+    desk.until("a save with a different name", layout_file(desk, another).is_file)
+    equal(file.read_text(), "schema = 51\n", "Back and rename changed the original")
+    layout_sheet(app, save=True)
+    app.type(app.name, enter=True)
+    app.press("Return")
+    desk.until("an explicitly confirmed replacement", lambda: file.read_text().startswith("schema = 1\n"))
+    app.expect_shell(shell)
+
+
+@test
+def missing_layout_directory(desk):
+    """An unusable layout neither replaces the last good one nor partially opens fresh shells."""
+    app = desk.app()
+    first, = app.launch()
+    app.press("ctrl+shift+t")
+    _, second = app.wait_shells(2)
+    place = app.dir / "temporary"
+    place.mkdir()
+    app.run('cd "$MT_DIR/temporary"; MARK=second')
+    app.expect_shell(second, "second")
+    file = layout_file(desk, app.name)
+    layout_sheet(app, save=True)
+    app.type(app.name, enter=True)
+    desk.until("a valid layout", file.is_file)
+    stamp = file.stat()
+    place.rmdir()
+    layout_sheet(app, save=True)
+    app.type(app.name, enter=True)
+    app.press("Return")
+    time.sleep(0.3)
+    equal(file.stat().st_ino, stamp.st_ino, "Replaced a usable layout with a broken one")
+    app.press("Escape")
+    layout_sheet(app, save=False)
+    app.type(app.name, enter=True)
+    app.expect_shell(second, "second")
+    equal(app.shells(), [first, second], "Opened part of a broken layout")
+    place.mkdir()
+    app.press("Escape")
+    layout_sheet(app, save=False)
+    app.type(app.name, enter=True)
+    last = app.wait_shells(4)[-1]
+    equal(app.expect_shell(last)["cwd"], str(place), "Retry after rebuilding missing folder")
+
+
 @test
 def panes_move_between_tabs(desk):
     """Breaking a pane out and joining it again keeps the running shell."""
