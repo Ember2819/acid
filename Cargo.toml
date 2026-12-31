@@ -22,6 +22,7 @@ serde = { version = "1", features = ["derive"] }
 swash = "0.2"
 toml = "1.2"
 toml_edit = "0.25"
+unicode-normalization = "0.1.26"
 unicode-segmentation = "1"
 
 [profile.dev]

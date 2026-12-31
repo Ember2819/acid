@@ -214,7 +214,7 @@ impl Rasterizer {
                     // Placing them exactly takes a shaper and is invisible here.
                     let mut loose = 0;
                     for &mark in marks {
-                        match char::compose(ch, mark) {
+                        match unicode_normalization::char::compose(ch, mark) {
                             Some(c) if loose == 0 => ch = c,
                             _ => loose += 1,
                         }
@@ -989,6 +989,19 @@ mod tests {
         let composed = r.render(&screen(3, 1, "é"), theme, "Inter");
         assert!(combined == composed);
         assert!(composed != r.render(&screen(3, 1, "e"), theme, "Inter"));
+    }
+
+    #[test]
+    fn stray_hangul_parts_are_safe_in_a_preview() {
+        let mut r = rasterizer();
+        for (c, mark) in [('\u{1112}', '\u{11c2}'), ('\u{ac00}', '\u{1161}')] {
+            let mut s = screen(3, 1, "");
+            s.cells[0].c = c;
+            s.cells[0].push_zerowidth(mark);
+            assert_eq!(unicode_normalization::char::compose(c, mark), None);
+            let image = r.render(&s, Theme::default(), "Inter");
+            assert!(image.width() > 0);
+        }
     }
 
     #[test]
