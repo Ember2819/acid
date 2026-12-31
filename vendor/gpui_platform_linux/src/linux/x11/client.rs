@@ -341,6 +341,14 @@ impl std::ops::Deref for X11Connection {
 
 impl Drop for X11Connection {
     fn drop(&mut self) {
+        self.remove_sources();
+        let windows = std::mem::take(&mut self.0.0.borrow_mut().windows);
+        drop(windows);
+    }
+}
+
+impl X11Connection {
+    fn remove_sources(&self) {
         let mut state = self.0.0.borrow_mut();
         state.common.borrow_mut().after_runnable = None;
         for token in std::mem::take(&mut state.registrations) {
@@ -359,13 +367,27 @@ impl Drop for X11Connection {
         for token in refresh_tokens {
             state.loop_handle.remove(token);
         }
-        let windows = std::mem::take(&mut state.windows);
-        drop(state);
-        drop(windows);
     }
-}
 
-impl X11Connection {
+    pub(crate) fn has_failed(&self) -> bool {
+        self.0.0.borrow().xcb_connection.has_error().is_some()
+    }
+
+    pub(crate) fn abandon(&self) {
+        self.remove_sources();
+        let windows = self
+            .0
+            .0
+            .borrow()
+            .windows
+            .values()
+            .map(|window| window.window.clone())
+            .collect::<Vec<_>>();
+        for window in windows {
+            window.close();
+        }
+    }
+
     /// Connects to the X server `environment` names and registers its event sources on
     /// `handle`.
     ///

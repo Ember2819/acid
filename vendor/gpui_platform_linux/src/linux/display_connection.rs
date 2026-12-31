@@ -109,6 +109,17 @@ impl DisplayConnection {
         dispatch!(self, connection => connection.has_windows(), headless(connection) => connection.has_windows())
     }
 
+    /// Whether the display server is gone or has rejected this client. This is permanent.
+    pub(crate) fn has_failed(&self) -> bool {
+        dispatch!(self, connection => connection.has_failed(), headless => false)
+    }
+
+    /// Stops the event sources of a failed connection and closes its windows. They are gone
+    /// once the app has handled that, and only then may the connection be dropped.
+    pub(crate) fn abandon(&self) {
+        dispatch!(self, connection => connection.abandon(), headless => ())
+    }
+
     /// The environment this connection was made in, or `None` while headless.
     pub(crate) fn graphical_environment(&self) -> Option<GraphicalEnvironment> {
         dispatch!(self, connection => Some(connection.graphical_environment()), headless => None)

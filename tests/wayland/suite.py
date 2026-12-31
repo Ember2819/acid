@@ -908,6 +908,35 @@ def recover_from_descriptor_pressure(desk):
     equal(app.shells(), [one, two], "Shells after recovering")
 
 
+def restart_compositor(desk, how, while_gone):
+    """Stop this test's own compositor, call `while_gone`, and start another at the same address."""
+    # Desktop.start() verified the identities of our two private sockets.
+    # Never stop an unrelated compositor, even if the original has already exited.
+    original = desk.display
+    leader = Process(desk.sway)
+    check(leader.pid in descendants(os.getpid()), "Private Sway no longer running")
+    os.kill(leader.pid, how)
+    desk.until("the private compositor to exit", lambda: not leader.alive())
+    desk.keyboard.terminate()
+    desk.keyboard.wait(timeout=desk.timeout)
+    desk.keyboard = None
+    for path in (original, original.with_name(original.name + ".lock"), desk.ipc):
+        path.unlink(missing_ok=True)  # A killed compositor leaves its sockets behind.
+    desk.env.pop("WAYLAND_DISPLAY")
+    desk.env.pop("DBUS_SESSION_BUS_ADDRESS")
+    while_gone()
+    desk.start()
+    equal(desk.display, original, "Display address after the restart")
+    desk.attach_keyboard()
+
+
+def relaunch(desk, app):
+    client = desk.spawn(app.args, log=app.log, env=app.env)
+    desk.until("the second launch to return", lambda: client.poll() is not None)
+    equal(client.returncode, 0, "Exit code of the second launch")
+    app.wait_main()
+
+
 @test
 def detached_compositor_restart(desk):
     """After detachment, the same shell reconnects to a fresh display on the same socket path."""
@@ -918,29 +947,35 @@ def detached_compositor_restart(desk):
     app.press("ctrl+shift+b")
     desk.until("a detached session", lambda: not app.windows())
     app.wait_progress("running", by=34)
-
-    # Desktop.start() verified the identities of our two private sockets.
-    # Never stop an unrelated compositor, even if the original has already exited.
-    original = desk.display
-    leader = desk.sway
-    check(leader in descendants(os.getpid()), "Private Sway no longer running")
-    os.kill(leader, signal.SIGTERM)
-    desk.until("the private compositor to exit", lambda: not original.exists() and not desk.ipc.exists())
-    desk.keyboard.terminate()
-    desk.keyboard.wait(timeout=desk.timeout)
-    desk.keyboard = None
-    desk.env.pop("WAYLAND_DISPLAY")
-    desk.env.pop("DBUS_SESSION_BUS_ADDRESS")
-    app.wait_progress("running", by=8)
-    desk.start()
-    equal(desk.display, original, "Display address after the restart")
-    desk.attach_keyboard()
-    client = desk.spawn(app.args, log=app.log, env=app.env)
-    desk.until("the second launch to return", lambda: client.poll() is not None)
-    equal(client.returncode, 0, "Exit code of the second launch")
-    app.wait_main()
+    restart_compositor(desk, signal.SIGTERM, lambda: app.wait_progress("running", by=8))
+    relaunch(desk, app)
     app.press("ctrl+c")
     app.expect_shell(one, "kept", "after the compositor restarted")
+
+
+@test
+def attached_compositor_loss(desk):
+    """Losing the compositor closes every window but keeps the shells for the next launch."""
+    app = desk.app("--tabs", "2")
+    one, two = app.launch()
+    app.run("MARK=kept; count running")
+    app.wait_progress("running")
+    for how in (signal.SIGKILL, signal.SIGTERM):
+        app.press("alt+2")
+        app.wait_selected(two)
+        app.press("ctrl+alt+Return")
+        app.wait_floating()
+        restart_compositor(desk, how, lambda: app.wait_progress("running", by=20))
+        check(app.identity.alive(), "Losing the display ended the session")
+        relaunch(desk, app)
+        equal(len(app.windows()), 1, "Windows after reopening")
+        equal(app.shells(), [one, two], "Shells after reopening")
+    app.press("alt+1", "ctrl+c")
+    app.expect_shell(one, "kept", "after losing the display twice")
+    # A session that ends with its last window has nothing left to show.
+    other = desk.app("--ephemeral")
+    other.launch()
+    restart_compositor(desk, signal.SIGKILL, lambda: equal(other.wait_exit(), 0, "Exit status"))
 
 
 def many_terminals(desk):

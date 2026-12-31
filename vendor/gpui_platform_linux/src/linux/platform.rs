@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     env,
     path::{Path, PathBuf},
     rc::Rc,
@@ -303,6 +303,9 @@ pub(crate) struct LinuxPlatform {
     /// A requested switch waiting for the event loop to apply it.
     pending_mode: RefCell<Option<WindowingRequest>>,
     transition_waiter: RefCell<Option<oneshot::Sender<anyhow::Result<()>>>>,
+    /// Set from when the display connection fails until its windows have closed.
+    lost: Cell<bool>,
+    quit_requested: Cell<bool>,
 }
 
 /// What a Wayland connection made at startup may use from this process's environment.
@@ -344,6 +347,8 @@ impl LinuxPlatform {
             startup_environment: RefCell::new(Some(startup)),
             pending_mode: RefCell::new(None),
             transition_waiter: RefCell::new(None),
+            lost: Cell::new(false),
+            quit_requested: Cell::new(false),
         }
     }
 
@@ -469,11 +474,44 @@ impl LinuxPlatform {
         }
     }
 
+    /// Starts closing the windows of a display connection that failed. Returns false if the
+    /// connection isn't the problem, or if the app can't run without one.
+    ///
+    /// The connection stays until its windows are gone, since their GPU objects use it.
+    fn lose_connection(&self) -> bool {
+        if self.lost.get()
+            || !self.allowed_modes.contains(WindowingModes::HEADLESS)
+            || !self.connection.borrow().has_failed()
+        {
+            return false;
+        }
+        self.lost.set(true);
+        self.connection.borrow().abandon();
+        // Without windows, nothing else would run the loop again.
+        self.common.borrow().signal.wakeup();
+        true
+    }
+
+    /// Switches to headless mode once a lost connection's last window is gone.
+    ///
+    /// The loop has completed an iteration since the loss by then, so any window whose opening
+    /// was already queued has failed rather than opened invisibly in headless mode.
+    fn release_lost_connection(&self) {
+        if self.lost.get() && !self.connection.borrow().has_windows() {
+            self.replace_connection(DisplayConnection::Headless(HeadlessConnection::new()));
+            self.lost.set(false);
+        }
+    }
+
     /// Applies a pending switch.
     ///
     /// Runs between event-loop iterations, so no event source is mid-dispatch when the
     /// connection's sources are added or removed.
     fn apply_pending_mode(&self) {
+        if self.lost.get() {
+            // The windows' closing runs the loop again.
+            return;
+        }
         let Some(mode) = self.pending_mode.borrow().clone() else {
             return;
         };
@@ -509,7 +547,7 @@ impl LinuxPlatform {
                 "a display mode transition is already in progress"
             )));
         }
-        let is_headless = self.connection.borrow().is_headless();
+        let is_headless = self.lost.get() || self.connection.borrow().is_headless();
         match &mode {
             WindowingRequest::Headless
                 if !self.allowed_modes.contains(WindowingModes::HEADLESS) =>
@@ -667,9 +705,17 @@ impl Platform for LinuxPlatform {
             .borrow_mut()
             .take()
             .expect("App is already running");
-        event_loop
-            .run(None, &mut (), |_| self.apply_pending_mode())
-            .log_err();
+        // A failed display connection ends the loop with an error, but not necessarily the app.
+        while let Err(error) = event_loop.run(None, &mut (), |_| {
+            self.release_lost_connection();
+            self.apply_pending_mode();
+        }) {
+            log::error!("event loop failed: {error}");
+            // Running the loop again would forget a request to stop it.
+            if self.quit_requested.get() || !self.lose_connection() {
+                break;
+            }
+        }
 
         let quit = self.with_common(|common| common.callbacks.quit.take());
         if let Some(mut fun) = quit {
@@ -680,6 +726,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn quit(&self) {
+        self.quit_requested.set(true);
         self.with_common(|common| common.signal.stop());
     }
 
@@ -696,6 +743,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn graphical_environment(&self) -> Option<GraphicalEnvironment> {
+        if self.lost.get() {
+            return None;
+        }
         self.connection.borrow().graphical_environment()
     }
 
@@ -804,7 +854,19 @@ impl Platform for LinuxPlatform {
         handle: AnyWindowHandle,
         options: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
-        self.connection.borrow().open_window(handle, options)
+        let connection = self.connection.borrow();
+        // Requests on a failed Wayland connection create null surfaces.
+        anyhow::ensure!(!connection.has_failed(), "the display connection was lost");
+        // Creating GPU objects panics in khronos-egl if the display dies meanwhile. The unfinished
+        // window is dropped, and nothing uses this connection again.
+        let open = std::panic::AssertUnwindSafe(|| connection.open_window(handle, options));
+        std::panic::catch_unwind(open).unwrap_or_else(|panic| {
+            if connection.has_failed() {
+                Err(anyhow!("the display connection was lost"))
+            } else {
+                std::panic::resume_unwind(panic)
+            }
+        })
     }
 
     fn open_url(&self, url: &str) {

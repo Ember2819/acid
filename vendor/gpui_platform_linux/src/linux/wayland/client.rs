@@ -978,17 +978,7 @@ pub struct WaylandConnection(Rc<RefCell<WaylandClientState>>);
 
 impl Drop for WaylandConnection {
     fn drop(&mut self) {
-        let (loop_handle, registrations) = {
-            let mut state = self.0.borrow_mut();
-            (
-                state.loop_handle.clone(),
-                std::mem::take(&mut state.registrations),
-            )
-        };
-        for token in registrations {
-            loop_handle.remove(token);
-        }
-
+        self.remove_sources();
         let mut state = self.0.borrow_mut();
         state.windows.clear();
 
@@ -1345,8 +1335,44 @@ impl WaylandConnection {
         Ok(())
     }
 
+    fn remove_sources(&self) {
+        let (loop_handle, registrations) = {
+            let mut state = self.0.borrow_mut();
+            (
+                state.loop_handle.clone(),
+                std::mem::take(&mut state.registrations),
+            )
+        };
+        for token in registrations {
+            loop_handle.remove(token);
+        }
+    }
+
     pub(crate) fn has_windows(&self) -> bool {
         !self.0.borrow().windows.is_empty()
+    }
+
+    pub(crate) fn has_failed(&self) -> bool {
+        let backend = self.0.borrow().wl_seat.backend().upgrade();
+        backend.is_none_or(|backend| {
+            // Learn of an error that the GPU driver met first, on the same display.
+            backend.flush().ok();
+            backend.last_error().is_some()
+        })
+    }
+
+    pub(crate) fn abandon(&self) {
+        self.remove_sources();
+        let windows = self
+            .0
+            .borrow()
+            .windows
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for window in windows {
+            window.close();
+        }
     }
 
     pub(crate) fn graphical_environment(&self) -> GraphicalEnvironment {

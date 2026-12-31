@@ -957,7 +957,10 @@ impl Clipboard {
     /// Returns the process's clipboard, connecting it to `display` if it doesn't exist yet.
     pub(crate) fn new(display: &str) -> Result<Self> {
         let mut global_cb = CLIPBOARD.lock();
-        if let Some(global_cb) = &*global_cb {
+        // A clipboard whose server is gone can still be here, since its thread ended by itself.
+        if let Some(global_cb) = &*global_cb
+            && !global_cb.inner.serve_stopped.load(Ordering::Relaxed)
+        {
             return Ok(Self {
                 inner: Arc::clone(&global_cb.inner),
             });

@@ -84,7 +84,10 @@ impl<T: ReceiveData> DataOffer<T> {
         let fd = pipe.read;
         drop(pipe.write);
 
-        connection.flush().unwrap();
+        if let Err(error) = connection.flush() {
+            log::error!("error requesting clipboard contents: {error}");
+            return None;
+        }
 
         match read_fd_with_timeout(fd, PIPE_READ_TIMEOUT) {
             Ok(bytes) => Some(bytes),

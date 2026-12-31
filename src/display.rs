@@ -106,6 +106,14 @@ fn listen(workspace: Entity<Workspace>, listener: UnixListener, cx: &mut App) {
             match event {
                 Event::End => break,
                 Event::Show => {
+                    // The windows of a display that just disappeared may still be closing.
+                    while cx.update(|cx| {
+                        cx.graphical_environment().is_none() && !cx.windows().is_empty()
+                    }) {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(5))
+                            .await;
+                    }
                     let connect = cx.update(|cx| {
                         cx.graphical_environment().is_none().then(|| {
                             cx.request_windowing(WindowingRequest::Windowed(

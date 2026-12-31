@@ -4,6 +4,17 @@ This directory contains the source, manifests and Apache 2.0 license of
 [gpui_platform_linux 0.3.0](https://crates.io/crates/gpui_platform_linux/0.3.0).
 The upstream revision is recorded in `.cargo_vcs_info.json`.
 
+## Display lifetime
+
+When the compositor or X server goes away and headless mode is allowed,
+remove that connection's event sources and close its windows. Release the
+connection after graphics resources are gone. This lets the app keep PTYs
+alive and attach to a replacement server at the same address.
+
+A GPU window can fail during creation. Only treat an unwind as a connection
+error if that display connection failed. Other panics propagate. A stopped
+X11 clipboard cannot be reused on the next server.
+
 ## Wayland
 
 - The Wayland keymap state backports Benjamin Houx’s
