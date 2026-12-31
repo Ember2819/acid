@@ -1053,6 +1053,61 @@ def settings_quit_during_preview(desk):
 
 
 @test
+def settings_save_merged_changes(desk):
+    """Save only the field edited in Preferences. Keep the editor's other changes."""
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    config.parent.mkdir()
+    target = desk.dirs["home"] / "preferences.toml"
+    config.symlink_to(target)
+    target.write_text("font_size = 15\n")
+    app = desk.app()
+    [one] = app.launch()
+    app.expect_shell(one)
+    start = one.size()
+    app.press("ctrl+comma", "Down", "Down", "Right")
+    desk.until("preview new type size", lambda: one.size()[0] < start[0])
+    target.write_text("font_size = 15 # px\npadding = 30\n")
+    target.chmod(0o640)
+    app.press("Return")
+    desk.until("saved size", lambda: "font_size = 16" in target.read_text())
+    equal(target.read_text(), "font_size = 16 # px\npadding = 30\n", "Merged file")
+    check(config.is_symlink(), "Dotfile link was replaced")
+    equal(target.stat().st_mode & 0o777, 0o640, "Existing file permissions")
+    app.expect_shell(one)
+
+    # Another editor modifies the same key as the user this time.
+    app.press("ctrl+comma", "Down", "Down", "Right")
+    target.write_text("font_size = 30\n")
+    app.press("Return")
+    time.sleep(0.3)
+    app.press("Escape")
+    desk.until("adopt the external font size", lambda: one.size()[0] < start[0] * 0.6)
+    equal(target.read_text(), "font_size = 30\n", "External edit after conflict")
+    app.expect_shell(one)
+
+
+@test
+def settings_special_files(desk):
+    """A device or pipe in place of a config document cannot block startup or reload."""
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    config.parent.mkdir()
+    keys = config.with_name("keys.toml")
+    color = config.with_name("theme.toml")
+    for path in (config, keys, color):
+        os.mkfifo(path)
+    app = desk.app()
+    [one] = app.launch()
+    app.expect_shell(one)
+    start = one.size()
+    config.unlink()
+    config.write_text('theme = "theme.toml"\n')
+    time.sleep(0.3)
+    app.expect_shell(one)
+    config.write_text("font_size = 28\n")
+    desk.until("reading a regular file again", lambda: one.size()[0] < start[0]*0.7)
+
+
+@test
 def settings_and_keys_recover_independently(desk):
     """Recover after a missing path, symlinked dotfile and bad shortcut edits."""
     app = desk.app()

@@ -353,7 +353,8 @@ impl View {
         if press == Press::New {
             self.key_recipient = None;
         }
-        if press == Press::Muted {
+        if press == Press::Muted || self.saving.is_some() {
+            self.repeats.mute();
             cx.stop_propagation();
             return;
         }
@@ -627,6 +628,9 @@ impl View {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.saving.is_some() {
+            return;
+        }
         let (x, y) = (event.position.x.into(), event.position.y.into());
         let lifted = self.last_lifted_click.take();
         if event.click_count == 2

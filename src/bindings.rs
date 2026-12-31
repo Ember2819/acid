@@ -48,7 +48,7 @@
 //! - Sessions: `sessions` (ctrl-shift-g), `save-layout`, `open-layout`, `toggle-motion`,
 //!   `end-terminal` (ctrl-shift-w), `detach` (ctrl-shift-b), `end-session` (ctrl-shift-q)
 //! - `passthrough` turns a shortcut off and sends the key to the terminal.
-use std::{fs, io::ErrorKind, path::Path};
+use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use gpui::{Keystroke, OperatingSystem};
@@ -176,11 +176,7 @@ const STANDARD: &[(&str, Action)] = &[
 impl Bindings {
     /// Read overrides from `path`. A missing file means there are none.
     pub fn load(path: &Path) -> Result<Self> {
-        let source = match fs::read_to_string(path) {
-            Ok(source) => source,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(e).with_context(|| format!("Cannot read {}", path.display())),
-        };
+        let source = crate::settings::read(path)?;
         let name = path.file_name().unwrap_or(path.as_os_str());
         Self::parse(&source).map_err(|e| anyhow!("Invalid {} · {e}", name.display()))
     }
@@ -426,6 +422,7 @@ mod tests {
         icons::Icon,
     };
     use gpui::Modifiers;
+    use std::fs;
 
     /// A key press as GPUI's Linux backend reports it.
     fn press(spec: &'static str) -> Keystroke {

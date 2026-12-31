@@ -185,6 +185,7 @@ impl Editor {
 
 impl View {
     pub(super) fn show_menu(&mut self, menu: Menu, desk: &Workspace) {
+        self.save_error = None;
         self.menu = Some(menu);
         self.filter_origin = self.filtering().then(|| self.selected(desk));
         self.strip = false;
@@ -221,6 +222,7 @@ impl View {
     }
 
     pub(super) fn hide_menu(&mut self, desk: &mut Workspace) {
+        self.save_error = None;
         self.cancel_field_paste();
         if let Some(Menu::Find(id)) = self.menu
             && let Some(t) = desk.terms.get_mut(&id)

@@ -91,25 +91,29 @@ impl Default for Settings {
     }
 }
 
-fn read(path: &Path) -> Result<String> {
-    let opened = fs::OpenOptions::new()
+/// A FIFO in the config tree must never hold the UI waiting for a writer.
+pub(crate) fn read_document(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path);
-    let mut file = match opened {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(String::new()),
-        Err(e) => return Err(e).with_context(|| format!("Cannot read {}", path.display())),
-    };
-    ensure!(
-        file.metadata()?.is_file(),
-        "{} is not a regular file",
-        path.display()
-    );
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "Expected a regular file",
+        ));
+    }
     let mut text = String::new();
-    file.read_to_string(&mut text)
-        .with_context(|| format!("Cannot read {}", path.display()))?;
+    file.read_to_string(&mut text)?;
     Ok(text)
+}
+
+pub(crate) fn read(path: &Path) -> Result<String> {
+    match read_document(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e).with_context(|| format!("Cannot read {}", path.display())),
+    }
 }
 
 pub fn config_dir() -> PathBuf {
@@ -243,10 +247,13 @@ impl Settings {
                 if prior.get(key) == Some(value) || latest.get(key) == Some(value) {
                     continue;
                 }
-                ensure!(
-                    latest.get(key) == prior.get(key),
-                    "{key} changed on disk · Reopen Preferences"
-                );
+                if latest.get(key) != prior.get(key) {
+                    let mut title = key.replace('_', " ");
+                    if let Some(first) = title.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    anyhow::bail!("{title} changed on disk. Cancel to reload.");
+                }
                 let mut next = changes[key].clone();
                 if let (Some(old), Some(new)) = (
                     file.get(key).and_then(|i| i.as_value()),
@@ -303,7 +310,7 @@ mod tests {
         let external = "padding = 29 # changed externally\n";
         fs::write(&file, external).unwrap();
         let error = Settings::write_to(&file, &original, &ours).unwrap_err();
-        assert!(error.to_string().contains("padding"));
+        assert!(error.to_string().contains("Padding"));
         assert_eq!(read(&file).unwrap(), external);
 
         fs::write(&file, "padding = 24 # same change\n").unwrap();

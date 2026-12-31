@@ -18,6 +18,7 @@ pub(super) struct Original {
     reduced: bool,
     picker: Option<choices::Picker>,
     offset: f32,
+    viewport: f32,
     reveal: bool,
 }
 
@@ -189,6 +190,7 @@ impl View {
             reduced: desk.reduced_motion,
             picker: None,
             offset: 0.,
+            viewport: 0.,
             reveal: true,
         });
         desk.editing = Some(w.window_handle().window_id());
@@ -251,22 +253,27 @@ impl View {
         desk: &mut Workspace,
         cx: &mut Context<Workspace>,
     ) {
-        let Some(original) = self.preferences.take() else {
+        let Some(original) = self.preferences.as_ref() else {
             return;
         };
-        if save {
-            if let Err(e) = desk.settings.save(&original.settings) {
-                self.preferences = Some(original);
-                desk.alert = Some(e.to_string());
-                cx.notify();
-                return;
-            }
-        } else {
-            desk.apply(original.settings, original.theme, cx);
+        if save && desk.settings != original.settings {
+            let before = original.settings.clone();
+            let after = desk.settings.clone();
+            self.save_edit(move || after.save(&before), Self::end_preferences, cx);
+            return;
+        }
+        if !save {
+            desk.apply(original.settings.clone(), original.theme, cx);
             desk.font_size = original.font_size;
             desk.sidebar = original.sidebar;
             desk.reduced_motion = original.reduced;
         }
+        self.end_preferences(desk, cx);
+    }
+
+    fn end_preferences(&mut self, desk: &mut Workspace, cx: &mut Context<Workspace>) {
+        self.preferences = None;
+        self.save_error = None;
         desk.editing = None;
         desk.reload(cx);
         self.menu = None;
@@ -334,7 +341,31 @@ impl View {
             W::SEMIBOLD,
             t.text(),
         );
-        let content = Rect::new(r.x + 1., r.y + header, r.w - 1., r.h - header - footer);
+        // Keep errors next to the Save button even on a narrow split. An alert
+        // at the bottom of the window would cover these buttons.
+        let message = self.save_error.as_deref().or_else(|| desk.message());
+        let note_height = if let Some(text) = message {
+            let width = r.w - 42.;
+            let lines = p.wrap_once(text, width, 12.5, W::MEDIUM);
+            let height = if lines.is_some() { 44. } else { 28. };
+            let note = Rect::new(r.x + 21., r.bottom() - footer - height + 9., width, 17.);
+            let color = mix(t.text(), t.ansi[1], 0.56);
+            if let Some((first, second)) = lines {
+                p.text(note, first, 12.5, W::MEDIUM, color);
+                p.text(note.offset(0., 17.), second, 12.5, W::MEDIUM, color);
+            } else {
+                p.text(note, text, 12.5, W::MEDIUM, color);
+            }
+            height
+        } else {
+            0.
+        };
+        let content = Rect::new(
+            r.x + 1.,
+            r.y + header,
+            r.w - 1.,
+            r.h - header - footer - note_height,
+        );
         let row = if area.h >= 740. { 40. } else { 36. };
         let section = 31.;
         let n = FIELDS.len();
@@ -346,12 +377,13 @@ impl View {
         let Some(state) = self.preferences.as_mut() else {
             return;
         };
-        if state.reveal {
+        if state.reveal || state.viewport != content.h {
+            state.viewport = content.h;
             let y = position(self.choice);
             state.offset = state
                 .offset
                 .min((y - section).max(0.))
-                .max(y + row - content.h);
+                .max(y + row + 4. - content.h);
             state.reveal = false;
         }
         state.offset = state.offset.clamp(0., max_offset);
@@ -541,9 +573,18 @@ impl View {
             }
         });
         let bottom = r.bottom() - footer;
-        p.round(Rect::new(r.x + 1., bottom, r.w - 1., 1.), 0., rule);
+        p.round(
+            Rect::new(r.x + 1., bottom - note_height, r.w - 1., 1.),
+            0.,
+            rule,
+        );
         let save = Rect::new(r.right() - 110., bottom + footer * 0.5 - 16., 92., 32.);
         let cancel = save.offset(-93., 0.);
+        if self.saving_slowly() {
+            p.centered(save, "Saving…", 13., W::MEDIUM, t.ink(0.72));
+            p.alpha = 1.;
+            return;
+        }
         if self.hover == Some(Target::Cancel) {
             p.round(cancel, 6., t.raised());
         }

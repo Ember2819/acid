@@ -448,6 +448,23 @@ impl Paint<'_> {
         f32::from(self.shape(text, sz, weight, 0).width)
     }
 
+    /// Wrap a short note once, using the same shaped glyphs as the label.
+    pub fn wrap_once<'a>(
+        &self,
+        text: &'a str,
+        width: f32,
+        size: f32,
+        weight: FontWeight,
+    ) -> Option<(&'a str, &'a str)> {
+        let line = self.shape(text, size, weight, 0);
+        if width < 1. || line.width <= px(width) {
+            return None;
+        }
+        let limit = text.floor_char_boundary(line.index_for_x(px(width))?);
+        let at = text[..limit].rfind(char::is_whitespace).unwrap_or(limit);
+        (at > 0 && at < text.len()).then(|| (&text[..at], text[at..].trim_start()))
+    }
+
     /// Returns the actual advance so adjacent secondary labels don't need
     /// hard-coded offsets. Elide at the last whole glyph that fits.
     pub fn text(&mut self, r: Rect, text: &str, sz: f32, weight: FontWeight, color: u32) -> f32 {

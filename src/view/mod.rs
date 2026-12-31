@@ -9,6 +9,7 @@ mod ime;
 mod links;
 mod menu;
 mod preferences;
+mod save;
 mod tabs;
 mod trace;
 
@@ -243,6 +244,9 @@ enum Drag {
 }
 
 struct View {
+    handle: gpui::WindowHandle<Self>,
+    saving: Option<save::Pending>,
+    save_error: Option<String>,
     workspace: Entity<Workspace>,
     focus: FocusHandle,
     single: Option<Id>,
@@ -333,28 +337,13 @@ impl View {
         });
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |this, cx| {
-                let workspace = this.workspace.clone();
-                let desk = workspace.read(cx);
-                let windows = desk.main.is_some() as usize + desk.detached.len();
-                if desk.ephemeral
-                    && windows <= 1
-                    && desk.opening.is_empty()
-                    && (desk.terms.len() > 1 || desk.terms.values().any(|t| t.busy()))
-                {
-                    workspace.update(cx, |desk, cx| {
-                        // The question replaces Preferences, so end its edit first.
-                        this.finish_preferences(false, desk, cx);
-                        this.show_menu(Menu::Quit, desk);
-                    });
-                    cx.notify();
-                    return false;
-                }
-                true
-            })
-            .unwrap_or(true)
+            weak.update(cx, |this, cx| this.can_close(cx))
+                .unwrap_or(true)
         });
         Self {
+            handle: gpui::WindowHandle::new(window.window_handle().window_id()),
+            saving: None,
+            save_error: None,
             workspace,
             focus,
             single,

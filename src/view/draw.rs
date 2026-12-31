@@ -145,7 +145,9 @@ impl View {
             self.draw_tooltip(desk, p);
         }
         self.draw_ime(desk, p);
-        if let Some(message) = desk.message() {
+        if self.menu != Some(Menu::Preferences)
+            && let Some(message) = desk.message()
+        {
             let r = area.center((area.w - 28.).min(540.), 40.);
             let r = Rect::new(r.x, area.bottom() - 60., r.w, r.h);
             p.panel(r, 11., p.theme.panel(), Some(p.theme.ansi[1]));

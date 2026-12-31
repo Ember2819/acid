@@ -1,7 +1,7 @@
 mod palettes;
 pub use palettes::PRESETS;
 
-use std::{env, fs, path::PathBuf};
+use std::{env, path::PathBuf};
 
 use alacritty_terminal::{
     term::color::Colors,
@@ -75,7 +75,7 @@ impl Theme {
     }
 
     pub fn from_file(path: &std::path::Path) -> anyhow::Result<Theme> {
-        let source = fs::read_to_string(path)
+        let source = crate::settings::read_document(path)
             .map_err(|e| anyhow::anyhow!("Cannot load {} · {e}", path.display()))?;
         let role = |name: &str| {
             source.lines().any(|line| {
