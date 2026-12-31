@@ -667,6 +667,30 @@ def launch_layout_and_reconnect(desk):
 
 
 @test
+def layout_shells_start_at_the_saved_split_sizes(desk):
+    """Both launch and the picker place visible panes before shell initialization."""
+    base, _, _ = cli_layout(desk)
+    rc = desk.dirs["home"] / ".bashrc"
+    before = rc.read_text()
+    try:
+        rc.write_text('stty size > "$MT_DIR/size-$MULTI_TERM_PANE"\n' + before)
+        app = desk.app(layout_session=base.name)
+        app.wait_main()
+        for count in (3, 6):
+            if count == 6:
+                layout_sheet(app, save=False)
+                app.type(base.name, enter=True)
+            left, right = app.wait_shells(count)[-2:]
+            app.wait_selected(right)
+            desk.until("the saved split", lambda: 0.45 < left.size()[0] / right.size()[0] < 0.65)
+            for shell in (left, right):
+                rows, columns = map(int, app.wait_file(f"size-{shell.pane}").split())
+                equal((columns, rows), shell.size(), f"Initial size of pane {shell.pane}")
+    finally:
+        rc.write_text(before)
+
+
+@test
 def launch_layout_with_a_separate_session(desk):
     """Two independent sessions can start from the same layout, including in overview."""
     base, _, _ = cli_layout(desk)

@@ -131,8 +131,7 @@ impl View {
                 let grid = matches!(self.mode, Mode::Grid(_)) && action == New;
                 self.change_tab(id, desk);
                 self.zoomed = false;
-                let size = draw::initial_size(desk, w, split);
-                match desk.add(split, size) {
+                match desk.add(split, draw::viewport(desk, w)) {
                     Ok(new) if grid => self.mode = Mode::Grid(new),
                     Ok(_) => {}
                     Err(e) => {

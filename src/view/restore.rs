@@ -30,12 +30,14 @@ impl View {
         let window = self.handle;
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
-        let open = cx.spawn(async move |workspace, cx| {
+        let open = cx.spawn(async move |_, cx| {
             let result = match smol::unblock(move || Blueprint::load(&name)).await {
                 Ok(saved) => {
-                    let Ok(start) =
-                        workspace.update(cx, |desk, _| desk.stage_layout(saved, cancelled.clone()))
-                    else {
+                    let Ok(start) = window.update(cx, |view, w, cx| {
+                        view.workspace.update(cx, |desk, _| {
+                            desk.stage_layout(saved, draw::viewport(desk, w), cancelled.clone())
+                        })
+                    }) else {
                         return;
                     };
                     smol::unblock(start).await

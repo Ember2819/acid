@@ -23,6 +23,7 @@ use crate::{
     settings::Settings,
     terminal::{Size, Terminal},
     theme::Theme,
+    viewport::Viewport,
 };
 
 mod caption;
@@ -197,10 +198,10 @@ impl Workspace {
         Ok((workspace, startup))
     }
 
-    pub fn start(&mut self, startup: Startup, size: Size) -> Result<()> {
+    pub fn start(&mut self, startup: Startup, viewport: Viewport) -> Result<()> {
         match startup {
             Startup::Layout(saved) => {
-                let stage = self.stage_layout(saved, Default::default());
+                let stage = self.stage_layout(saved, viewport, Default::default());
                 self.append_layout(stage()?);
             }
             Startup::Tabs { count, command } => {
@@ -215,7 +216,7 @@ impl Workspace {
                 let skip = usize::from(!command.is_empty());
                 for i in (skip..count).chain(0..skip) {
                     let (args, size) = if i == 0 {
-                        (command.as_slice(), size)
+                        (command.as_slice(), viewport.tab())
                     } else {
                         // Hidden tabs don't need a full monitor's worth of cells.
                         (&[][..], Size::default())
@@ -360,7 +361,7 @@ impl Workspace {
         .detach();
     }
 
-    pub fn add(&mut self, split: Option<Axis>, size: Size) -> Result<Id> {
+    pub fn add(&mut self, split: Option<Axis>, viewport: Viewport) -> Result<Id> {
         let mut cwd = self.directory.clone();
         if self.settings.inherit_directory {
             let parent = self.terms.get_mut(&self.layout.focused()).unwrap();
@@ -374,6 +375,17 @@ impl Workspace {
         }
         let id = self.next_id;
         self.next_id += 1;
+        let size = if let Some(axis) = split {
+            let mut tree = self.layout.current().tree.clone();
+            tree.split(self.layout.focused(), id, axis);
+            viewport
+                .panes(&tree)
+                .find(|(pane, _)| *pane == id)
+                .unwrap()
+                .1
+        } else {
+            viewport.tab()
+        };
         let term = self.spawn(id, cwd, &[], size)?;
         self.terms.insert(id, term);
         match split {

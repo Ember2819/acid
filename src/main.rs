@@ -22,6 +22,7 @@ mod terminal;
 mod text_index;
 mod theme;
 mod view;
+mod viewport;
 mod workspace;
 
 use anyhow::{Result, ensure};

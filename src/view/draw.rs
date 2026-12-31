@@ -4,6 +4,7 @@ use crate::{
     layout::{HEADER, overview_grid, successor},
     motion::Pose,
     theme::{dark, mix, rgb24},
+    viewport::{Viewport, content, split_padding},
 };
 use alacritty_terminal::vte::ansi::NamedColor;
 use gpui::FontWeight as W;
@@ -33,43 +34,17 @@ fn tab_bounds(area: Rect, side: bool) -> Rect {
     Rect::new(left, top, area.w - left, area.h - top)
 }
 
-fn content(r: Rect, inset: f32, header: f32, footer: f32) -> Rect {
-    let vertical = if header == 0. { 18. } else { 10. };
-    Rect::new(0., 0., r.w - 2. * inset, r.h - header - footer - vertical)
-}
-
-fn split_padding(padding: f32) -> f32 {
-    (padding * 0.75).clamp(4., 24.)
-}
-
-/// A new program can ask for its size before GPUI draws its first frame.
-/// Use the same geometry as painting, including minimum sizes of siblings.
-pub(super) fn initial_size(
-    desk: &Workspace,
-    window: &Window,
-    split: Option<Axis>,
-) -> crate::terminal::Size {
+pub(super) fn viewport(desk: &Workspace, window: &Window) -> Viewport {
     // A pending platform resize can precede the viewport's next paint.
     let size = window.bounds().size;
     let scale = window.scale_factor();
     let area = Rect::new(0., 0., size.width.into(), size.height.into());
-    let bounds = tab_bounds(area, desk.sidebar && area.w >= SIDEBAR_AT);
-    let padding = desk.settings.padding as f32;
-    let dest = if let Some(axis) = split {
-        let mut tree = desk.layout.current().tree.clone();
-        tree.split(desk.layout.focused(), desk.next_id, axis);
-        let mut leaves = Vec::new();
-        tree.layout(bounds, &mut leaves, &mut vec![]);
-        let rect = leaves
-            .into_iter()
-            .find(|(id, _)| *id == desk.next_id)
-            .unwrap()
-            .1;
-        content(rect, split_padding(padding), HEADER, 0.)
-    } else {
-        content(bounds, padding, 0., 0.)
-    };
-    desk.metrics(scale).fit(dest, scale)
+    Viewport {
+        body: tab_bounds(area, desk.sidebar && area.w >= SIDEBAR_AT),
+        padding: desk.settings.padding as f32,
+        metrics: desk.metrics(scale),
+        scale,
+    }
 }
 
 /// One terminal in the workspace, from the back to the front.

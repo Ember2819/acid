@@ -19,7 +19,8 @@ use crate::{
     launch,
     layout::{Id, Layout},
     settings::{Revision, WriteOutcome},
-    terminal::{Size, Terminal},
+    terminal::Terminal,
+    viewport::Viewport,
     workspace::Workspace,
 };
 
@@ -93,14 +94,9 @@ impl Workspace {
     pub fn stage_layout(
         &mut self,
         saved: Blueprint,
+        viewport: Viewport,
         stop: Arc<AtomicBool>,
     ) -> impl FnOnce() -> Result<Restored> + use<> {
-        let size = self
-            .layout
-            .tabs
-            .get(self.layout.index)
-            .and_then(|tab| self.terms.get(&tab.active))
-            .map_or_else(Size::default, |t| t.size);
         let theme = self.theme;
         let settings = self.settings.clone();
         let sender = self.sender.clone();
@@ -110,23 +106,24 @@ impl Workspace {
         move || {
             crate::resources::batch(count)?;
             let mut layout = Layout::default();
-            let mut terms = Vec::with_capacity(count);
+            let mut directories = Vec::with_capacity(count);
             saved.append(&mut layout, |directory| {
-                anyhow::ensure!(!stop.load(Ordering::Acquire), "Cancelled");
                 let id = next;
                 next += 1;
-                let mut term = Terminal::spawn(
-                    id,
-                    directory.to_path_buf(),
-                    &[],
-                    size,
-                    theme,
-                    sender.clone(),
-                )?;
-                term.configure(settings.terminal_options());
-                terms.push((id, term));
+                directories.push((id, directory.to_owned()));
                 Ok(id)
             })?;
+            // Keep hidden panes small until selected. The visible tab uses
+            // its own split ratios, independent of the previous tab's size.
+            let sizes: HashMap<_, _> = viewport.panes(&layout.current().tree).collect();
+            let mut terms = Vec::with_capacity(count);
+            for (id, directory) in directories {
+                anyhow::ensure!(!stop.load(Ordering::Acquire), "Cancelled");
+                let size = sizes.get(&id).copied().unwrap_or_default();
+                let mut term = Terminal::spawn(id, directory, &[], size, theme, sender.clone())?;
+                term.configure(settings.terminal_options());
+                terms.push((id, term));
+            }
             Ok(Restored {
                 layout,
                 terms,

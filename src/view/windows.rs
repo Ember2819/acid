@@ -214,8 +214,7 @@ impl View {
             return;
         };
         let result = self.workspace.update(cx, |desk, cx| {
-            let size = draw::initial_size(desk, window, None);
-            desk.start(launch.request, size)?;
+            desk.start(launch.request, draw::viewport(desk, window))?;
             desk.opened = true;
             if std::mem::take(&mut desk.overview_on_open) {
                 self.mode = Mode::Grid(desk.layout.focused());
