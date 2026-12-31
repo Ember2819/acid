@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{Bounds, Context, RenderImage, Window, point, px, size};
+use gpui::{Bounds, Context, RenderImage, Task, Window, point, px, size};
 use image::Frame;
 
 mod framing;
@@ -15,8 +15,8 @@ use framing::Framing;
 
 use crate::{
     layout::{Id, Rect},
-    miniature::Rasterizer,
-    terminal::Screen,
+    miniature::{Rasterizer, content_size},
+    terminal::{Screen, Size},
     theme::Theme,
     workspace::Workspace,
 };
@@ -54,13 +54,27 @@ pub struct Miniature {
 }
 
 impl Miniature {
+    fn content_pixels(&self) -> (f32, f32) {
+        let source = self.image.size(0);
+        ((source.width.0 - 2) as f32, (source.height.0 - 2) as f32)
+    }
+
+    /// Map the padded texture so the visible content still lands exactly
+    /// inside the snapped image rectangle, including during an animation.
+    pub fn texture_bounds(&self, image: Rect) -> Rect {
+        let (width, height) = self.content_pixels();
+        let x = image.w / width;
+        let y = image.h / height;
+        Rect::new(image.x - x, image.y - y, image.w + 2. * x, image.h + 2. * y)
+    }
+
     /// `cell` is the width of a character in the real terminal.
     pub fn bounds(&self, area: Rect, cell: f32, detail: f32) -> Rect {
-        let source = self.image.size(0);
+        let (width, height) = self.content_pixels();
         self.framing.place(
             area,
-            source.width.0.max(1) as f32 / self.density,
-            source.height.0.max(1) as f32 / self.density,
+            width / self.density,
+            height / self.density,
             self.columns as f32 * cell,
             detail,
         )
@@ -105,6 +119,8 @@ pub struct Previews {
     // terminal reports. Keep output-driven refreshes on that same palette.
     shown: HashMap<Id, Theme>,
     dirty: HashSet<Id>,
+    /// Deadline for showing completed tiles while the worker renders their neighbors.
+    pending_frame: Option<Task<()>>,
     pending_uploads: VecDeque<Id>,
     /// Resolution of the main window's previews, limited by the number of panes.
     density: f32,
@@ -157,6 +173,7 @@ impl Previews {
                 pending_uploads: VecDeque::new(),
                 shown: HashMap::new(),
                 dirty: HashSet::new(),
+                pending_frame: None,
                 density: 1.,
             },
             receiver,
@@ -168,7 +185,8 @@ impl Previews {
             while let Ok(result) = receiver.recv().await {
                 if weak
                     .update(cx, |desk, cx| {
-                        let mut visible = false;
+                        let mut immediate = false;
+                        let mut changed = false;
                         for reply in std::iter::once(result)
                             .chain(std::iter::from_fn(|| receiver.try_recv().ok()).take(32))
                         {
@@ -187,19 +205,20 @@ impl Previews {
                                 .as_ref()
                                 .is_none_or(|f| f.thumbnail.density != reply.thumbnail.density);
                             if new_size && !shown && desk.main.is_some() {
-                                visible |= previews.pending_uploads.is_empty();
+                                immediate |= previews.pending_uploads.is_empty();
                                 previews.pending_uploads.push_back(id);
                             }
                             let outdated = reply.thumbnail.density != previews.density;
                             slot.frame = Some(reply);
-                            visible |= shown;
+                            immediate |= shown && new_size;
+                            changed |= shown;
                             // A display change can arrive while this job is in flight.
                             if outdated && !shown && desk.main.is_some() {
                                 desk.warm_preview(id);
                             }
                         }
-                        if visible && desk.main.is_some() {
-                            cx.notify();
+                        if desk.main.is_some() && (immediate || changed) {
+                            desk.previews.present(immediate, cx);
                         }
                     })
                     .is_err()
@@ -209,6 +228,25 @@ impl Previews {
             }
         })
         .detach();
+    }
+
+    /// The worker returns tiles individually. Redrawing the whole window for
+    /// each reply can delay an interactive terminal behind several old frames.
+    /// Show the group on its last reply, on the next unrelated draw, or after
+    /// 16 ms, whichever comes first. First images and scale changes don't wait.
+    fn present(&mut self, immediate: bool, cx: &mut Context<Workspace>) {
+        let busy = |id| self.slots.get(id).is_some_and(|s| s.rendering);
+        if immediate || !self.shown.keys().any(busy) {
+            self.pending_frame = None;
+            cx.notify();
+        } else if self.pending_frame.is_none() {
+            self.pending_frame = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }));
+        }
     }
 
     /// GPUI 0.3 uploads a texture to the window atlas on its first paint.
@@ -241,6 +279,7 @@ impl Previews {
     }
 
     pub fn begin(&mut self) {
+        self.pending_frame = None;
         self.shown.clear();
     }
 
@@ -266,6 +305,17 @@ impl Previews {
         })
     }
 
+    fn side(&self, count: usize) -> u16 {
+        (preview_side(count) as f32 * self.density).round() as u16
+    }
+
+    /// Prompt framing can crop at native texture size, but never zooms
+    /// beyond it unless the entire screen still fits in the card.
+    pub fn fits(&self, size: Size, area: Rect, count: usize) -> bool {
+        let (w, h) = content_size(size, f32::from(self.side(count)));
+        w as f32 <= area.w * self.density && h as f32 <= area.h * self.density
+    }
+
     fn request(
         &mut self,
         id: Id,
@@ -275,7 +325,7 @@ impl Previews {
         count: usize,
     ) -> Option<Miniature> {
         let density = self.density;
-        let side = (preview_side(count) as f32 * density).round() as u16;
+        let side = self.side(count);
         let slot = self.slots.entry(id).or_default();
         let matching = slot
             .frame
@@ -288,7 +338,10 @@ impl Previews {
                 && f.thumbnail.density == density
                 && f.screen.ptr_eq(&Arc::downgrade(screen))
         });
-        if !current && !slot.rendering {
+        // Output already scheduled for the next refresh should not start a
+        // second raster job just because an unrelated frame asked for a tile.
+        let scheduled = matching.is_some() && self.dirty.contains(&id);
+        if !current && !scheduled && !slot.rendering {
             slot.rendering = self
                 .sender
                 .try_send(Request {
@@ -383,6 +436,23 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_cards_only_skip_textures_when_both_edges_fit() {
+        let (mut previews, _replies) = Previews::new().unwrap();
+        let size = Size {
+            columns: 220,
+            rows: 64,
+            ..Size::default()
+        };
+        for scale in [1., 1.25, 2.] {
+            previews.density = scale;
+            let fits = |w, h| previews.fits(size, Rect::new(0., 0., w, h), 2);
+            assert!(fits(512., 332.));
+            assert!(!fits(509., 400.));
+            assert!(!fits(600., 328.));
+        }
+    }
 
     #[test]
     fn preview_resolution_follows_the_display_with_a_fixed_texture_budget() {

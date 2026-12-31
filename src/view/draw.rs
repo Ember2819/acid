@@ -857,14 +857,21 @@ impl View {
         // A cached image can be scaled cheaply. Switch to real glyphs while
         // the last part of an expansion is still in motion, and reverse the
         // blend on the way out. Keep the camera on cropped prompt previews.
-        let image = if animate {
+        let settled_card = !full && detail < 0.001 && close_to_target;
+        let in_small_grid =
+            self.positions.len() <= 4 && self.positions.iter().any(|(pane, _)| *pane == id);
+        // A large, uncropped card paints real text. Requesting a duplicate
+        // texture for it also wakes the window again after each line of output.
+        let direct = settled_card
+            && in_small_grid
+            && sized.font >= 8.
+            && desk.previews.fits(screen.size, body, desk.terms.len());
+        let image = if animate && !direct {
             desk.miniature(id, &screen, p.theme)
         } else {
             None
         };
-        let settled_card = !full && detail < 0.001 && close_to_target;
-        let large_card = self.positions.len() <= 4
-            && self.positions.iter().any(|(pane, _)| *pane == id)
+        let large_card = in_small_grid
             && !image
                 .as_ref()
                 .is_some_and(|i| i.cropped(body, metrics.width));

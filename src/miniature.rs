@@ -20,7 +20,7 @@ use swash::{
 
 use crate::{
     contrast::CellColors,
-    terminal::Screen,
+    terminal::{Screen, Size},
     theme::{Theme, rgb24},
 };
 
@@ -65,6 +65,16 @@ const FALLBACK_FAMILIES: [&str; 9] = [
     "Noto Color Emoji",
 ];
 
+/// Preview content in physical pixels. Reserve a one-pixel border inside
+/// the texture budget so filtering won't sample neighboring atlas tiles.
+pub(crate) fn content_size(size: Size, limit: f32) -> (usize, usize) {
+    let width = size.columns.max(1) as f32 * f32::from(size.width.max(1));
+    let height = size.rows.max(1) as f32 * f32::from(size.height.max(1));
+    let scale = ((limit.clamp(3., MAX_SIDE) - 2.) / width.max(height)).min(1.);
+    let pixels = |v: f32| (v * scale).round().max(1.) as usize;
+    (pixels(width), pixels(height))
+}
+
 /// Reuse one rasterizer for many terminals: it keeps fonts and glyphs between
 /// calls. System fonts are only read by the first `render`.
 pub struct Rasterizer {
@@ -84,14 +94,14 @@ impl Rasterizer {
         }
     }
 
-    /// Draws `screen` as an unfocused pane at its natural size, or smaller to
-    /// fit 512×512 px. The result is opaque, in the **BGRA** byte order that
-    /// `gpui::RenderImage` expects.
+    /// Expose just the visible pixels for comparisons in the raster tests.
     #[cfg(test)]
     pub fn render(&mut self, screen: &Screen, theme: Theme, family: &str) -> RgbaImage {
-        self.render_limited(screen, theme, family, 512.)
+        let image = self.render_limited(screen, theme, family, 512.);
+        image::imageops::crop_imm(&image, 1, 1, image.width() - 2, image.height() - 2).to_image()
     }
 
+    /// Opaque BGRA with one extra copy of the outer pixels on each side.
     pub fn render_limited(
         &mut self,
         screen: &Screen,
@@ -110,14 +120,8 @@ impl Rasterizer {
 
         let columns = screen.size.columns.max(1);
         let rows = screen.size.rows.max(1);
-        let natural_w = columns as f32 * f32::from(screen.size.width.max(1));
-        let natural_h = rows as f32 * f32::from(screen.size.height.max(1));
-        let limit = limit.clamp(1., MAX_SIDE);
-        let scale = (limit / natural_w).min(limit / natural_h).min(1.);
-        let mut canvas = Canvas::new(
-            (natural_w * scale).round().max(1.) as usize,
-            (natural_h * scale).round().max(1.) as usize,
-        );
+        let (width, height) = content_size(screen.size, limit);
+        let mut canvas = Canvas::new(width, height);
         // Rounding the texture must not leave a strip beside the last cell.
         let cell_w = canvas.width as f32 / columns as f32;
         let cell_h = canvas.height as f32 / rows as f32;
@@ -312,12 +316,12 @@ impl Canvas {
         Self {
             width,
             height,
-            pixels: vec![255; width * height * 4],
+            pixels: vec![255; (width + 2) * (height + 2) * 4],
         }
     }
 
     fn row(&mut self, y: usize, x: std::ops::Range<usize>) -> &mut [u8] {
-        let start = y * self.width;
+        let start = (y + 1) * (self.width + 2) + 1;
         &mut self.pixels[(start + x.start) * 4..(start + x.end) * 4]
     }
 
@@ -401,9 +405,23 @@ impl Canvas {
         }
     }
 
-    fn finish(self) -> RgbaImage {
-        RgbaImage::from_raw(self.width as u32, self.height as u32, self.pixels)
-            .expect("the canvas holds four bytes per pixel")
+    fn finish(mut self) -> RgbaImage {
+        // Duplicate the edges in place. A scaled-up image can sample half a
+        // texel past the visible rectangle even when clipped exactly to it.
+        let stride = (self.width + 2) * 4;
+        let bottom = stride * (self.height + 1);
+        for row in self.pixels[stride..bottom].chunks_exact_mut(stride) {
+            row.copy_within(4..8, 0);
+            row.copy_within(stride - 8..stride - 4, stride - 4);
+        }
+        self.pixels.copy_within(stride..2 * stride, 0);
+        self.pixels.copy_within(bottom - stride..bottom, bottom);
+        RgbaImage::from_raw(
+            (self.width + 2) as u32,
+            (self.height + 2) as u32,
+            self.pixels,
+        )
+        .expect("the canvas holds four bytes per pixel")
     }
 }
 
@@ -765,7 +783,6 @@ impl Fonts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::Size;
     use alacritty_terminal::{
         index::{Column, Line, Point},
         selection::SelectionRange,
@@ -875,6 +892,25 @@ mod tests {
     }
 
     #[test]
+    fn filtering_at_the_preview_edges_repeats_the_nearest_pixel() {
+        for (w, h) in [(1, 1), (1, 4), (5, 1), (5, 4)] {
+            let mut canvas = Canvas::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    canvas.fill(x..x + 1, y..y + 1, (y * w + x) as u32);
+                }
+            }
+            let image = canvas.finish();
+            assert_eq!(image.dimensions(), (w as u32 + 2, h as u32 + 2));
+            for (x, y, pixel) in image.enumerate_pixels() {
+                let column = (x as usize).clamp(1, w) - 1;
+                let row = (y as usize).clamp(1, h) - 1;
+                assert_eq!(pixel.0, [(row * w + column) as u8, 0, 0, 255]);
+            }
+        }
+    }
+
+    #[test]
     fn keeps_aspect_and_never_enlarges() {
         let mut r = rasterizer();
         let mut size = |columns, rows| {
@@ -882,9 +918,9 @@ mod tests {
                 .dimensions()
         };
         assert_eq!(size(20, 5), (180, 105));
-        assert_eq!(size(110, 32), (512, 348));
-        assert_eq!(size(40, 60), (146, 512));
-        assert_eq!(size(2048, 1), (512, 1));
+        assert_eq!(size(110, 32), (510, 346));
+        assert_eq!(size(40, 60), (146, 510));
+        assert_eq!(size(2048, 1), (510, 1));
     }
 
     #[test]
@@ -1085,7 +1121,7 @@ mod tests {
         dense.cells.iter_mut().for_each(|c| c.c = 'M');
         dense.cursor = (2047, 1023, CursorShape::Beam);
         let image = r.render(&dense, theme, "Inter");
-        assert_eq!(image.dimensions(), (439, 512));
+        assert_eq!(image.dimensions(), (437, 510));
         assert!(at(&image, 200, 200) != theme.background);
 
         let mut s = screen(4, 1, "漢\u{10fffd}\u{7}");

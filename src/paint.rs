@@ -778,7 +778,7 @@ impl Paint<'_> {
         let visible = bounds(area.intersect(image));
         let _ = self.window.paint_image(
             visible,
-            bounds(image),
+            bounds(thumbnail.texture_bounds(image)),
             px(0.).into(),
             thumbnail.image,
             0,
