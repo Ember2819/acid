@@ -384,12 +384,11 @@ impl View {
             p.theme.ink(0.13),
         );
         let strip = Rect::new(track.x, track.bottom(), track.w, expanded);
-        let previews: Vec<_> = desk
-            .layout
-            .tabs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, tab)| {
+        p.clip(strip, |p| {
+            p.alpha *= progress;
+            let mut parts = Vec::new();
+            let mut dividers = Vec::new();
+            for i in 0..desk.layout.tabs.len() {
                 let r = Rect::new(
                     left + i as f32 * w + 3.,
                     strip.bottom() - height + 7.,
@@ -398,33 +397,37 @@ impl View {
                 )
                 .rounded();
                 let visible = strip.intersect(r);
-                if visible.w < 1. {
-                    return None;
+                if visible.w < 1. || visible.h < 1. {
+                    continue;
                 }
-                let mut parts = Vec::new();
-                tab.tree.layout(r.inset(5.), &mut parts, &mut vec![]);
-                Some((tab.id, r, visible, parts))
-            })
-            .collect();
-        p.clip(strip,|p| {
-                p.alpha *= progress;
-                for (tab,r,visible,parts) in previews {
-                    let hot = matches!(self.hover,Some(Target::Tab(id) | Target::TabMenu(id) | Target::Preview(id)) if tab==id);
-                    let line = if hot { mix(p.theme.background,p.theme.accent,0.7) } else { p.theme.ink(0.12) };
-                    p.panel(r,5.,p.theme.background,Some(line));
-                    self.hit(Target::Preview(tab),visible);
-                    for (id,viewport) in parts {
-                        let screen = desk.terms.get_mut(&id).unwrap().screen();
-                        let opacity=if hot {1.} else {0.75};
-                        if let Some(image)=desk.miniature(id,&screen) {
-                            p.preview(viewport,image,opacity,p.theme.background);
-                        } else {
-                            let m = desk.metrics().preview(viewport,screen.size);
-                            p.terminal(viewport,&screen,m,false,opacity);
-                        }
+                let tab = &desk.layout.tabs[i];
+                let hot = matches!(
+                    self.hover,
+                    Some(Target::Tab(id) | Target::TabMenu(id) | Target::Preview(id))
+                        if tab.id == id
+                );
+                let line = if hot {
+                    mix(p.theme.background, p.theme.accent, 0.7)
+                } else {
+                    p.theme.ink(0.12)
+                };
+                p.panel(r, 5., p.theme.background, Some(line));
+                self.hit(Target::Preview(tab.id), visible);
+                parts.clear();
+                dividers.clear();
+                tab.tree.layout(r.inset(5.), &mut parts, &mut dividers);
+                for &(id, viewport) in &parts {
+                    let screen = desk.terms.get_mut(&id).unwrap().screen();
+                    let opacity = if hot { 1. } else { 0.82 };
+                    if let Some(image) = desk.miniature(id, &screen) {
+                        p.preview(viewport, image, 0., opacity, p.theme.background);
+                    } else {
+                        let m = desk.metrics().preview(viewport, screen.size);
+                        p.terminal(viewport, &screen, m, false, opacity);
                     }
                 }
-            });
+            }
+        });
     }
 
     pub(super) fn draw_sidebar(&mut self, desk: &mut Workspace, p: &mut Paint, r: Rect) {

@@ -10,8 +10,15 @@ use std::{
 use gpui::{Bounds, Context, RenderImage, Window, point, px, size};
 use image::Frame;
 
+mod framing;
+use framing::Framing;
+
 use crate::{
-    layout::Id, miniature::Rasterizer, terminal::Screen, theme::Theme, workspace::Workspace,
+    layout::{Id, Rect},
+    miniature::Rasterizer,
+    terminal::Screen,
+    theme::Theme,
+    workspace::Workspace,
 };
 
 /// Keep a large workspace close to the texture cost of 32 ordinary
@@ -24,6 +31,24 @@ fn preview_side(count: usize) -> u16 {
         81..=128 => 256,
         129..=224 => 192,
         _ => 128,
+    }
+}
+
+#[derive(Clone)]
+pub struct Miniature {
+    pub image: Arc<RenderImage>,
+    framing: Framing,
+}
+
+impl Miniature {
+    pub fn bounds(&self, area: Rect, detail: f32) -> Rect {
+        let source = self.image.size(0);
+        self.framing.place(
+            area,
+            source.width.0.max(1) as f32,
+            source.height.0.max(1) as f32,
+            detail,
+        )
     }
 }
 
@@ -41,7 +66,7 @@ pub(crate) struct Reply {
     theme: Theme,
     family: String,
     side: u16,
-    image: Arc<RenderImage>,
+    thumbnail: Miniature,
 }
 
 #[derive(Default)]
@@ -86,7 +111,10 @@ impl Previews {
                         theme,
                         family,
                         side,
-                        image,
+                        thumbnail: Miniature {
+                            image,
+                            framing: Framing::capture(&screen),
+                        },
                     };
                     if results.send_blocking(result).is_err() {
                         break;
@@ -162,7 +190,7 @@ impl Previews {
                     sample,
                     sample,
                     px(0.).into(),
-                    frame.image.clone(),
+                    frame.thumbnail.image.clone(),
                     0,
                     false,
                 );
@@ -206,7 +234,7 @@ impl Previews {
         theme: Theme,
         family: &str,
         count: usize,
-    ) -> Option<Arc<RenderImage>> {
+    ) -> Option<Miniature> {
         let side = preview_side(count);
         let slot = self.slots.entry(id).or_default();
         let matching = slot
@@ -229,12 +257,12 @@ impl Previews {
                 })
                 .is_ok();
         }
-        matching.map(|f| f.image.clone())
+        matching.map(|f| f.thumbnail.clone())
     }
 }
 
 impl Workspace {
-    pub fn miniature(&mut self, id: Id, screen: &Arc<Screen>) -> Option<Arc<RenderImage>> {
+    pub fn miniature(&mut self, id: Id, screen: &Arc<Screen>) -> Option<Miniature> {
         self.previews.shown.insert(id);
         self.previews.request(
             id,

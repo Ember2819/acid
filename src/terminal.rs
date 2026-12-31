@@ -109,6 +109,7 @@ pub struct Screen {
     pub colors: Colors,
     pub offset: usize,
     pub history: usize,
+    pub alternate: bool,
     pub selection: Option<SelectionRange>,
 }
 
@@ -129,6 +130,7 @@ impl Screen {
             colors: *content.colors,
             offset: content.display_offset,
             history: term.history_size(),
+            alternate: term.mode().contains(TermMode::ALT_SCREEN),
             selection: content.selection,
         }
     }

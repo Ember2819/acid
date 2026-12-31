@@ -22,6 +22,7 @@ mod underlines;
 use crate::{
     icons::Icon,
     layout::Rect,
+    previews::Miniature,
     terminal::{Screen, Size},
     theme::{Theme, mix, rgb24},
 };
@@ -414,25 +415,24 @@ impl Paint<'_> {
     }
 
     /// Paint the same GPU atlas tile while a pane grows, shrinks or moves.
-    pub fn preview(&mut self, area: Rect, image: Arc<gpui::RenderImage>, dim: f32, bg: u32) {
+    pub fn preview(&mut self, area: Rect, thumbnail: Miniature, detail: f32, dim: f32, bg: u32) {
         if area.w < 1. || area.h < 1. || self.alpha < 0.025 {
             return;
         }
-        let source = image.size(0);
-        let (w, h) = (source.width.0 as f32, source.height.0 as f32);
-        if w < 1. || h < 1. {
-            return;
-        }
-        let scale = (area.w / w).min(area.h / h);
-        let image_area = Rect::new(area.x, area.y, w * scale, h * scale).rounded();
-        let placement = bounds(image_area);
-        let _ = self
-            .window
-            .paint_image(placement, placement, px(0.).into(), image, 0, false);
+        let image = thumbnail.bounds(area, detail);
+        let visible = bounds(area.intersect(image));
+        let _ = self.window.paint_image(
+            visible,
+            bounds(image),
+            px(0.).into(),
+            thumbnail.image,
+            0,
+            false,
+        );
         let opacity = dim * self.alpha;
         if opacity < 0.999 {
             self.window.paint_quad(fill(
-                placement,
+                visible,
                 ink(mix(self.theme.base(), bg, self.alpha), 1. - opacity),
             ));
         }

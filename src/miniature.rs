@@ -817,6 +817,7 @@ mod tests {
             colors: Colors::default(),
             offset: 0,
             history: 0,
+            alternate: false,
             selection: None,
         }
     }

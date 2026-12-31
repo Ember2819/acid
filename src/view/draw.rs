@@ -583,7 +583,7 @@ impl View {
             if let Some(trace) = &mut self.trace {
                 trace.previews += 1;
             }
-            p.preview(body, image, dim, bg);
+            p.preview(body, image, detail, dim, bg);
         } else {
             if animate
                 && !sharp
