@@ -52,6 +52,19 @@ fn tools() -> Value {
             false,
         ),
         tool(
+            "team_dispatch",
+            "Give independent tasks to different teammates in one call. Either all are queued or none are. Does not interrupt active work.",
+            json!({"assignments": {
+                "type": "array", "minItems": 1, "maxItems": crate::agents::MAX_WORKERS,
+                "items": {"type": "object", "additionalProperties": false,
+                    "required": ["to", "text"],
+                    "properties": {"to": to, "text": {"type":"string"}, "title":{"type":"string"}}
+                }
+            }}),
+            &["assignments"],
+            false,
+        ),
+        tool(
             "team_ask",
             "Send a question and wait for the reply. Use it only when you cannot continue without the answer. Otherwise use team_send and end your turn.",
             json!({
@@ -139,6 +152,9 @@ fn request(name: &str, input: &Value) -> Result<Request> {
             text: text("text")?,
             title: text("title").ok(),
             interrupt: input["interrupt"] == true,
+        },
+        "team_dispatch" => Request::Dispatch {
+            assignments: serde_json::from_value(input["assignments"].clone())?,
         },
         "team_ask" => Request::Ask {
             to: text("to")?,
@@ -274,8 +290,7 @@ mod tests {
 
     #[test]
     fn every_tool_leads_to_a_request_that_cannot_run_anything() {
-        let input =
-            json!({"to": "Ann", "text": "hi", "member": "Ann", "path":"src", "minutes": 900});
+        let input = json!({"to": "Ann", "text": "hi", "member": "Ann", "path":"src", "minutes": 900, "assignments":[{"to":"Ann","text":"hi"}]});
         let tools = tools();
         let tools = tools.as_array().unwrap();
         for tool in tools {
@@ -283,6 +298,7 @@ mod tests {
             assert!(matches!(
                 request,
                 Request::Send { .. }
+                    | Request::Dispatch { .. }
                     | Request::Ask { seconds: 3300, .. }
                     | Request::Inbox { .. }
                     | Request::Team
@@ -292,7 +308,7 @@ mod tests {
                     | Request::Glance { .. }
             ));
         }
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         assert!(request("run", &input).is_err());
         assert!(request("team_send", &json!({"to": "Ann"})).is_err());
     }

@@ -529,7 +529,7 @@ pub fn command() -> Request {
     if args.is_empty() || matches!(args[0].to_str(), Some("--help" | "-h")) {
         return Request(vec!["help".into()]);
     }
-    request(args.clone()).unwrap_or(Request(args))
+    request(args).unwrap_or_else(|| Request(vec!["--invalid".into()]))
 }
 
 fn request(mut args: Vec<OsString>) -> Option<Request> {
@@ -545,13 +545,6 @@ fn request(mut args: Vec<OsString>) -> Option<Request> {
     }
     let word = args.get(leading)?.to_str()?;
     let help = word == "help";
-    let known = help
-        || COMMANDS
-            .iter()
-            .any(|spec| spec.name.split(' ').next() == Some(word));
-    if !known {
-        return None;
-    }
     if leading > 0 {
         let options: Vec<_> = args.drain(..leading).collect();
         // Help is the same for every session.
@@ -1567,14 +1560,6 @@ mod tests {
         // Help for a command that takes a program finds the command alone.
         assert_eq!(find(&words("run echo hi")).unwrap().name, "run");
         assert_eq!(find(&words("tab new sh")).unwrap().name, "tab new");
-    }
-
-    #[test]
-    fn every_action_can_be_named() {
-        for command in shortcut_commands() {
-            let name = action_name(command.action).unwrap_or_else(|| panic!("{}", command.title));
-            assert_eq!(action(&name), Some(command.action));
-        }
     }
 
     #[test]

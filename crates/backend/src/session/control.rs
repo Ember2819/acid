@@ -140,8 +140,25 @@ impl Session {
         request: Request,
         respond: &Sender<Answer>,
     ) -> Option<Answer> {
-        for term in self.terms.values_mut() {
-            term.refresh_process();
+        // Reading a mailbox or updating the shared board needs no process
+        // information about unrelated panes. Target selection still needs it.
+        match &request {
+            Request::Select { .. }
+            | Request::WorkerFolder
+            | Request::Result { .. }
+            | Request::Stop { .. } => {}
+            Request::Inbox { .. }
+            | Request::Post { .. }
+            | Request::Feed
+            | Request::Claim { .. }
+            | Request::Report { .. } => {
+                if let Some(term) = pane.and_then(|id| self.terms.get_mut(&id)) {
+                    term.refresh_process();
+                }
+            }
+            _ => self.terms.values_mut().for_each(|term| {
+                term.refresh_process();
+            }),
         }
         let answer = match request {
             Request::Activity => serde_json::to_string(&self.activity_items())
@@ -220,6 +237,7 @@ impl Session {
                     Err(Fault::target("No batch job is running on that team"))
                 }
             }
+            Request::Dispatch { assignments } => self.dispatch(pane, assignments),
             Request::Send {
                 to,
                 text,
@@ -614,6 +632,40 @@ impl Session {
         }
     }
 
+    fn dispatch(
+        &mut self,
+        from: Option<Id>,
+        assignments: Vec<control::Assignment>,
+    ) -> Result<Reply, Fault> {
+        if !(1..=MAX_WORKERS).contains(&assignments.len()) {
+            return Err(Fault::failed(format!(
+                "Send between 1 and {MAX_WORKERS} tasks"
+            )));
+        }
+        let circle = from
+            .filter(|&id| self.is_agent(id))
+            .map(|id| self.circle(id));
+        let mut letters = Vec::with_capacity(assignments.len());
+        for assignment in assignments {
+            let to = self.agent_named(from, &assignment.to)?;
+            if circle
+                .as_ref()
+                .is_some_and(|members| !members.contains(&to))
+            {
+                return Err(Fault::refused("Choose a member of your team"));
+            }
+            if letters.iter().any(|letter: &Letter| letter.to == to) {
+                return Err(Fault::failed("Give each teammate one task per dispatch"));
+            }
+            let text = Self::check(&assignment.text)?;
+            letters.push(Letter {
+                title: assignment.title,
+                ..self.letter(from, to, text)
+            });
+        }
+        self.deliver_letters(from, letters, false)
+    }
+
     fn send_letters(
         &mut self,
         from: Option<Id>,
@@ -643,14 +695,32 @@ impl Session {
                 "Only the manager of an agent can interrupt it. Send the message without that",
             ));
         }
-        let mut deliveries = vec![];
-        for to in targets {
-            let task = from.is_some_and(|from| self.directs(from, to));
-            let stopped = interrupt && self.terms[&to].program.working();
-            let letter = Letter {
+        let letters = targets
+            .into_iter()
+            .map(|to| Letter {
                 title: title.clone(),
                 ..self.letter(from, to, text.clone())
-            };
+            })
+            .collect();
+        self.deliver_letters(from, letters, interrupt)
+    }
+
+    fn deliver_letters(
+        &mut self,
+        from: Option<Id>,
+        letters: Vec<Letter>,
+        interrupt: bool,
+    ) -> Result<Reply, Fault> {
+        // Targets are unique and this session is the only writer. Check every
+        // inbox before touching tasks, waking readers or sending interrupts.
+        for letter in &letters {
+            self.control.mail.check_room(letter.to)?;
+        }
+        let mut deliveries = Vec::with_capacity(letters.len());
+        for letter in letters {
+            let to = letter.to;
+            let task = from.is_some_and(|from| self.directs(from, to));
+            let stopped = interrupt && self.terms[&to].program.working();
             let posted = self.control.mail.post(letter, task)?;
             if stopped {
                 self.terms.get_mut(&to).unwrap().interrupt();
@@ -671,7 +741,7 @@ impl Session {
     fn outlook(&self, id: Id) -> String {
         let term = &self.terms[&id];
         match term.ready_for_prompt() {
-            Ok(()) => "delivered".into(),
+            Ok(()) => "queued".into(),
             Err(Hold::Draft) => "waits until the user has sent the prompt they are typing".into(),
             Err(Hold::Program) if term.program.blocked() => {
                 format!("waits, because it {}", term.program.label().to_lowercase())
@@ -1567,7 +1637,7 @@ fn manager_brief(name: &str, workers: &str) -> String {
 
 How to lead:
 1. Look at the project first, far enough to split the work well. Do small things yourself instead of handing them out.
-2. Split the work into parts that touch different files and can go on at the same time. Give each worker one part with team_send and a short title. Say what the goal is, which files belong to the part, what must stay as it is, what you already know, how to check the result, and what to send back.
+2. Split the work into parts that touch different files and can go on at the same time. Use team_dispatch to assign independent parts together, or team_send for one worker. Include a short title for each. Say what the goal is, which files belong to the part, what must stay as it is, what you already know, how to check the result, and what to send back.
 3. End your turn. Do not do the workers' parts meanwhile. Each report arrives as a new prompt and tells you what is still open.
 4. Do not take a report on trust. Read the changes and run the checks yourself. Send corrections to the worker that did the part, because it still knows the details. Let another worker review what is risky.
 5. When everything fits together, give the user one summary: what changed, what you checked and what is open.
@@ -1591,7 +1661,7 @@ Tasks arrive as prompts that start with \"Message from\". Stay inside the files 
 }
 
 const RULES: &str = "Rules for messages:
-- Reach the others only with the tools of the acid server: team_send, team_ask, team_inbox, team_list and team_read. Any other messaging tool that you have cannot find them.
+- Reach the others only with the tools of the acid server: team_send, team_dispatch, team_ask, team_inbox, team_list and team_read. Any other messaging tool that you have cannot find them.
 - Nobody sees your terminal output or your conversation. Put everything the reader needs in the message: files, facts, limits and what to send back.
 - A message arrives when the reader is idle. Do not poll. End your turn and the reply will reach you. Use team_ask only when you cannot continue without the answer.
 - Check team_list for new teammates when splitting work. In a team, check team_feed for updates and file claims. Use team_claim with a project-relative path before editing. Coordinate on conflicts, then team_release when done. Claims are advisory.

@@ -386,7 +386,7 @@ def every_action_runs_by_name(desk):
     names = [a["name"] for a in mt.json("actions")]
     check(len(names) > 50, f"Only {len(names)} actions")
     # Provider actions run separately with isolated CLI fixtures.
-    skip.update({"codex", "claude", "opencode", "copilot", "pi", "antigravity"})
+    skip.update({"codex", "claude", "opencode", "copilot", "pi", "antigravity", "grok", "droid"})
     for name in names:
         if name in skip:
             continue

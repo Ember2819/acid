@@ -34,7 +34,7 @@ use std::{
 
 /// Add one for every change of the types in here, or of any type they contain.
 /// Both sides have to agree, and an older one can only say so.
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 /// Sent first by both, so that anything else on the line is noticed at once.
 const MAGIC: &[u8; 8] = b"mt-link\n";
 /// A snapshot with a very long history is the largest.

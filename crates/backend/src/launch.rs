@@ -44,6 +44,7 @@ Usage: acid [OPTIONS] [-- COMMAND [ARGS...]]
        acid ls | read | run | wait | type | key | close | agent | team | skill | stats
        acid serve | attach | sessions | machines | activity | recovery | automations
 
+       acid doctor                 Check settings, display, skills and agent discovery
        acid ctl help               Control desktop windows, panes and menus
        acid machines               Discover servers on your tailnet
        acid machines install-command  Print one command for another Linux machine
@@ -63,7 +64,7 @@ Usage: acid [OPTIONS] [-- COMMAND [ARGS...]]
   -d, --directory DIR  Initial working directory for a new session
   -t, --tabs N         Start a new session with N shells
   -o, --overview       Start in the live overview
-      --agent NAME     Open an interactive CLI (codex, claude, opencode, copilot, pi, agy)
+      --agent NAME     Open an interactive CLI (codex, claude, opencode, copilot, pi, agy, grok, droid)
       --team NAME      Open linked CLI tabs for a manager and workers
       --workers N      Use 1 to 4 workers (default 2)
       --worker NAME    Worker CLI for --team, once for each worker that differs

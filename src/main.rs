@@ -27,8 +27,14 @@ use std::process::ExitCode;
 use workspace::Workspace;
 
 fn main() -> Result<ExitCode> {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "ctl") {
-        return Ok(cli::command().run());
+    match std::env::args_os()
+        .nth(1)
+        .and_then(|v| v.into_string().ok())
+        .as_deref()
+    {
+        Some("ctl") => return Ok(cli::command().run()),
+        Some("doctor") => return doctor(),
+        _ => {}
     }
     if let Some(status) = backend::remote::command::run().or_else(backend::control::client::run) {
         return Ok(status);
@@ -76,4 +82,44 @@ fn needs_display() -> Result<()> {
         "Too few file descriptors for a display"
     );
     Ok(())
+}
+
+/// Read-only preflight. This also works over SSH and never launches an agent.
+fn doctor() -> Result<ExitCode> {
+    ensure!(std::env::args_os().len() == 2, "Usage: acid doctor");
+    println!(
+        "Acid {} · protocol {}",
+        env!("CARGO_PKG_VERSION"),
+        backend::remote::PROTOCOL
+    );
+    let display = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        "Wayland"
+    } else if std::env::var_os("DISPLAY").is_some() {
+        "X11"
+    } else {
+        "no display in this shell"
+    };
+    println!("Desktop     {display}");
+    let installed = agents::Provider::installed();
+    let agents = if installed.is_empty() {
+        "no agent CLI on PATH".to_string()
+    } else {
+        installed
+            .iter()
+            .map(|p| p.command())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!("Agents      {agents}");
+    println!(
+        "Skill       {}",
+        if backend::control::skill::is_installed() {
+            "up to date"
+        } else {
+            "run acid skill status for details"
+        }
+    );
+    workspace::Documents::read().validate()?;
+    println!("Settings    OK · {}", settings::Settings::path().display());
+    Ok(ExitCode::SUCCESS)
 }

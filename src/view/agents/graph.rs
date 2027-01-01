@@ -48,6 +48,8 @@ pub(in crate::view) fn tint(provider: Provider, t: Theme) -> u32 {
         Provider::Copilot => t.foreground,
         Provider::Pi => t.ansi[2],
         Provider::Antigravity => t.ansi[4],
+        Provider::Grok => t.text(),
+        Provider::Droid => t.ansi[3],
     };
     mix(color, t.text(), 0.12)
 }
@@ -60,6 +62,8 @@ pub(in crate::view) fn sign(provider: Provider) -> Icon {
         Provider::Copilot => Icon::Copilot,
         Provider::Pi => Icon::Pi,
         Provider::Antigravity => Icon::Antigravity,
+        Provider::Grok => Icon::Grok,
+        Provider::Droid => Icon::Droid,
     }
 }
 

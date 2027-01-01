@@ -116,6 +116,8 @@ impl Roots {
             Provider::Copilot => var("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot")),
             Provider::Pi => var("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi/agent")),
             Provider::Antigravity => home.join(".gemini/config"),
+            Provider::Grok => home.join(".grok"),
+            Provider::Droid => home.join(".factory"),
         };
         Ok(Self {
             home,
@@ -229,7 +231,8 @@ fn scan(ctx: &ContextInfo, roots: &Roots) -> Report {
             }
         }
         Copilot => s.config(root.join("mcp-config.json"), User, false),
-        Pi => s.config(root.join("mcp.json"), User, false),
+        Pi | Droid => s.config(root.join("mcp.json"), User, false),
+        Grok => s.config(root.join("config.toml"), User, false),
         Antigravity => {
             for folder in ["config", "antigravity-cli", "antigravity"] {
                 let dir = home.join(".gemini").join(folder);
@@ -277,6 +280,8 @@ fn scan(ctx: &ContextInfo, roots: &Roots) -> Report {
             Copilot => &[".github", ".agents", ".claude"],
             Pi => &[".pi", ".agents"],
             Antigravity => &[".agents", ".agent"],
+            Grok => &[".grok", ".agents"],
+            Droid => &[".factory", ".agents", ".agent"],
         };
         for folder in folders {
             s.skills(&dir.join(folder).join("skills"), Project, false, 0);
@@ -301,6 +306,8 @@ fn scan(ctx: &ContextInfo, roots: &Roots) -> Report {
                 }
             }
             Pi => s.config(dir.join(".pi/mcp.json"), Project, false),
+            Grok => s.config(dir.join(".grok/config.toml"), Project, false),
+            Droid => s.config(dir.join(".factory/mcp.json"), Project, false),
             Antigravity => s.config(dir.join(".agents/mcp_config.json"), Project, false),
         }
     }

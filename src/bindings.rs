@@ -34,7 +34,7 @@
 //!   (ctrl-shift-pagedown), `rename-tab` (ctrl-shift-r), `tab-1` to `tab-9` (alt-1 to alt-9),
 //!   `toggle-sidebar` (ctrl-shift-s)
 //! - Agents: `agents` (ctrl-shift-l), `skills` (ctrl-alt-s), `token-usage` (ctrl-shift-u), `new-team`, `manager`,
-//!   `codex`, `claude`, `opencode`, `copilot`, `pi`, `antigravity`
+//!   `codex`, `claude`, `opencode`, `copilot`, `pi`, `antigravity`, `grok`, `droid`
 //! - Panes: `split-right` (ctrl-shift-d), `split-down` (ctrl-shift-e), `zoom-pane`
 //!   (ctrl-shift-enter), `balance-splits` (ctrl-shift-i), `move-to-new-tab` (ctrl-shift-y),
 //!   `join-next-tab` (ctrl-shift-j), `resize-left`, `resize-down`, `resize-up`, `resize-right`
@@ -98,6 +98,8 @@ const ACTIONS: &[(&str, Action)] = &[
     ("copilot", Action::StartAgent(Provider::Copilot)),
     ("pi", Action::StartAgent(Provider::Pi)),
     ("antigravity", Action::StartAgent(Provider::Antigravity)),
+    ("grok", Action::StartAgent(Provider::Grok)),
+    ("droid", Action::StartAgent(Provider::Droid)),
     ("next-tab", Action::Next),
     ("previous-tab", Action::Previous),
     ("move-tab-left", Action::MoveLeft),
@@ -587,11 +589,8 @@ mod tests {
         }
         for popped in [false, true] {
             for item in commands(popped, false, false, false, false) {
-                assert!(
-                    ACTIONS.iter().any(|(_, a)| *a == item.action),
-                    "{}",
-                    item.title
-                );
+                let name = action_name(item.action).unwrap_or_else(|| panic!("{}", item.title));
+                assert_eq!(action(&name), Some(item.action));
             }
         }
     }

@@ -21,49 +21,37 @@ use std::{
 pub(crate) use workflow::Retry;
 pub use workflow::{Event, Job, Phase, Tone, run};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    Codex,
-    Claude,
-    OpenCode,
-    Copilot,
-    Pi,
-    Antigravity,
+// The launcher, command parser and saved sessions share this order.
+macro_rules! providers {
+    ($($id:ident => ($command:literal, $label:literal)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum Provider { $($id),+ }
+
+        impl Provider {
+            pub const ALL: [Self; [$($command),+].len()] = [$(Self::$id),+];
+            pub fn command(self) -> &'static str {
+                match self { $(Self::$id => $command),+ }
+            }
+            pub fn label(self) -> &'static str {
+                match self { $(Self::$id => $label),+ }
+            }
+        }
+    };
+}
+
+providers! {
+    Codex => ("codex", "Codex"),
+    Claude => ("claude", "Claude Code"),
+    OpenCode => ("opencode", "OpenCode"),
+    Copilot => ("copilot", "Copilot"),
+    Pi => ("pi", "Pi"),
+    Antigravity => ("agy", "Antigravity"),
+    Grok => ("grok", "Grok Build"),
+    Droid => ("droid", "Factory Droid"),
 }
 
 impl Provider {
-    pub const ALL: [Self; 6] = [
-        Self::Codex,
-        Self::Claude,
-        Self::OpenCode,
-        Self::Copilot,
-        Self::Pi,
-        Self::Antigravity,
-    ];
-
-    pub fn command(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-            Self::OpenCode => "opencode",
-            Self::Copilot => "copilot",
-            Self::Pi => "pi",
-            Self::Antigravity => "agy",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Codex => "Codex",
-            Self::Claude => "Claude Code",
-            Self::OpenCode => "OpenCode",
-            Self::Copilot => "Copilot",
-            Self::Pi => "Pi",
-            Self::Antigravity => "Antigravity",
-        }
-    }
-
     /// By the name of its process or the one it reports to the terminal.
     pub fn from_app(name: &str) -> Option<Self> {
         match name {
@@ -80,8 +68,12 @@ impl Provider {
     // Resolve from the app's PATH, including the user's account wrappers.
     // Never discover an executable by looking in a project's working directory.
     pub fn executable(self) -> Option<PathBuf> {
+        self.find(&std::env::var_os("PATH")?)
+    }
+
+    fn find(self, path: &std::ffi::OsStr) -> Option<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
-        std::env::split_paths(&std::env::var_os("PATH")?)
+        std::env::split_paths(path)
             .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join(self.command()))
             .find(|p| {
@@ -92,9 +84,11 @@ impl Provider {
 
     /// Those that can be started on this computer.
     pub fn installed() -> Vec<Self> {
-        let mut found = Self::ALL.to_vec();
-        found.retain(|provider| provider.executable().is_some());
-        found
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        Self::ALL
+            .into_iter()
+            .filter(|p| p.find(&path).is_some())
+            .collect()
     }
 
     pub fn require(self) -> Result<PathBuf> {
@@ -111,10 +105,12 @@ impl Provider {
 impl FromStr for Provider {
     type Err = anyhow::Error;
     fn from_str(value: &str) -> Result<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|p| p.command().eq_ignore_ascii_case(value))
-            .ok_or_else(|| anyhow::anyhow!("Choose codex, claude, opencode, copilot, pi or agy"))
+        Self::from_app(&value.to_ascii_lowercase()).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Choose an agent from {}",
+                Self::ALL.map(Self::command).join(", ")
+            )
+        })
     }
 }
 

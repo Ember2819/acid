@@ -255,13 +255,20 @@ impl Mail {
             || self.tasks.iter().any(|t| t.stage.open())
     }
 
-    /// `task` expects an answer, so a silent end of the turn is worth a notice.
-    pub fn post(&mut self, letter: Letter, task: bool) -> Result<Posted, Fault> {
-        let to = letter.to;
-        if (letter.from.is_some() || letter.user) && self.unread(to) >= MAX_UNREAD {
+    pub fn check_room(&self, to: Id) -> Result<(), Fault> {
+        if self.unread(to) >= MAX_UNREAD {
             return Err(Fault::refused(format!(
                 "{MAX_UNREAD} messages are already waiting there. Let the agent catch up first."
             )));
+        }
+        Ok(())
+    }
+
+    /// `task` expects an answer, so a silent end of the turn is worth a notice.
+    pub fn post(&mut self, letter: Letter, task: bool) -> Result<Posted, Fault> {
+        let to = letter.to;
+        if letter.from.is_some() || letter.user {
+            self.check_room(to)?;
         }
         if let Some(from) = letter.from {
             self.answer(from, to);
@@ -287,8 +294,7 @@ impl Mail {
             }
             let from = waiter.from;
             let letters = self.take_from(to, from);
-            if waiter.respond.try_send(Ok(messages(letters))).is_ok() {
-                self.turn_begins(to);
+            if self.answer_waiter(to, waiter.respond, letters) {
                 return Ok(Posted::Received);
             }
         }
@@ -379,12 +385,21 @@ impl Mail {
         messages(letters)
     }
 
+    // The reader can go away after we check the channel but before try_send.
+    fn answer_waiter(&mut self, id: Id, respond: Sender<Answer>, letters: Vec<Letter>) -> bool {
+        if respond.try_send(Ok(messages(letters.clone()))).is_err() {
+            self.put_back(letters);
+            return false;
+        }
+        self.turn_begins(id);
+        true
+    }
+
     /// Answers at once if there is something to read.
     pub fn wait(&mut self, id: Id, from: Option<Id>, deadline: Instant, respond: Sender<Answer>) {
         let letters = self.take_from(id, from);
         if !letters.is_empty() {
-            self.turn_begins(id);
-            let _ = respond.try_send(Ok(messages(letters)));
+            self.answer_waiter(id, respond, letters);
             return;
         }
         self.waiters.push(Waiter {
@@ -598,7 +613,10 @@ mod tests {
             mail.post(letter(ANN, BOSS, "kept"), false).unwrap(),
             Posted::Queued
         );
-        assert_eq!(mail.unread(BOSS), 1);
+        let (closed, rx) = bounded(1);
+        drop(rx);
+        mail.wait(BOSS, None, Instant::now(), closed);
+        assert_eq!(texts(&wait(&mut mail, BOSS, None)).unwrap(), ["kept"]);
         mail.expire(Instant::now());
         let (tx, rx) = bounded(1);
         mail.wait(ANN, None, Instant::now(), tx);

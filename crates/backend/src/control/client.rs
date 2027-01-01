@@ -27,6 +27,7 @@ pub const HELP: &str = "Terminals and agents in a session
                                    Open another agent and give it a task
 
   acid team                        List the agents you can talk to
+  acid team dispatch JSON          Queue tasks together, or read JSON from -
   acid team send NAME TEXT [--title TASK] [--interrupt]
                                    Leave a message. NAME can be all
   acid team ask NAME TEXT [--timeout 10m]
@@ -185,7 +186,7 @@ fn parse(verb: &str, args: Vec<String>) -> Result<Parsed> {
             "key" => !words.is_empty(),
             "team" => {
                 (words.len() == 2 && matches!(words[0].as_str(), "send" | "ask" | "run"))
-                    || (words.len() == 1 && words[0] == "post")
+                    || (words.len() == 1 && matches!(words[0].as_str(), "post" | "dispatch"))
             }
             _ => false,
         } && !matches!(
@@ -291,7 +292,7 @@ fn parse(verb: &str, args: Vec<String>) -> Result<Parsed> {
             target: word("a terminal")?,
         },
         "agent" => Request::Open {
-            agent: word("codex, claude, opencode, copilot, pi or agy")?.parse()?,
+            agent: word("an agent CLI name")?.parse()?,
             name,
             task: words.next().map(content).transpose()?,
             directory: directory.map_or_else(here, Ok)?,
@@ -320,6 +321,12 @@ fn parse(verb: &str, args: Vec<String>) -> Result<Parsed> {
                     _ => Request::Stop { id },
                 }
             }
+            Some("dispatch") => Request::Dispatch {
+                assignments: serde_json::from_str(&content(
+                    words.next().context("Expected a JSON array or -")?,
+                )?)
+                .context(r#"Use a list such as [{"to":"Worker 1","text":"Check the parser"}]"#)?,
+            },
             Some("send") => Request::Send {
                 to: words.next().context("Expected the name of an agent")?,
                 text: content(words.next().context("Expected a message")?)?,
@@ -471,11 +478,13 @@ fn show(answer: Answer, json: bool) -> Result<ExitCode> {
 pub fn plain(reply: Reply) -> String {
     match reply {
         Reply::Done => String::new(),
-        Reply::Terminals { terminals } => table(terminals.iter().map(terminal).collect()),
+        Reply::Terminals { terminals } => {
+            table(&terminals.iter().map(terminal).collect::<Vec<_>>())
+        }
         Reply::Team { members } if members.iter().all(|m| m.you) => {
             "No other agents are open in this session.".into()
         }
-        Reply::Team { members } => table(members.iter().map(member).collect()),
+        Reply::Team { members } => table(&members.iter().map(member).collect::<Vec<_>>()),
         Reply::Sent { deliveries } => deliveries
             .iter()
             .map(|d| format!("{}: {}\n", d.to, d.status))
@@ -525,15 +534,21 @@ fn member(m: &MemberInfo) -> Vec<String> {
     ]
 }
 
-fn table(rows: Vec<Vec<String>>) -> String {
+pub fn table(rows: &[Vec<String>]) -> String {
     use unicode_segmentation::UnicodeSegmentation;
     let width = |s: &str| s.graphemes(true).count();
-    let columns = rows.first().map_or(0, Vec::len);
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let widths: Vec<_> = (0..columns)
-        .map(|c| rows.iter().map(|r| width(&r[c])).max().unwrap_or(0))
+        .map(|c| {
+            rows.iter()
+                .filter_map(|row| row.get(c))
+                .map(|cell| width(cell))
+                .max()
+                .unwrap_or(0)
+        })
         .collect();
     let mut text = String::new();
-    for row in &rows {
+    for row in rows {
         let mut line = String::new();
         for (cell, size) in row.iter().zip(&widths) {
             line.push_str(cell);
@@ -703,6 +718,6 @@ mod tests {
     fn columns_line_up_without_trailing_space() {
         let rows = [["1", "Zürich", "a"], ["10", "x", ""]];
         let rows = rows.map(|r| r.map(String::from).to_vec()).to_vec();
-        assert_eq!(table(rows), "1   Zürich  a\n10  x\n");
+        assert_eq!(table(&rows), "1   Zürich  a\n10  x\n");
     }
 }

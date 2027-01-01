@@ -32,6 +32,10 @@ class Tools:
     """The messaging tools, set up the way each CLI expects them on its command line."""
 
     def __init__(self):
+        if provider in ("grok", "droid"):
+            assert not args
+            self.brief = "acid team"
+            return
         if provider == "claude":
             config = next(a for a in args if a.startswith("--mcp-config=")).split("=", 1)[1]
             entry = json.loads(config)["mcpServers"]["acid"]
@@ -73,6 +77,11 @@ class Tools:
         return json.loads(self.server.stdout.readline())["result"]
 
     def __call__(self, name, **arguments):
+        if provider in ("grok", "droid"):
+            assert name == "team_send"
+            reply = subprocess.run([os.environ["MULTI_TERM_PROGRAM"], "team", "send",
+                                    arguments["to"], arguments["text"]], text=True, capture_output=True)
+            return [reply.stdout or reply.stderr, bool(reply.returncode)]
         result = self.request("tools/call", name=name, arguments=arguments)
         return [result["content"][0]["text"], result.get("isError", False)]
 
@@ -102,7 +111,9 @@ def interactive():
             text = text.strip()
         verb, _, rest = text.partition(" ")
         to, _, body = rest.partition(": ")
-        if verb == "post":
+        if verb == "dispatch":
+            record(f"dispatch-{pane}", tools("team_dispatch", assignments=json.loads(rest)))
+        elif verb == "post":
             record(f"posted-{pane}", tools("team_post", text=rest))
         elif verb == "claim":
             record(f"claim-{pane}", tools("team_claim", path=rest))

@@ -16,6 +16,12 @@ pub struct Documents {
 }
 
 impl Documents {
+    pub fn validate(self) -> Result<()> {
+        self.bindings?;
+        self.settings?;
+        Ok(())
+    }
+
     pub fn read() -> Self {
         Self::load(None)
     }

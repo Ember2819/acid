@@ -49,6 +49,14 @@ pub enum Split {
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assignment {
+    pub to: String,
+    pub text: String,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
     Activity,
@@ -82,6 +90,9 @@ pub enum Request {
     },
     Stop {
         id: Id,
+    },
+    Dispatch {
+        assignments: Vec<Assignment>,
     },
     Send {
         to: String,

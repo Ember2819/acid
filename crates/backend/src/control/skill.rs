@@ -79,7 +79,7 @@ fn copies(home: &Path, claude: Option<PathBuf>) -> [Copy; 2] {
             path: file(claude.unwrap_or_else(|| home.join(".claude"))),
         },
         Copy {
-            readers: "Codex, OpenCode, Copilot, Pi and Antigravity",
+            readers: "Codex, OpenCode, Copilot, Pi, Antigravity, Grok Build and Factory Droid",
             path: file(home.join(".agents")),
         },
     ]

@@ -143,6 +143,9 @@ fn prepare(provider: Provider) -> Result<Launch> {
         pane: &pane,
     };
     let mut launch = match provider {
+        // These CLIs read the shared Acid skill and call `acid team` directly.
+        // Keep permanent MCP settings and approval policies untouched.
+        Provider::Droid | Provider::Grok => Launch::default(),
         Provider::Claude => claude(&seat),
         Provider::Codex => codex(&seat),
         Provider::Copilot => copilot(&seat),

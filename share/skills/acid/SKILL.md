@@ -1,6 +1,6 @@
 ---
 name: acid
-description: See and use the other terminals of the user's Acid session, and exchange messages with the coding agents in them. Use it to run a dev server, watcher or long job in a tab the user can see, to read the output of another terminal, to hand work to another agent (Codex, Claude Code, OpenCode, Copilot, Pi, Antigravity) or ask it something, and whenever the user mentions other tabs, terminals, agents, workers or the manager, or a prompt starts with "Message from ... (another agent, not the user)".
+description: See and use the other terminals of the user's Acid session, and exchange messages with the coding agents in them. Use it to run a dev server, watcher or long job in a tab the user can see, to read the output of another terminal, to hand work to another agent (Codex, Claude Code, OpenCode, Copilot, Pi, Antigravity, Grok Build, Factory Droid) or ask it something, and whenever the user mentions other tabs, terminals, agents, workers or the manager, or a prompt starts with "Message from ... (another agent, not the user)".
 allowed-tools: Bash(acid ls), Bash(acid ls *), Bash(acid read *), Bash(acid wait *), Bash(acid team), Bash(acid team send *), Bash(acid team ask *), Bash(acid team inbox), Bash(acid team feed), Bash(acid team post *), Bash(acid team claim *), Bash(acid team release *)
 ---
 
@@ -57,6 +57,8 @@ Use `-` as the text to pass a long message on standard input.
 **Messages are delivered.** Each one arrives as the agent's next prompt when it is idle, and never in the middle of a turn. The same goes for you: a reply reaches you as a new prompt after your turn ends. So send, finish your turn, and do not poll.
 
 **Asking blocks both of you.** Use `ask` only if you cannot continue without the answer. If the other agent waits for you at the same time, the command fails and says so.
+
+Use `team_dispatch` or `acid team dispatch` for independent tasks. Pass a JSON array of one to four objects, each with a different `to`, a self-contained `text` and an optional short `title`. A rejected batch sends nothing. Use `team_send` for a shared message or a follow-up.
 
 **Write for someone who sees nothing of your conversation.** Say what you want, which files and folder, what is already known, what must not change, and what to send back. One message per task, with a `--title` of a few words. The user follows the titles on the map of the team, and `acid team` shows how each task stands.
 

@@ -1115,7 +1115,7 @@ def held_eof_stops_when_the_shell_exits(desk):
 def offline_agents(desk):
     """Only run the local fixtures, including in the interactive PTY."""
     with tempfile.TemporaryDirectory(dir=desk.root) as directory:
-        for name in ("codex", "claude", "opencode", "copilot", "pi", "agy"):
+        for name in ("codex", "claude", "opencode", "copilot", "pi", "agy", "grok", "droid"):
             stub = Path(directory) / name
             shutil.copyfile(Path(__file__).with_name("agent_fixture.py"), stub)
             stub.chmod(0o700)
@@ -1391,6 +1391,25 @@ def agents_talk(desk):
         check(not app.file("got-2-2") and not app.file("got-1-2"), "A message was delivered twice")
         app.type("tell Nobody: hello", enter=True)
         desk.until("the unknown name to be refused", lambda: json.loads(app.file("told-1"))[1])
+
+
+@test
+def dispatch_across_clis(desk):
+    """Resolve every destination before queuing work, including role aliases."""
+    with offline_agents(desk):
+        app = open_team(desk, "codex", "grok", "droid")
+        first = {"to":"Worker 1", "text":"say first", "title":"Parser"}
+        for bad in ({"to":"2","text":"duplicate"}, {"to":"Worker 2","text":" "}):
+            control(app, "team", "dispatch", json.dumps([first, bad]), pane=1, ok=(1, 2))
+        app.type("dispatch " + json.dumps([first, {"to":"Worker 2", "text":"say second"}]), enter=True)
+        check(not json.loads(app.wait_file("dispatch-1"))[1], "Dispatch failed")
+        for pane, expected in [(2,"say first"), (3,"say second")]:
+            equal(json.loads(app.wait_file(f"got-{pane}-1")), ["Manager", expected], f"Worker {pane}")
+        def replied():
+            text = " ".join(p.read_text() for p in app.dir.glob("got-1-*"))
+            return "first" in text and "second" in text
+        desk.until("both CLI replies", replied)
+        check(not app.file("got-2-2"), "Rejected dispatch sent a task")
 
 
 @test

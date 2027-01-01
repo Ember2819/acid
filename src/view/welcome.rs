@@ -208,9 +208,9 @@ impl View {
                 for (i, &agent) in s.agents.iter().enumerate() {
                     let slot = Rect::new(
                         info.x + (i % 2) as f32 * info.w * 0.5,
-                        info.bottom() + 4. + (i / 2) as f32 * 26.,
+                        info.bottom() + 4. + (i / 2) as f32 * 22.,
                         info.w * 0.5,
-                        26.,
+                        22.,
                     );
                     let text = p.leading_icon(slot, agents::sign(agent), agents::tint(agent, t));
                     p.body(text, agent.label(), t.dim(true));

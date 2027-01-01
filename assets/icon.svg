@@ -1,6 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <title>Acid</title>
-  <rect x="1.5" y="1.5" width="61" height="61" rx="14" fill="#171b1a" stroke="#404640"/>
-  <path fill="#c0fa62" fill-rule="evenodd" d="M9 49 24 14h10l15 35h-9l-3-8H21l-3 8zm15-15h10l-5-13z"/>
-  <path fill="#f5f7f0" d="M42 49h13v5H42z"/>
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="#111415"/>
+  <path fill="#c1fa46" fill-rule="evenodd" d="M7 51 26 13h12l14 29h-9l-2.5-5h-15l-7 14H7Zm21-20h10l-5-11-5 11Zm-4 8h7l6 6-6 6h-7l6-6-6-6Zm15 7h15v5H39Z"/>
 </svg>
