@@ -27,6 +27,8 @@ fn git(root: &Path) -> Command {
         "core.hooksPath=/dev/null",
         "-c",
         "core.fsmonitor=false",
+        "-c",
+        "core.quotePath=false",
     ]);
     cmd
 }
@@ -125,7 +127,40 @@ pub fn discard(batch: &[Checkout]) {
     }
 }
 
-const LIMIT: u64 = 2 * 1024 * 1024;
+/// Bound both patch bodies and advisory name lists. Always close the pipe
+/// before waiting so a child producing more than the limit can exit.
+fn read_changes(cmd: &mut Command) -> Result<String> {
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+    let mut bytes = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes);
+    let status = child.wait()?;
+    read?;
+    ensure!(
+        bytes.len() as u64 <= LIMIT,
+        "Changes exceed 2 MiB. Review them with Git in the worker checkout"
+    );
+    ensure!(status.success(), "Git could not read this worktree");
+    String::from_utf8(bytes).context("Review non-UTF-8 changes with Git")
+}
+
+// Handoffs and interactive review need the same stable patch format.
+const PATCH_FLAGS: &[&str] = &[
+    "--no-ext-diff",
+    "--unified=3",
+    "--submodule=short",
+    "--no-textconv",
+    "--no-color",
+    "--no-renames",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
 impl Checkout {
     /// Only opt-in disposal of an Acid-created checkout on worker close.
     /// Refuse ignored files as well as local changes and unmerged commits.
@@ -237,40 +272,14 @@ impl Checkout {
         if merged == before {
             return Ok(false);
         }
-        let mut diff = git(&self.path)
-            .args([
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--no-renames",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                &before,
-                &merged,
-                "--",
-            ])
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut bytes = Vec::new();
-        diff.stdout
-            .take()
-            .unwrap()
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)?;
-        let status = diff.wait()?;
-        ensure!(
-            status.success() && bytes.len() as u64 <= LIMIT,
-            "Cannot transfer this diff (limit 2 MiB)"
-        );
-        let patch = String::from_utf8(bytes).context("Review non-text changes with Git")?;
-        ensure!(
-            !patch.is_empty()
-                && !patch
-                    .lines()
-                    .any(|l| l.starts_with("Binary files ") || l.contains("Subproject commit ")),
-            "Review binary or submodule changes with Git"
-        );
+        let patch = read_changes(
+            git(&self.path)
+                .arg("diff")
+                .args(PATCH_FLAGS)
+                .args([&before, &merged, "--"]),
+        )?;
+        ensure!(!patch.is_empty(), "Empty handoff");
+        review::validate_patch(&patch)?;
         ensure!(
             before == self.snapshot()?,
             "Worker files changed during handoff"
@@ -283,6 +292,34 @@ impl Checkout {
             "Check transferred files before retrying"
         );
         Ok(true)
+    }
+
+    /// Overlap is an advisory path check. Do not stage or hash every file in
+    /// every other worker just to find the names. The selected worker still
+    /// gets a complete, independently verified snapshot.
+    pub fn changed_paths(&self) -> Result<Vec<String>> {
+        ensure!(
+            self.base.len() >= 40 && self.base.bytes().all(|c| c.is_ascii_hexdigit()),
+            "Invalid base commit"
+        );
+        let mut paths = vec![];
+        for args in [
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                &self.base,
+                "--",
+            ][..],
+            &["ls-files", "--others", "--exclude-standard", "-z", "--"],
+        ] {
+            let names = read_changes(git(&self.path).env("GIT_OPTIONAL_LOCKS", "0").args(args))?;
+            paths.extend(names.split_terminator('\0').map(String::from));
+        }
+        Ok(paths)
     }
 
     /// Compare the actual files with the original commit, so commits, staged
@@ -308,33 +345,11 @@ impl Checkout {
         // Start from HEAD, including previously committed ignored files.
         output(&mut run(&["read-tree", "HEAD"]))?;
         output(&mut run(&["add", "--all", "--", "."]))?;
-        let mut diff = run(&[
-            "diff",
-            "--cached",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            &self.base,
-            "--",
-        ])
-        .stdout(Stdio::piped())
-        .spawn()?;
-        let mut bytes = vec![];
-        diff.stdout
-            .take()
-            .unwrap()
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)?;
-        let status = diff.wait()?;
-        ensure!(
-            bytes.len() as u64 <= LIMIT,
-            "Diff exceeds 2 MiB. Review it with Git in the worker checkout"
-        );
-        ensure!(status.success(), "Git could not read this worktree");
-        let patch = String::from_utf8(bytes).context("Review non-UTF-8 changes with Git")?;
+        let patch = read_changes(
+            run(&["diff", "--cached"])
+                .args(PATCH_FLAGS)
+                .args([&self.base, "--"]),
+        )?;
         if let Some(old) = approved {
             apply(&self.root, &old.selected(&patch)?)?;
         }
@@ -445,11 +460,31 @@ mod tests {
         fs::write(&file, "revision\n").unwrap();
         output(git(&tree.path).args(["add", "tracked"])).unwrap();
         commit(&tree.path);
-        fs::write(tree.path.join("untracked"), "brand new\n").unwrap();
+        fs::write(
+            tree.path.join("untracked"),
+            "brand new\nSubproject commit in plain text\n",
+        )
+        .unwrap();
+        fs::write(tree.path.join("café file"), "two\n").unwrap();
+        fs::write(tree.path.join("ignored.bin"), [0, 5, 7]).unwrap();
         fs::write(tree.path.join("ignore.me"), "hidden\n").unwrap();
         fs::write(tree.root.join("mine"), "user changes").unwrap();
         output(git(&tree.root).args(["add", "mine"])).unwrap();
+        let mut names = tree.changed_paths().unwrap();
+        names.sort();
+        assert_eq!(names, ["café file", "ignored.bin", "tracked", "untracked"]);
         let diff = tree.review(None).unwrap();
+        let files = FileDiff::parse(&diff);
+        assert_eq!(
+            files.iter().map(|f| &f.path).collect::<Vec<_>>(),
+            names.iter().collect::<Vec<_>>()
+        );
+        let mut selection = Selection {
+            patch: diff.clone(),
+            excluded: Default::default(),
+        };
+        assert!(selection.selected(&diff).is_err());
+        selection.excluded.insert(files[1].header.start);
         assert!(
             diff.contains("+revision") && diff.contains("+brand new") && !diff.contains("hidden")
         );
@@ -458,18 +493,15 @@ mod tests {
             fs::read_to_string(tree.root.join("tracked")).unwrap(),
             "original\n"
         );
-        tree.review(Some(Selection {
-            patch: diff,
-            excluded: Default::default(),
-        }))
-        .unwrap();
+        tree.review(Some(selection)).unwrap();
+        assert!(!tree.root.join("ignored.bin").exists());
         assert_eq!(
             fs::read_to_string(tree.root.join("tracked")).unwrap(),
             "revision\n"
         );
         assert_eq!(
             fs::read_to_string(tree.root.join("untracked")).unwrap(),
-            "brand new\n"
+            "brand new\nSubproject commit in plain text\n"
         );
         for (dir, expected) in [(&tree.root, "mine"), (&tree.path, "")] {
             assert_eq!(

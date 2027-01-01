@@ -36,6 +36,37 @@ pub(super) fn dependencies(task: &crate::agents::Task) -> String {
     format!("After {names}  ·  ")
 }
 
+/// Reflow long briefs only after the contents or the available width change.
+/// The line breaks always use the weight used for painting that paragraph.
+#[derive(Default)]
+pub(super) struct TaskLines {
+    width: f32,
+    labels: Vec<(bool, String)>,
+    rows: Vec<(bool, String)>,
+}
+impl TaskLines {
+    fn wrap(&mut self, p: &Paint, width: f32, labels: Vec<(bool, String)>) -> &[(bool, String)] {
+        if self.width == width && self.labels == labels {
+            return &self.rows;
+        }
+        self.width = width;
+        self.labels = labels;
+        self.rows.clear();
+        for (heading, text) in &self.labels {
+            let weight = if *heading { W::MEDIUM } else { W::NORMAL };
+            for raw in text.lines() {
+                let mut rest = raw.trim();
+                while !rest.is_empty() {
+                    let (line, tail) = p.wrap_once(rest, width, TEXT, weight).unwrap_or((rest, ""));
+                    self.rows.push((*heading, line.to_owned()));
+                    rest = tail;
+                }
+            }
+        }
+        &self.rows
+    }
+}
+
 type Presets = BTreeMap<String, Setup>;
 fn presets(source: &str) -> Result<Presets> {
     if source.trim().is_empty() {
@@ -69,10 +100,17 @@ impl View {
         }
         let input = self.edit.value().trim().to_owned();
         let mut reset = true;
+        // A retry button and its shortcut share the text field. Slash
+        // commands there are controls, never paid clarification messages.
+        let tool = match tool {
+            Tool::Retry if input.starts_with('/') => Tool::Submit,
+            _ => tool,
+        };
         let result = (|| -> Result<String> {
             match tool {
                 Tool::Back => {
                     self.agents.sheet = None;
+                    self.agents.lines = Default::default();
                     if let Page::Map(manager) = self.agents.page {
                         self.agent_page(Page::Map(manager), desk)
                     } else {
@@ -114,7 +152,13 @@ impl View {
                     Some(Sheet::Tasks(id)) => {
                         let team = desk.team(id).context("The team has ended")?;
                         let command = match tool {
-                            Tool::Approve(generation) => format!("/approve {generation}"),
+                            Tool::Approve(generation) => {
+                                anyhow::ensure!(
+                                    input.is_empty(),
+                                    "Send or clear the draft before approving"
+                                );
+                                format!("/approve {generation}")
+                            }
                             Tool::Retry => format!("/retry {input}"),
                             Tool::Discard => "/discard".to_string(),
                             Tool::Hire(on) => {
@@ -200,7 +244,9 @@ impl View {
                     && let Sheet::Tasks(id) = sheet
                     && let Some(t) = desk.team(id) =>
             {
-                let action = if t.board.awaiting_approval {
+                let action = if !self.edit.value().trim().is_empty() {
+                    Tool::Submit
+                } else if t.board.awaiting_approval {
                     Tool::Approve(t.generation)
                 } else if t.board.can_retry {
                     Tool::Retry
@@ -437,24 +483,12 @@ impl View {
                     labels.push((true, "Queued".into()));
                     labels.push((false, b.queue.join("\n")))
                 }
-                let mut lines = vec![];
-                for (heading, text) in &labels {
-                    for raw in text.lines() {
-                        let mut rest = raw.trim();
-                        while !rest.is_empty() {
-                            let (line, tail) = p
-                                .wrap_once(rest, body.w - 8., TEXT, W::MEDIUM)
-                                .unwrap_or((rest, ""));
-                            lines.push((*heading, line));
-                            rest = tail;
-                        }
-                    }
-                }
-                let rows = (body.h / 22.) as usize;
+                let lines = self.agents.lines.wrap(p, body.w - 8., labels);
+                let rows = ((body.h / 22.) as usize).max(1);
                 self.choice = self.choice.min(lines.len().saturating_sub(rows));
-                for (i, &(bold, text)) in lines.iter().skip(self.choice).take(rows).enumerate() {
+                for (i, (bold, text)) in lines.iter().skip(self.choice).take(rows).enumerate() {
                     let row = line(50. + i as f32 * 22., 22.);
-                    if bold {
+                    if *bold {
                         p.title(row, text, t.text());
                     } else {
                         p.body(row, text, t.dim(true));

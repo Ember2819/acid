@@ -2241,6 +2241,10 @@ def plan_approval(desk):
         app = desk.app("--team", "codex", "--workers", "2", "--managed")
         app.wait_main()
         app.press("ctrl+shift+l", "t")
+        app.type("/hire", enter=True)
+        app.press("ctrl+a")
+        app.type("/next now", enter=True)
+        app.press("ctrl+a")
         app.type("parallel review", enter=True)
         app.wait_file("done-1-1")
         def pending():
@@ -2255,7 +2259,10 @@ def plan_approval(desk):
         app.process = desk.spawn(app.args, log=app.log, env=app.env)
         app.wait_main()
         app.press("ctrl+shift+l", "t")
-        check(not app.file("call-2-1"), "Unapproved worker ran")
+        app.type("/memory")
+        app.press("ctrl+Return")
+        time.sleep(0.3)
+        check(not app.file("call-2-1"), "A slash command approved a pending plan")
         app.press("ctrl+Return")
         app.wait_file("done-1-2")
         check(app.file("done-2-1") and "reports" in agent_call(app, 1, 2)["input"], "Plan was not reused")
@@ -2398,7 +2405,7 @@ def agents_workspace_controls(desk):
         mouse.click(1258, 18)
         desk.until("team panel reopened", lambda: manager.size()[0] == cols)
         app.type(" survives", enter=True)
-        desk.until("native draft after toggling panel", lambda: json.loads(app.file("typed-2")) == "draft survives")
+        equal(json.loads(app.wait_file("typed-2")), "draft survives", "Native draft after toggling panel")
         check(not list(app.dir.glob("call-*")), "A UI action started a batch job")
 
 

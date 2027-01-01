@@ -481,7 +481,12 @@ impl Workspace {
 
     /// Ends the session, wherever it runs.
     pub fn end(&mut self, cx: &mut Context<Self>) {
-        if !self.ephemeral && self.far().is_none() && crate::projects::pinned(&self.name) {
+        // A damaged or temporarily unreadable bookmark list must not
+        // silently turn Quit into "forget the saved layout".
+        if !self.ephemeral
+            && self.far().is_none()
+            && crate::projects::pinned(&self.name).unwrap_or(true)
+        {
             if let Err(e) = self.backend.save_project() {
                 self.alert = Some(format!("Could not save project · {e}"));
                 cx.notify();

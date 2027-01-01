@@ -45,8 +45,8 @@ pub fn activated(name: &str) {
         Ok(source.into())
     });
 }
-pub fn pinned(name: &str) -> bool {
-    load().is_ok_and(|projects| projects.iter().any(|p| p.session == name))
+pub fn pinned(name: &str) -> Result<bool> {
+    Ok(load()?.iter().any(|p| p.session == name))
 }
 impl Project {
     pub fn name(&self) -> String {

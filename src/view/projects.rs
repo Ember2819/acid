@@ -26,15 +26,16 @@ impl View {
         anyhow::ensure!(desk.far().is_none(), "Open Projects from a local session");
         if action == PinProject {
             anyhow::ensure!(!desk.ephemeral, "Pin a named session");
+            let remove = crate::projects::pinned(&desk.name)?;
             let dir = desk
                 .team(self.selected(desk))
                 .map(|t| t.directory.clone())
                 .unwrap_or_else(|| desk.new_directory());
             let item = crate::projects::Project {
-                directory: dir.canonicalize()?,
+                // An offline or deleted directory must still be unpinnable.
+                directory: if remove { dir } else { dir.canonicalize()? },
                 session: desk.name.clone(),
             };
-            let remove = crate::projects::pinned(&desk.name);
             item.save(remove)?;
             self.flash(
                 if remove {

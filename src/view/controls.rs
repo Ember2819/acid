@@ -1532,7 +1532,7 @@ impl View {
             return;
         }
         if self.menu == Some(Menu::Review) {
-            self.scroll_review(-dominant);
+            self.scroll_review(x, -dominant, dx.abs() > dy.abs() || event.modifiers.shift);
             cx.notify();
             return;
         }

@@ -181,6 +181,7 @@ impl Team {
         let tail = tail.trim();
         let answer = match cmd {
             "/discard" => {
+                ensure!(tail.is_empty(), "Use /discard without arguments");
                 ensure!(self.running.is_none() && self.retry.is_some(), "No stopped or pending plan");
                 self.retry = None;
                 self.board.can_retry = false;
@@ -226,6 +227,7 @@ impl Team {
                 if self.board.past.is_empty() { "No earlier plans in this team.".into() }
                 else { self.board.past.join("\n\n") }
             }
+            "/help" if !self.setup.automated => "Message the manager directly or use /remember TEXT, /memory or /forget all for project notes. Use /hire on or /hire off for one additional worker.".into(),
             "/help" => "Task runner\n/plan TEXT   Preview a plan before dispatch\n/approve NUMBER   Start the reviewed plan   ·   /discard   Drop it\n/queue TEXT   Save a brief   ·   /next   Start it   ·   /unqueue N   Remove it\n/retry [answer]   Resume unfinished work\n/history   Earlier plans and results\n/remember TEXT   Save context for this project\n/memory   Read notes   ·   /forget all   Clear notes\n/limits turns=16 rounds=3 retries=1 minutes=30   Set team limits".into(),
             _ => return Ok(None),
         };

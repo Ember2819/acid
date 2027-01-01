@@ -94,6 +94,7 @@ fn spots(setup: &Setup) -> Vec<Spot> {
 pub(super) struct Ui {
     page: Page,
     sheet: Option<Sheet>,
+    lines: tasks::TaskLines,
     presets: Vec<(String, Setup)>,
     notice: String,
     project: PathBuf,

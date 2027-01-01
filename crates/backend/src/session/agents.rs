@@ -172,12 +172,19 @@ impl Session {
             "Keep the message under 16 KiB"
         );
         let cmd = text.split_whitespace().next().unwrap_or_default();
-        if id == team.manager() && matches!(text, "/hire on" | "/hire off") {
+        if id == team.manager() && cmd == "/hire" {
+            ensure!(
+                matches!(text, "/hire on" | "/hire off"),
+                "Use /hire on or /hire off"
+            );
             team.board.allow_hire = text == "/hire on";
             self.changed();
             return Ok("Updated manager hiring permission".into());
         }
-        if (team.setup.automated || matches!(cmd, "/remember" | "/memory" | "/forget"))
+        if id == team.manager() && cmd == "/next" {
+            ensure!(text.trim() == "/next", "Use /next without arguments");
+        }
+        if (team.setup.automated || matches!(cmd, "/remember" | "/memory" | "/forget" | "/help"))
             && id == team.manager()
             && let Some(answer) = team.command(text.trim())?
         {

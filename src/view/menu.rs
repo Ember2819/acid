@@ -321,6 +321,16 @@ impl View {
             return filter(items, &self.edit.text);
         }
         use Action::*;
+        if self.menu == Some(Menu::Projects) {
+            let query = self.edit.value().trim();
+            let mut items = filter(self.project_commands(), query);
+            // A typed path is an explicit destination, even if it is also
+            // a prefix of a different pinned project.
+            if query.starts_with('/') || query.starts_with("~/") {
+                items.insert(0, Command::new(AddProject, "Open folder", "", Icon::Plus));
+            }
+            return items;
+        }
         let mut items = commands(
             self.single.is_some(),
             desk.sidebar,
@@ -329,13 +339,6 @@ impl View {
             desk.reduced_motion,
         );
         match self.menu {
-            Some(Menu::Projects) => {
-                let mut items = filter(self.project_commands(), self.edit.value());
-                if self.edit.value().starts_with('/') || self.edit.value().starts_with("~/") {
-                    items.push(Command::new(AddProject, "Open folder", "", Icon::Plus));
-                }
-                return items;
-            }
             Some(Menu::Switch) => items.clear(),
             Some(Menu::Context(_)) => {
                 let order = [

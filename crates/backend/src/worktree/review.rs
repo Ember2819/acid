@@ -81,6 +81,24 @@ impl FileDiff {
     }
 }
 
+/// Only Git metadata identifies binary changes and gitlinks. A matching
+/// phrase inside source code or a filename is ordinary patch content.
+pub(super) fn validate_patch(patch: &str) -> Result<()> {
+    ensure!(
+        !patch.lines().any(|s| {
+            s.starts_with("Binary files ")
+                || (s.starts_with("index ")
+                    || s.starts_with("old mode ")
+                    || s.starts_with("new mode ")
+                    || s.starts_with("new file mode ")
+                    || s.starts_with("deleted file mode "))
+                    && s.ends_with(" 160000")
+        }),
+        "Review binary or submodule changes with Git"
+    );
+    Ok(())
+}
+
 impl Selection {
     pub(super) fn selected(&self, actual: &str) -> Result<String> {
         ensure!(
@@ -104,12 +122,7 @@ impl Selection {
         }
         ensure!(remaining == 0, "Invalid review selection");
         ensure!(!selected.is_empty(), "Select a change first");
-        ensure!(
-            !selected
-                .lines()
-                .any(|s| s.starts_with("Binary files ") || s.contains("Subproject commit ")),
-            "Review binary or submodule changes in Git"
-        );
+        validate_patch(&selected)?;
         Ok(selected)
     }
 }

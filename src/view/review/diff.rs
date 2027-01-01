@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 #[derive(Clone)]
 struct Code {
     line: usize,
-    text: String,
+    text: std::ops::Range<usize>,
 }
 pub(super) struct Row {
     pub key: usize,
@@ -14,6 +14,15 @@ pub(super) struct Row {
     changed: bool,
 }
 impl Row {
+    pub fn anchor(&self) -> usize {
+        self.new
+            .as_ref()
+            .or(self.old.as_ref())
+            .map_or(self.key, |c| c.text.start)
+    }
+    pub fn contains(&self, offset: usize) -> bool {
+        self.anchor() == offset || self.old.as_ref().is_some_and(|c| c.text.start == offset)
+    }
     pub fn location(&self, path: &str) -> String {
         if let Some(new) = &self.new {
             format!("{path}:{}", new.line)
@@ -67,7 +76,10 @@ pub(super) fn rows(patch: &str, file: &FileDiff, unified: bool) -> Vec<Row> {
         } else if s.starts_with('\\') {
             header = Some(clean(s));
         } else {
-            let text = clean(s.get(1..).unwrap_or(""));
+            // Keep offsets into the immutable patch. Only visible code needs
+            // tab expansion, and context is shared between both columns.
+            let prefix = usize::from(s.starts_with(['+', '-', ' ']));
+            let text = at + prefix..at + s.len();
             let add = s.starts_with('+');
             let del = s.starts_with('-');
             changed = add || del;
@@ -105,7 +117,7 @@ pub(super) fn rows(patch: &str, file: &FileDiff, unified: bool) -> Vec<Row> {
     rows
 }
 
-fn code(p: &mut Paint, r: Rect, code: &Code, prefix: &str, skip: usize) {
+fn code(p: &mut Paint, r: Rect, patch: &str, code: &Code, prefix: &str, skip: usize) {
     static TOKENS: OnceLock<regex::Regex> = OnceLock::new();
     let regex=TOKENS.get_or_init(||regex::Regex::new(r#"//.*|# .*|"(?:\\.|[^"\\])*"|'[^']*'|\b(?:const|let|var|mut|pub|use|fn|return|import|from|as|export|async|await|class|def|function|if|else|for|in|while|match|struct|enum|impl|type|trait|true|false|null|None|Some|new|package|func|interface|try|catch|throw|[0-9]+)\b"#).unwrap());
     let t = p.theme;
@@ -119,9 +131,17 @@ fn code(p: &mut Paint, r: Rect, code: &Code, prefix: &str, skip: usize) {
     }
     let num = Rect { w: 50., ..r };
     p.note_end(num, &format!("{prefix}{}", code.line), color);
-    let text = code
-        .text
+    let text = patch[code.text.clone()]
         .chars()
+        .flat_map(|c| {
+            let n = if c == '\t' { 4 } else { 1 };
+            let c = match c {
+                '\t' => ' ',
+                c if c.is_control() => '�',
+                _ => c,
+            };
+            std::iter::repeat_n(c, n)
+        })
         .skip(skip)
         .take((r.w / 5.) as usize)
         .collect::<String>();
@@ -180,14 +200,14 @@ impl View {
             w: body.w - width,
             ..body
         };
+        self.review.tree_right = if width > 0. { content.x } else { 0. };
         if width > 0. {
             let rows = ((body.h - 28.) / 29.).max(1.) as usize;
             let n = self.review.files.len();
             let count = self.review.tree.len();
-            let selected = self.review.tree.partition_point(|&(i, dir)| {
-                i < self.review.current || (i == self.review.current && dir)
-            });
-            let first = self.menu_scroll.reveal(selected, count, rows);
+            let first = self
+                .menu_scroll
+                .reveal(self.review.tree_cursor, count, rows);
             p.tint(
                 Rect::new(content.x - 1., body.y, 1., body.h),
                 0.,
@@ -288,7 +308,8 @@ impl View {
         let total = self.review.rows.len();
         let height = (content.h - 26.).max(0.);
         let n = (height / 20.) as usize;
-        self.review.first = self.review.first.min(total.saturating_sub(n));
+        self.review.visible_rows = n;
+        self.review.reveal_line();
         let first = self.review.first;
         let skip = self.review.horizontal;
         p.clip(content, |p| {
@@ -301,17 +322,15 @@ impl View {
                 );
                 let hit = Target::Review(Hit::Line(i));
                 self.hit(hit, r);
-                let row = &self.review.rows[i];
-                let checked = !self
-                    .review
-                    .selection
-                    .as_ref()
-                    .unwrap()
-                    .excluded
-                    .contains(&row.key);
-                if let Some(label) = row.header.clone() {
-                    let toggle = Target::Review(Hit::Toggle(row.key));
+                let toggle = Target::Review(Hit::Toggle(self.review.rows[i].key));
+                if self.review.rows[i].header.is_some() {
                     self.hit(toggle, r);
+                }
+                let row = &self.review.rows[i];
+                let selection = self.review.selection.as_ref().unwrap();
+                let patch = &selection.patch;
+                let checked = !selection.excluded.contains(&row.key);
+                if let Some(label) = &row.header {
                     if self.hover == Some(toggle) {
                         p.hovered(r)
                     }
@@ -330,9 +349,9 @@ impl View {
                     }
                     if self.review.all_lines {
                         if let Some(line) = &row.new {
-                            code(p, r, line, after, skip)
+                            code(p, r, patch, line, after, skip)
                         } else if let Some(line) = &row.old {
-                            code(p, r, line, before, skip)
+                            code(p, r, patch, line, before, skip)
                         }
                     } else {
                         let left = Rect {
@@ -340,10 +359,10 @@ impl View {
                             ..r
                         };
                         if let Some(line) = &row.old {
-                            code(p, left, line, before, skip)
+                            code(p, left, patch, line, before, skip)
                         }
                         if let Some(line) = &row.new {
-                            code(p, left.offset(left.w, 0.), line, after, skip)
+                            code(p, left.offset(left.w, 0.), patch, line, after, skip)
                         }
                         p.tint(Rect::new(left.right(), r.y, 1., r.h), 0., parts::EDGE);
                     }

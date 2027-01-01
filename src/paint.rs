@@ -714,10 +714,23 @@ impl Paint<'_> {
         size: f32,
         weight: FontWeight,
     ) -> Option<(&'a str, &'a str)> {
-        let line = self.shape(text, size, weight, 0);
-        if width < 1. || line.width <= px(width) {
+        if width < 1. {
             return None;
         }
+        // Repeatedly shaping the entire remaining brief makes wrapping
+        // quadratic. Grow a bounded prefix only for unusually wide rows.
+        let mut n = 512;
+        let line = loop {
+            let end = text.floor_char_boundary(n.min(text.len()));
+            let line = self.shape(&text[..end], size, weight, 0);
+            if line.width > px(width) {
+                break line;
+            }
+            if end == text.len() {
+                return None;
+            }
+            n *= 2;
+        };
         let limit = text.floor_char_boundary(line.index_for_x(px(width))?);
         let at = text[..limit].rfind(char::is_whitespace).unwrap_or(limit);
         (at > 0 && at < text.len()).then(|| (&text[..at], text[at..].trim_start()))
