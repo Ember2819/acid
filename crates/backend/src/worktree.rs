@@ -1,6 +1,8 @@
 //! A linked checkout for each worker. The primary index is never the staging
 //! area for a review, and finishing a session never deletes somebody's work.
+mod review;
 use anyhow::{Context, Result, bail, ensure};
+pub use review::{Commit, FileDiff, Selection};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -236,7 +238,7 @@ impl Checkout {
 
     /// Compare the actual files with the original commit, so commits, staged
     /// changes and new, non-ignored files are all reviewed together.
-    pub fn review(&self, approved: Option<String>) -> Result<String> {
+    pub fn review(&self, approved: Option<Selection>) -> Result<String> {
         ensure!(
             self.base.len() >= 40 && self.base.bytes().all(|c| c.is_ascii_hexdigit()),
             "Invalid base commit"
@@ -260,6 +262,7 @@ impl Checkout {
         let mut diff = run(&[
             "diff",
             "--cached",
+            "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
@@ -284,18 +287,7 @@ impl Checkout {
         ensure!(status.success(), "Git could not read this worktree");
         let patch = String::from_utf8(bytes).context("Review non-UTF-8 changes with Git")?;
         if let Some(old) = approved {
-            ensure!(
-                old == patch,
-                "The worker changed files. Refresh and review again"
-            );
-            ensure!(!patch.is_empty(), "Nothing to apply");
-            ensure!(
-                !patch
-                    .lines()
-                    .any(|s| s.starts_with("Binary files ") || s.contains("Subproject commit ")),
-                "Review binary files and submodules with Git"
-            );
-            apply(&self.root, &old)?;
+            apply(&self.root, &old.selected(&patch)?)?;
         }
         Ok(patch)
     }
@@ -417,7 +409,11 @@ mod tests {
             fs::read_to_string(tree.root.join("tracked")).unwrap(),
             "original\n"
         );
-        tree.review(Some(diff)).unwrap();
+        tree.review(Some(Selection {
+            patch: diff,
+            excluded: Default::default(),
+        }))
+        .unwrap();
         assert_eq!(
             fs::read_to_string(tree.root.join("tracked")).unwrap(),
             "revision\n"
@@ -434,16 +430,73 @@ mod tests {
         }
     }
     #[test]
+    fn review_selects_complete_hunks_and_verifies_the_same_tree() {
+        let (_tmp, trees) = fixture();
+        let tree = &trees[0];
+        let original = (0..20).map(|i| format!("line {i}\n")).collect::<String>();
+        fs::write(tree.root.join("many"), &original).unwrap();
+        fs::write(
+            tree.root.join("Makefile"),
+            "test:\n\tgrep '^updated$$' many && grep '^line 19$$' many\n",
+        )
+        .unwrap();
+        output(git(&tree.root).args(["add", "."])).unwrap();
+        commit(&tree.root);
+        let fresh = create_in(&tree.root, 1, &tree.root.parent().unwrap().join("checks")).unwrap();
+        let t = &fresh[0];
+        fs::write(
+            t.path.join("many"),
+            original
+                .replace("line 0\n", "updated\n")
+                .replace("line 19", "also updated"),
+        )
+        .unwrap();
+        fs::write(t.path.join("other"), "no").unwrap();
+        let patch = t.review(None).unwrap();
+        let files = FileDiff::parse(&patch);
+        assert_eq!(files.len(), 2);
+        let selection = Selection {
+            patch,
+            excluded: [files[0].hunks[1].start, files[1].header.start].into(),
+        };
+        t.verify(&selection, "make test").unwrap();
+        output(git(&t.root).args(["config", "user.name", "Review"])).unwrap();
+        output(git(&t.root).args(["config", "user.email", "review@example.org"])).unwrap();
+        let commit = t.commit_selection(&selection, "selected").unwrap();
+        let expected = original.replace("line 0\n", "updated\n");
+        assert_eq!(
+            output(git(&t.root).args(["show", &format!("{}:many", commit.branch)])).unwrap(),
+            expected.trim_end()
+        );
+        assert_eq!(fs::read_to_string(t.root.join("many")).unwrap(), original);
+        t.review(Some(selection)).unwrap();
+        assert_eq!(fs::read_to_string(t.root.join("many")).unwrap(), expected);
+        assert!(!t.root.join("other").exists());
+    }
+
+    #[test]
     fn stale_reviews_or_conflicts_never_apply() {
         let (_tmp, trees) = fixture();
         let tree = &trees[0];
         fs::write(tree.path.join("tracked"), "reviewed\n").unwrap();
         let diff = tree.review(None).unwrap();
         fs::write(tree.path.join("added"), "late\n").unwrap();
-        assert!(tree.review(Some(diff)).is_err());
+        assert!(
+            tree.review(Some(Selection {
+                patch: diff,
+                excluded: Default::default()
+            }))
+            .is_err()
+        );
         let diff = tree.review(None).unwrap();
         fs::write(tree.root.join("tracked"), "user edit\n").unwrap();
-        assert!(tree.review(Some(diff)).is_err());
+        assert!(
+            tree.review(Some(Selection {
+                patch: diff,
+                excluded: Default::default()
+            }))
+            .is_err()
+        );
         assert!(!tree.root.join("added").exists());
         assert_eq!(
             fs::read_to_string(tree.root.join("tracked")).unwrap(),

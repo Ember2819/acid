@@ -503,7 +503,7 @@ impl View {
             return self.hub_key(k, desk, cx);
         }
         if menu == Menu::Review {
-            return self.review_key(k, desk);
+            return self.review_key(k, desk, cx);
         }
         if menu == Menu::Inventory {
             return self.inventory_key(k, desk, cx);

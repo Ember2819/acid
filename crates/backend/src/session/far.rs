@@ -384,7 +384,7 @@ impl Files {
         &self,
         id: Id,
         tree: &crate::worktree::Checkout,
-        approved: Option<String>,
+        approved: Option<crate::worktree::Selection>,
     ) -> Result<String> {
         match &self.0 {
             None => tree.review(approved),

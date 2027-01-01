@@ -221,7 +221,7 @@ pub enum Ask {
     LoadLayout(String),
     OpenLayout(String, Vec<Size>),
     SaveLayout(String, Option<Revision>),
-    Review(Id, Option<String>),
+    Review(Id, Option<crate::worktree::Selection>),
     Usage,
     Inventory(Id, Provider, crate::inventory::Change),
     InstallSkill,
