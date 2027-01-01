@@ -122,7 +122,35 @@ impl View {
                                 format!("/hire {}", if on { "on" } else { "off" })
                             }
                             Tool::Submit if input.is_empty() => return Ok(String::new()),
-                            Tool::Submit if input.starts_with('/') => input.clone(),
+                            Tool::Submit if input.starts_with('/') => {
+                                let cmd = input.split_whitespace().next().unwrap_or_default();
+                                anyhow::ensure!(
+                                    matches!(
+                                        cmd,
+                                        "/help"
+                                            | "/plan"
+                                            | "/retry"
+                                            | "/approve"
+                                            | "/discard"
+                                            | "/hire"
+                                            | "/memory"
+                                            | "/remember"
+                                            | "/forget"
+                                            | "/limits"
+                                            | "/history"
+                                            | "/queue"
+                                            | "/unqueue"
+                                            | "/next"
+                                    ),
+                                    "Unknown command. Enter a goal or /help"
+                                );
+                                input.clone()
+                            }
+                            Tool::Submit
+                                if team.board.can_retry && !team.board.awaiting_approval =>
+                            {
+                                format!("/retry {input}")
+                            }
                             Tool::Submit if team.setup.automated => {
                                 anyhow::ensure!(
                                     !team.board.can_retry,
@@ -362,6 +390,9 @@ impl View {
                     labels.push((true, b.plan.clone()))
                 }
                 for m in &team.members {
+                    if pending && m.number == 0 {
+                        continue;
+                    }
                     let (_, status, about) = map::standing(desk, m);
                     let task = b.tasks.iter().find(|a| a.worker == m.number);
                     let status = if pending && task.is_some() {
@@ -377,6 +408,15 @@ impl View {
                         true,
                         format!("{what}   ·   {}   ·   {status}", m.provider.label()),
                     ));
+                    if m.tokens != 0 || m.cost_usd.is_some() {
+                        let usd = m
+                            .cost_usd
+                            .map_or_else(String::new, |v| format!("   ·   ${v:.4}"));
+                        labels.push((
+                            false,
+                            format!("Reported usage   ·   {} tokens{usd}", m.tokens),
+                        ));
+                    }
                     if let Some(a) = task {
                         labels.push((false, format!("{}{}", dependencies(a), a.brief)))
                     } else if !about.is_empty() && about != m.provider.label() {

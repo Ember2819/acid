@@ -15,10 +15,10 @@ case "${1:-}" in
             a_cancelled_wait_leaves_the_message_for_later \
             agents_cannot_all_wait_for_each_other unread_mail_is_bounded \
             claims_are_normalized_and_only_the_owner_can_release \
-            every_tool_leads_to_a_request_that_cannot_run_anything \
+            tools_are_limited_to_team_operations \
             copies_are_updated_but_files_of_others_are_kept \
             a_window_shows_and_changes_a_session_in_another_process \
-            stale_reviews_or_conflicts_never_apply \
+            stale_reviews_or_conflicts_never_apply review_selects_complete_hunks \
             partial_save_keeps_comments_external_changes_and_symlinks \
             commands_have_unique_names_and_complete_help \
             every_action_has_a_name readable_palettes \

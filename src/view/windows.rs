@@ -97,6 +97,7 @@ fn open_reserved(
         workspace.update(cx, |desk, cx| {
             desk.opening.remove(&pane);
             if desk.opened && desk.main.is_none() && desk.detached.is_empty() {
+                desk.indicator = None;
                 desk.attach_ui();
             }
             if let Some(id) = pane {
@@ -238,6 +239,9 @@ impl View {
     pub(super) fn dock_focus(&mut self, active: bool, cx: &mut Context<Self>) {
         if active {
             self.workspace.clone().update(cx, |desk, cx| {
+                if desk.far().is_none() && !desk.ephemeral {
+                    crate::projects::activated(&desk.name);
+                }
                 #[cfg(target_os = "linux")]
                 {
                     self.from_main = desk.main.is_some_and(|main| {

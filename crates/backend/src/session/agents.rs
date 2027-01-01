@@ -320,6 +320,14 @@ impl Session {
                 t.board.awaiting_approval = false;
                 t.board.can_retry = false;
             }
+            Event::Usage(id, tokens, cost) => {
+                if let Some(m) = t.members.iter_mut().find(|m| m.pane == id) {
+                    m.tokens = m.tokens.saturating_add(tokens);
+                    if let Some(usd) = cost {
+                        m.cost_usd = Some(m.cost_usd.unwrap_or_default() + usd)
+                    }
+                }
+            }
             Event::Turn(count) => t.board.turns = t.board.turns.max(count),
             Event::Plan(plan, tasks) => {
                 t.board.tasks = tasks;
@@ -386,6 +394,7 @@ impl Session {
             {
                 self.teams[i].retry = None;
                 self.teams[i].board.can_retry = false;
+                self.teams[i].board.awaiting_approval = false;
             }
         }
     }

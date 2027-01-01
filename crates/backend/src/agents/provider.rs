@@ -16,12 +16,16 @@ const MAX_REPLY: usize = 64 * 1024;
 const MAX_ERROR: usize = 2048;
 
 pub(super) struct Reply {
+    pub tokens: u64,
+    pub cost_usd: Option<f64>,
     pub text: String,
     pub session: Option<String>,
 }
 
 #[derive(Default)]
 struct Response {
+    tokens: u64,
+    cost_usd: Option<f64>,
     session: Option<String>,
     answer: String,
     error: Option<String>,
@@ -48,6 +52,24 @@ impl Response {
         let mut progress = None;
         let mut answer = None;
         let mut session = None;
+        if matches!(
+            (provider, kind),
+            (Provider::Codex, "turn.completed") | (Provider::Claude, "result")
+        ) {
+            let usage = &data["usage"];
+            let mut fields = vec!["input_tokens", "output_tokens"];
+            // Claude reports cache creation and hits separately. Codex includes cached input.
+            if provider == Provider::Claude {
+                fields.extend(["cache_creation_input_tokens", "cache_read_input_tokens"]);
+            }
+            self.tokens = fields
+                .iter()
+                .filter_map(|k| usage[*k].as_u64())
+                .fold(0u64, u64::saturating_add);
+            self.cost_usd = data["total_cost_usd"]
+                .as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.);
+        }
         match (provider, kind) {
             (Provider::Codex, "thread.started") => session = data["thread_id"].as_str(),
             (Provider::Codex, "item.started" | "item.completed") => {
@@ -134,6 +156,8 @@ impl Response {
             bail!("{detail}");
         }
         Ok(Reply {
+            tokens: self.tokens,
+            cost_usd: self.cost_usd,
             text: self.answer,
             session: self.session,
         })

@@ -49,6 +49,8 @@
 //! - Commands, in shells that mark their prompts: `previous-prompt` (ctrl-shift-up), `next-prompt`
 //!   (ctrl-shift-down), `select-output` (ctrl-shift-x), `next-alert` (includes bells)
 //! - Activity: `inbox` (ctrl-shift-n), `machines`, `review` (ctrl-shift-z)
+//! - Projects: `projects` (ctrl-alt-p), `pin-project`, `reopen` (ctrl-alt-u),
+//!   `team-tasks`, `background-alerts`, `cleanup-worktrees`
 //! - Sessions: `sessions` (ctrl-shift-g), `save-layout`, `open-layout`, `toggle-motion`,
 //!   `end-terminal` (ctrl-shift-w), `close-tab`, `detach` (ctrl-shift-b), `end-session` (ctrl-shift-q)
 //! - `passthrough` turns a shortcut off and sends the key to the terminal.
@@ -140,6 +142,12 @@ const ACTIONS: &[(&str, Action)] = &[
     ("decrease-text-size", Action::Smaller),
     ("reset-text-size", Action::ResetFont),
     ("reset-input", Action::ResetInput),
+    ("projects", Action::Projects),
+    ("pin-project", Action::PinProject),
+    ("reopen", Action::Reopen),
+    ("team-tasks", Action::TeamTasks),
+    ("background-alerts", Action::BackgroundAlerts),
+    ("cleanup-worktrees", Action::Cleanup),
     ("sessions", Action::Sessions),
     ("save-layout", Action::SaveLayout),
     ("open-layout", Action::Layouts),
@@ -202,6 +210,8 @@ const STANDARD: &[(&str, Action)] = &[
     ("ctrl-shift-z", Action::Review),
     ("ctrl-shift-u", Action::Stats),
     ("ctrl-alt-s", Action::Inventory),
+    ("ctrl-alt-p", Action::Projects),
+    ("ctrl-alt-u", Action::Reopen),
     ("ctrl-tab", Action::Next),
     ("ctrl-pagedown", Action::Next),
     ("ctrl-shift-tab", Action::Previous),

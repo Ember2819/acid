@@ -52,6 +52,7 @@ impl View {
             | Menu::Switch
             | Menu::Rename(_)
             | Menu::Layouts
+            | Menu::Projects
             | Menu::Sessions
             | Menu::Hub
             | Menu::Inventory

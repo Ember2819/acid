@@ -278,6 +278,48 @@ impl Session {
                 };
                 if let Some(event) = event {
                     self.hook(id, event, None);
+                    if self.notifications
+                        && self.visible.is_empty()
+                        && matches!(
+                            status,
+                            Status::Blocked | Status::Failed | Status::Complete | Status::Reported
+                        )
+                        && self.team(id).is_some_and(|team| {
+                            id == team.manager()
+                                || matches!(status, Status::Blocked | Status::Failed)
+                        })
+                    {
+                        let message = format!(
+                            "{} · {} · {}",
+                            self.name,
+                            self.plain_name(id),
+                            status.label()
+                        );
+                        smol::spawn(async move {
+                            smol::unblock(move || {
+                                #[cfg(target_os = "linux")]
+                                let mut cmd = Command::new("notify-send");
+                                #[cfg(target_os = "linux")]
+                                cmd.args(["--app-name=Acid", "--", "Acid", &message]);
+                                #[cfg(target_os = "macos")]
+                                let mut cmd = Command::new("/usr/bin/osascript");
+                                #[cfg(target_os = "macos")]
+                                cmd.args([
+                                    "-e",
+                                    "on run argv",
+                                    "-e",
+                                    "display notification (item 1 of argv) with title \"Acid\"",
+                                    "-e",
+                                    "end run",
+                                    "--",
+                                    &message,
+                                ]);
+                                let _ = crate::process::run(cmd, 5, false);
+                            })
+                            .await
+                        })
+                        .detach();
+                    }
                 }
             }
             if finished && let Some(code) = code {
@@ -292,6 +334,19 @@ impl Session {
                 );
             }
         }
+    }
+    pub fn background_status(&self) -> Status {
+        self.monitor
+            .changes
+            .values()
+            .map(|entry| entry.0)
+            .min_by_key(|s| match s {
+                Status::Blocked => 0,
+                Status::Failed => 1,
+                Status::Working => 2,
+                _ => 3 + s.priority(),
+            })
+            .unwrap_or(Status::Idle)
     }
     pub fn activity_items(&self) -> Vec<Item> {
         self.layout

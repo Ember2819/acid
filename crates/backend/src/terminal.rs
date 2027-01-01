@@ -375,6 +375,37 @@ impl SearchSource {
     }
 }
 
+pub(crate) fn valid_conversation(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn new_conversation() -> Option<String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .ok()?
+        .read_exact(&mut bytes)
+        .ok()?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
 pub struct Terminal {
     id: Id,
     remote: Option<mirror::Remote>,
@@ -391,6 +422,7 @@ pub struct Terminal {
     /// Only explicitly launched agents may be restarted. Never infer a
     /// restart instruction from a child process name or a status sequence.
     pub(crate) launched_cli: Option<crate::agents::Provider>,
+    pub(crate) conversation: Option<String>,
     /// One-time startup consent, consumed by join and never checkpointed.
     pub(crate) worker_folder: Option<PathBuf>,
     /// The native CLI in this pane is waiting on another pane's onboarding.
@@ -491,6 +523,7 @@ impl Terminal {
             cli: None,
             pending_cli: None,
             launched_cli: None,
+            conversation: None,
             worker_folder: None,
             starting_after: None,
             program: Program::default(),
@@ -810,6 +843,23 @@ impl Terminal {
     pub fn queue_cli(&mut self, provider: crate::agents::Provider, command: String) {
         self.cli = Some(provider);
         self.launched_cli = Some(provider);
+        let mut command = command;
+        if provider == crate::agents::Provider::Claude && !command.is_empty() {
+            let linked = command.contains(" join claude");
+            let resume = self.conversation.is_some();
+            if !resume {
+                self.conversation = new_conversation()
+            }
+            if let Some(id) = self
+                .conversation
+                .as_deref()
+                .filter(|s| valid_conversation(s))
+            {
+                let flag = if resume { "--resume" } else { "--session-id" };
+                let separator = if linked { "=" } else { " " };
+                command.push_str(&format!(" {flag}{separator}{id}"));
+            }
+        }
         self.pending_cli = Some((Instant::now(), command));
     }
 

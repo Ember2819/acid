@@ -33,6 +33,14 @@ pub enum Action {
     TabAt(usize),
     Preferences,
     Welcome,
+    Projects,
+    Project(usize),
+    PinProject,
+    AddProject,
+    Reopen,
+    BackgroundAlerts,
+    Cleanup,
+    TeamTasks,
     Sessions,
     Session(usize),
     CreateSession,
@@ -177,6 +185,27 @@ pub fn commands(
             "Switch or create session",
             "Ctrl Shift G",
             Icon::Sessions,
+        );
+        add(Projects, "Switch projects", "Ctrl Alt P", Icon::Sessions);
+        add(PinProject, "Pin or unpin this project", "", Icon::Save);
+        add(
+            Reopen,
+            "Reopen closed terminal",
+            "Ctrl Alt U",
+            Icon::Restore,
+        );
+        add(TeamTasks, "Team tasks and project notes", "", Icon::Agents);
+        add(
+            BackgroundAlerts,
+            "Toggle background notifications and tray indicator",
+            "",
+            Icon::Inbox,
+        );
+        add(
+            Cleanup,
+            "Toggle cleanup of merged worktrees on worker close",
+            "",
+            Icon::Settings,
         );
         add(SaveLayout, "Save current layout…", "", Icon::Save);
         add(Layouts, "Open saved layout…", "", Icon::Layout);
@@ -331,6 +360,8 @@ pub fn shortcut(k: &Keystroke) -> Option<Action> {
         return Some(match key {
             "enter" => PopOut,
             "s" => Inventory,
+            "p" => Projects,
+            "u" => Reopen,
             "h" => Resize(Edge::Left),
             "l" => Resize(Edge::Right),
             "k" => Resize(Edge::Top),

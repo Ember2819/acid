@@ -579,6 +579,7 @@ impl Server {
     fn ask(&mut self, number: u64, ask: u64, question: Ask) {
         let session = &mut self.session;
         let answer = match question {
+            Ask::Reopen(size) => session.reopen(sane(size)).map(Answer::Id),
             Ask::Add(split, size) => session.add(split, sane(size)).map(Answer::Id),
             Ask::Start(start, parent, directory, size) => session
                 .start_agent(start, parent, directory, sane(size))

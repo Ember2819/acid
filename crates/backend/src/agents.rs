@@ -251,6 +251,10 @@ pub struct Member {
     pub detail: String,
     pub checkout: Option<crate::worktree::Checkout>,
     pub report: String,
+    #[serde(default)]
+    pub tokens: u64,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
 }
 
 impl Member {
@@ -268,6 +272,8 @@ impl Member {
             detail: String::new(),
             checkout: None,
             report: String::new(),
+            tokens: 0,
+            cost_usd: None,
         }
     }
 }
@@ -429,7 +435,20 @@ impl Team {
             None
         };
         self.board.notes = notes.clone();
-        self.board.turns = 0;
+        let initial_turns = if approve.is_some() {
+            self.board.turns
+        } else {
+            0
+        };
+        self.board.turns = initial_turns;
+        if !retrying {
+            for member in &mut self.members {
+                if manager || member.pane == pane {
+                    member.tokens = 0;
+                    member.cost_usd = None;
+                }
+            }
+        }
         if pane == self.manager() {
             if !retrying {
                 self.board.begin(&self.members);
@@ -446,6 +465,7 @@ impl Team {
         self.generation += 1;
         self.transfers.clear();
         Ok(Job {
+            initial_turns,
             retry,
             notes,
             limits: self.board.limits,

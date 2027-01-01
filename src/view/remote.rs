@@ -748,6 +748,7 @@ impl Menu {
             Self::Shortcuts => "keyboard-shortcuts",
             Self::Record => "record-shortcut",
             Self::Preferences => "preferences",
+            Self::Projects => "projects",
             Self::Sessions => "sessions",
             Self::SaveLayout => "save-layout",
             Self::ReplaceLayout(_) => "replace-layout",
@@ -837,6 +838,7 @@ impl View {
             Some(
                 Menu::Commands
                 | Menu::Shortcuts
+                | Menu::Projects
                 | Menu::Sessions
                 | Menu::SaveLayout
                 | Menu::Layouts

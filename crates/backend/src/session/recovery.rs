@@ -27,10 +27,14 @@ struct Saved {
     name: String,
     layout: Blueprint,
     ids: Vec<Id>,
+    #[serde(default)]
+    notifications: bool,
     teams: Vec<Team>,
     #[serde(default)]
     pending: Vec<(Id, Retry)>,
     agents: Vec<(Id, Provider)>,
+    #[serde(default)]
+    conversations: Vec<(Id, String)>,
     parents: Vec<(Id, Id)>,
 }
 
@@ -139,6 +143,19 @@ impl Session {
         Ok(restored)
     }
 
+    /// An explicit project pin keeps the final layout even after Quit.
+    pub fn save_project(&mut self) -> Result<()> {
+        let data = self.snapshot()?;
+        let checkpoint = self
+            .checkpoint
+            .as_ref()
+            .context("No local session to save")?;
+        let mut writer = checkpoint.writer.lock().unwrap();
+        writer.save(&data)?;
+        writer.closed = true;
+        Ok(())
+    }
+
     pub fn forget_checkpoint(&mut self) {
         if let Some(c) = self.checkpoint.take() {
             let mut w = c.writer.lock().unwrap();
@@ -201,6 +218,7 @@ impl Session {
             t.transfers.clear();
             t.collaboration = Default::default();
             t.board.notes.clear();
+            t.board.allow_hire = false;
             t.running = None;
             for m in &mut t.members {
                 if t.setup.automated {
@@ -226,9 +244,14 @@ impl Session {
         let layout = Blueprint::capture(&self.layout, |id| self.terms[&id].cwd.clone())?;
         let data = serde_json::to_vec(&Saved {
             name: self.name.clone(),
-            ids,
+            ids: ids.clone(),
+            notifications: self.notifications,
             layout,
             agents,
+            conversations: ids
+                .iter()
+                .filter_map(|id| Some((*id, self.terms.get(id)?.conversation.clone()?)))
+                .collect(),
             parents,
             teams,
             pending: self
@@ -249,9 +272,11 @@ impl Session {
             name,
             layout,
             ids,
+            notifications,
             mut teams,
             pending,
             agents,
+            conversations,
             parents,
         } = saved;
         let ids_set: HashSet<_> = ids.iter().copied().collect();
@@ -304,8 +329,13 @@ impl Session {
                 team.board.awaiting_approval = retry.pending();
                 team.retry = Some(retry);
                 team.board.can_retry = true;
-                team.members[0].phase = Phase::Incomplete;
-                team.members[0].detail = "Unfinished work · /retry to resume".into();
+                if team.board.awaiting_approval {
+                    team.members[0].phase = Phase::Blocked;
+                    team.members[0].detail = format!("Review plan · /approve {}", team.generation);
+                } else {
+                    team.members[0].phase = Phase::Incomplete;
+                    team.members[0].detail = "Unfinished work · /retry to resume".into();
+                }
             } else {
                 team.board.can_retry = false;
             }
@@ -331,6 +361,22 @@ impl Session {
                 } else {
                     p.command().into()
                 };
+                term.conversation = conversations
+                    .iter()
+                    .find(|(pane, _)| *pane == id)
+                    .map(|(_, id)| id.clone())
+                    .filter(|s| crate::terminal::valid_conversation(s));
+                // The picker keeps adjacent Codex workers in the same folder from
+                // silently resuming one another's thread. Never guess with --last.
+                let command = if p == Provider::Codex && managed.is_none() {
+                    if command.contains(" join codex") {
+                        format!("{command} --pick-session")
+                    } else {
+                        format!("{command} resume")
+                    }
+                } else {
+                    command
+                };
                 term.queue_cli(p, command);
             }
             term.configure(self.settings.terminal_options());
@@ -340,6 +386,7 @@ impl Session {
         self.layout = next;
         self.terms = terms;
         self.teams = teams;
+        self.notifications = notifications;
         self.agent_parents = parents
             .into_iter()
             .filter(|(a, b)| a > b && ids_set.contains(a) && ids_set.contains(b))

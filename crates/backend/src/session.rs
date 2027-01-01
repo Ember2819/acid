@@ -152,6 +152,9 @@ pub struct Session {
     jobs: Vec<(Instant, Job)>,
     refresh: HashSet<Id>,
     closing: Vec<Weak<()>>,
+    closed_tabs: std::collections::VecDeque<(PathBuf, String)>,
+    pub notifications: bool,
+    pub cleanup: bool,
     events: Vec<Event>,
     far: Option<Far>,
     checkpoint: Option<recovery::Checkpoint>,
@@ -186,6 +189,9 @@ impl Session {
             jobs: vec![],
             refresh: HashSet::new(),
             closing: vec![],
+            closed_tabs: Default::default(),
+            notifications: false,
+            cleanup: false,
             events: vec![],
             far: None,
             checkpoint: None,
@@ -375,13 +381,47 @@ impl Session {
         Ok(term)
     }
 
+    pub fn reopen(&mut self, size: Size) -> Result<Id> {
+        if self.far.is_some() {
+            return self.ask_for_terminal(Ask::Reopen(size));
+        }
+        let Some((dir, name)) = self.closed_tabs.back().cloned() else {
+            anyhow::bail!("No recently closed terminal")
+        };
+        let id = self.next_id;
+        let term = self.spawn(id, dir, &[], size)?;
+        self.closed_tabs.pop_back();
+        self.next_id += 1;
+        self.terms.insert(id, term);
+        self.layout.new_tab(id);
+        self.layout.tabs.last_mut().unwrap().name = name;
+        self.changed();
+        Ok(id)
+    }
+
     pub fn close(&mut self, id: Id) {
         if let Some(far) = &self.far {
             // It goes once its program has.
             far.link.send(&ToServer::Close(id));
             return;
         }
-        if self.terms.contains_key(&id) {
+        let checkout = self.member(id).and_then(|m| m.checkout.clone());
+        let cleanup = self.cleanup && !self.team(id).is_some_and(|t| t.running.is_some());
+        if let Some(t) = self.terms.get(&id) {
+            let name = self
+                .layout
+                .tab_for(id)
+                .map(|i| self.layout.tabs[i].name.clone())
+                .unwrap_or_default();
+            let dir = if cleanup && let Some(tree) = &checkout {
+                tree.root.clone()
+            } else {
+                t.cwd.clone()
+            };
+            if self.closed_tabs.len() == 16 {
+                self.closed_tabs.pop_front();
+            }
+            self.closed_tabs.push_back((dir, name));
             self.agent_left(id);
         }
         self.remove_agent(id);
@@ -391,6 +431,15 @@ impl Session {
         {
             self.closing.retain(|r| r.strong_count() > 0);
             self.closing.push(reader);
+        }
+        if cleanup
+            && let Some(tree) = checkout
+            && !self.terms.values().any(|t| t.cwd.starts_with(&tree.path))
+        {
+            smol::spawn(async move {
+                let _ = smol::unblock(move || tree.cleanup()).await;
+            })
+            .detach();
         }
         self.visible.remove(&id);
         self.layout.remove(id);

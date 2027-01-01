@@ -49,8 +49,21 @@ pub fn run(
         .context("Expected an agent CLI")?
         .parse()?;
     let mut command = Command::new(provider.require()?);
+    let mut picker = false;
     for option in options {
         match option.to_str() {
+            Some("--pick-session") if provider == Provider::Codex => picker = true,
+            Some(value)
+                if provider == Provider::Claude
+                    && (value.starts_with("--session-id=") || value.starts_with("--resume=")) =>
+            {
+                let (flag, id) = value.split_once('=').unwrap();
+                anyhow::ensure!(
+                    crate::terminal::valid_conversation(id),
+                    "Invalid conversation ID"
+                );
+                command.args([flag, id]);
+            }
             Some("--read-only") => {
                 command.args(read_only_args(provider)?);
             }
@@ -82,6 +95,9 @@ pub fn run(
                 "{label} starts without messages to other agents. {error:#}"
             );
         }
+    }
+    if picker {
+        command.arg("resume");
     }
     Err(command.exec()).with_context(|| format!("Could not start {}", provider.label()))
 }

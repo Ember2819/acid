@@ -1,6 +1,6 @@
 [package]
 name = "acid"
-version = "0.3.0"
+version = "0.6.0"
 edition = "2024"
 description = "Acid, a native terminal multiplexer for coding agents"
 publish = false
@@ -37,9 +37,13 @@ unicode-segmentation = "1"
 url = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 gpui_platform_linux = { path = "vendor/gpui_platform_linux", default-features = false, features = ["wayland", "x11"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSButton", "NSControl", "NSView", "NSResponder", "objc2-core-foundation"] }
 gpui_platform_macos = { version = "0.3.0", default-features = false, features = ["runtime_shaders"] }
 
 [profile.dev]

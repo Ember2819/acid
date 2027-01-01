@@ -21,14 +21,20 @@ pub struct Checkout {
 }
 
 fn git(root: &Path) -> Command {
-    let mut c = Command::new("git");
+    let mut cmd = repository_command(root, "git");
+    cmd.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+    ]);
+    cmd
+}
+
+// Explicit publication uses normal repository hooks, including pre-push.
+fn repository_command(root: &Path, program: &str) -> Command {
+    let mut c = Command::new(program);
     c.current_dir(root)
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-        ])
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null());
     for key in [
@@ -121,6 +127,49 @@ pub fn discard(batch: &[Checkout]) {
 
 const LIMIT: u64 = 2 * 1024 * 1024;
 impl Checkout {
+    /// Only opt-in disposal of an Acid-created checkout on worker close.
+    /// Refuse ignored files as well as local changes and unmerged commits.
+    pub(crate) fn cleanup(&self) -> Result<()> {
+        let store = state_dir()?.join("worktrees").canonicalize()?;
+        self.cleanup_in(&store)
+    }
+    fn cleanup_in(&self, store: &Path) -> Result<()> {
+        let path = self.path.canonicalize()?;
+        let rel = path
+            .strip_prefix(store)?
+            .to_str()
+            .context("Invalid worker path")?;
+        let (group, worker) = rel.split_once('/').context("Invalid group")?;
+        ensure!(
+            group.starts_with("team-")
+                && worker.starts_with("worker-")
+                && !worker.contains('/')
+                && self.branch == format!("acid/{rel}")
+                && path == self.path,
+            "Not an Acid checkout"
+        );
+        let reference = format!("refs/heads/{}", self.branch);
+        let head = output(git(&path).args(["rev-parse", "--verify", "HEAD"]))?;
+        ensure!(
+            output(git(&path).args(["symbolic-ref", "HEAD"]))? == reference,
+            "Worker switched branches"
+        );
+        ensure!(
+            output(git(&path).args([
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--untracked-files=all"
+            ]))?
+            .is_empty(),
+            "Worker still has files"
+        );
+        output(git(&self.root).args(["merge-base", "--is-ancestor", &head, "HEAD"]))?;
+        output(git(&self.root).args(["worktree", "remove"]).arg(&path))?;
+        output(git(&self.root).args(["update-ref", "-d", &reference, &head]))?;
+        Ok(())
+    }
+
     pub fn directory(&self, project: &Path) -> PathBuf {
         project
             .strip_prefix(&self.root)
@@ -474,6 +523,23 @@ mod tests {
         assert!(!t.root.join("other").exists());
     }
 
+    #[test]
+    fn cleanup_retains_unmerged_commits_and_ignored_files() {
+        let (tmp, trees) = fixture();
+        let store = tmp.path().join("workers").canonicalize().unwrap();
+        let tree = &trees[0];
+        fs::write(tree.path.join("ignore.me"), "keep").unwrap();
+        assert!(tree.cleanup_in(&store).is_err());
+        fs::write(tree.path.join("tracked"), "changed").unwrap();
+        fs::remove_file(tree.path.join("ignore.me")).unwrap();
+        assert!(tree.cleanup_in(&store).is_err());
+        output(git(&tree.path).args(["add", "tracked"])).unwrap();
+        commit(&tree.path);
+        assert!(tree.cleanup_in(&store).is_err());
+        assert!(tree.path.is_dir());
+        trees[1].cleanup_in(&store).unwrap();
+        assert!(!trees[1].path.exists());
+    }
     #[test]
     fn stale_reviews_or_conflicts_never_apply() {
         let (_tmp, trees) = fixture();

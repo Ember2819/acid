@@ -1643,6 +1643,86 @@ def checkpoint(desk, app, server=False):
 
 
 @test
+def pinned_project_reopen(desk):
+    """Keep a pinned layout on quit, including exact native Claude ID. Undo never replays commands."""
+    with offline_agents(desk):
+        app = desk.app()
+        left, = app.launch()
+        app.press("ctrl+shift+t")
+        _, old = app.wait_shells(2)
+        app.wait_selected(old)
+        app.press("ctrl+shift+w")
+        app.wait_shells(1)
+        app.press("ctrl+alt+u")
+        _, fresh = app.wait_shells(2)
+        app.wait_selected(fresh)
+        check(old.pid != fresh.pid, "Expected a fresh shell")
+        app.press("F1")
+        app.type("pin or unpin", enter=True)
+        saved = desk.dirs["state"] / "multi-term/projects/workspaces.json"
+        desk.until("project saved", saved.exists)
+        app.press("ctrl+alt+p", "Escape", "F1")
+        app.type("toggle background notifications", enter=True)
+        app.press("ctrl+shift+l", "Down", "Return")
+        app.wait_file("pty-4")
+        flags = json.loads(app.wait_file("options-4"))
+        conversation = flags[flags.index("--session-id")+1]
+        app.press("ctrl+shift+q", "Return")
+        app.wait_exit()
+        data = checkpoint(desk, app)
+        equal(data["ids"], [1, 3, 4], "Quit lost pinned layout")
+        check(data["notifications"], "Background preference was lost")
+        (app.dir / "options-4").unlink()
+        (desk.dirs["state"] / "multi-term/welcome-v1").touch()
+        app.process = desk.spawn([desk.binary], log=app.log, env=app.env)
+        app.wait_main()
+        flags = json.loads(app.wait_file("options-4"))
+        equal(flags[flags.index("--resume")+1], conversation, "Wrong Claude conversation")
+
+
+@test
+def review_local_actions(desk):
+    """Review a line, run tests on a clean copy, then publish to a local bare repository with a stub gh."""
+    with offline_agents(desk):
+        repo = example_repository(desk)
+        bare = desk.root / "origin.git"
+        desk.run(["git", "init", "--bare", "-q", bare])
+        for key, value in (("user.name", "Author"), ("user.email", "example@example.org")):
+            desk.run(["git", "-C", repo, "config", key, value])
+        desk.run(["git", "-C", repo, "remote", "add", "origin", bare])
+        (repo / "Makefile").write_text("test:\n\tgrep -q revised example && echo ok > \"$$MT_DIR/verified\"\n")
+        desk.run(["git", "-C", repo, "add", "Makefile"])
+        desk.run(["git", "-C", repo, "commit", "-qm", "runner"])
+        stubs=desk.root / "test-gh"
+        stubs.mkdir(exist_ok=True)
+        gh = stubs / "gh"
+        gh.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$MT_DIR/published"\n')
+        gh.chmod(0o700)
+        with patch.dict(desk.env, PATH=str(stubs)+":"+desk.env["PATH"]):
+            app = desk.app("--team","codex","--workers","1","--worktrees","-d",str(repo))
+            app.wait_main()
+            tree = Path(json.loads(app.wait_file("pty-2"))[2])
+            (tree/"example").write_text("revised\n")
+            app.press("alt+2", "ctrl+shift+z")
+            time.sleep(0.6)
+            app.press("Down","c")
+            app.type("Check whitespace", enter=True)
+            desk.until("line comment",lambda: "example:1" in (app.file("typed-2") or ""))
+            app.press("t","Return")
+            app.wait_file("verified")
+            time.sleep(0.35)
+            app.press("b")
+            app.type("Revise example",enter=True)
+            desk.until("local branch",lambda: list((repo/".git/refs/heads/acid").glob("review-*")))
+            time.sleep(0.3)
+            check(not list((bare/"refs/heads/acid").glob("review-*")), "Implicit push")
+            app.press("p","Return")
+            check("--draft" in app.wait_file("published"), "Expected a draft")
+            check(list((bare/"refs/heads/acid").glob("review-*")), "Missing remote branch")
+            equal((repo/"example").read_text(),"original\n","Changed the primary checkout")
+
+
+@test
 def review_workers(desk):
     """A blocked worker surfaces in the inbox. Apply only an approved worker diff."""
     repo = example_repository(desk)
@@ -2167,6 +2247,7 @@ def plan_approval(desk):
             data = checkpoint(desk, app)
             return data and data["teams"][0]["board"]["awaiting_approval"] and data["teams"][0]["board"]["tasks"]
         desk.until("the plan to be saved", pending)
+        equal(checkpoint(desk,app)["teams"][0]["members"][0]["tokens"], 25, "Do not double count cached input")
         control(app, "team", "run", "1", "/approve 999", ok=(1, 2))
         control(app, "team", "run", "1", "/retry", ok=(1, 2))
         app.process.kill()

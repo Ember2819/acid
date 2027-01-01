@@ -84,11 +84,12 @@ impl Review {
         self.message = match result {
             Err(e) => format!("{e:#}"),
             Ok(Outcome::Message(text)) => {
-                self.published = op == Some(Op::Publish);
+                self.published |= op == Some(Op::Publish);
                 text
             }
             Ok(Outcome::Committed(c)) => {
                 let msg = format!("Committed on {} · your checkout is unchanged", c.branch);
+                self.published = false;
                 self.commit = Some(c);
                 msg
             }
@@ -486,7 +487,7 @@ impl View {
                     "{}   ·   {info} {}   →   {}",
                     tree.branch,
                     tree.base.chars().take(8).collect::<String>(),
-                    tree.root.display()
+                    crate::terminal::short_path(&tree.root)
                 ),
                 t.accent,
             );
@@ -522,7 +523,7 @@ impl View {
             {
                 "Overlap · another worker changed a marked file. Check both patches before applying."
             } else {
-                "[ ] files    F include file    Space include hunk    C comment    D switch diff"
+                "[ ] files    F toggle file    Space toggle hunk    C comment    D switch diff"
             }
         } else {
             &self.review.message

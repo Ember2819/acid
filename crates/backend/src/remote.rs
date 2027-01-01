@@ -204,6 +204,7 @@ pub enum ToServer {
 pub enum Ask {
     /// Another shell, in a tab of its own or next to the focused one.
     Add(Option<Axis>, Size),
+    Reopen(Size),
     Start(Start, Option<Id>, #[serde(with = "path")] PathBuf, Size),
     AddWorker(Id, Provider),
     /// To any agent.

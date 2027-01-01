@@ -133,6 +133,9 @@ impl Checkout {
     }
 
     pub fn test_command(&self) -> Option<&'static str> {
+        Self::runner(&self.path)
+    }
+    fn runner(directory: &Path) -> Option<&'static str> {
         [
             ("Cargo.toml", "cargo test"),
             ("package.json", "npm test"),
@@ -142,7 +145,7 @@ impl Checkout {
             ("Makefile", "make test"),
         ]
         .into_iter()
-        .find_map(|(file, cmd)| self.path.join(file).is_file().then_some(cmd))
+        .find_map(|(file, cmd)| directory.join(file).is_file().then_some(cmd))
     }
     pub fn verify(&self, selection: &Selection, test: &str) -> Result<String> {
         ensure!(
@@ -159,6 +162,10 @@ impl Checkout {
                 .args(["checkout-index", "--all"])
                 .arg(format!("--prefix={}/", dir.display())),
         )?;
+        ensure!(
+            Some(test) == Self::runner(&dir),
+            "Include the test manifest in the selected changes"
+        );
         let mut words = test.split_whitespace();
         let mut cmd = Command::new(words.next().unwrap());
         cmd.args(words).current_dir(dir).env("CI", "1");
@@ -211,7 +218,7 @@ impl Checkout {
             output(git(&self.root).args(["rev-parse", "--verify", &reference]))? == commit.id,
             "Review branch moved"
         );
-        let mut push = git(&self.root);
+        let mut push = repository_command(&self.root, "git");
         push.args(["push", "origin", &format!("{}:{reference}", commit.id)]);
         let run = |cmd| {
             let out = crate::process::run(cmd, 90, true)?;
@@ -223,8 +230,8 @@ impl Checkout {
             Ok::<_, anyhow::Error>(String::from_utf8_lossy(&out.stdout).trim().to_owned())
         };
         run(push).context("Cannot push the review branch")?;
-        let mut gh = Command::new("gh");
-        gh.current_dir(&self.root)
+        let mut gh = repository_command(&self.root, "gh");
+        gh.env_remove("GH_REPO")
             .env("GH_PROMPT_DISABLED", "1")
             .args([
                 "pr",

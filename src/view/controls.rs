@@ -82,6 +82,14 @@ pub(super) fn main_only(action: Action) -> bool {
             | Resize(_)
             | Zoom
             | Float
+            | Projects
+            | Project(_)
+            | PinProject
+            | AddProject
+            | TeamTasks
+            | Reopen
+            | BackgroundAlerts
+            | Cleanup
             | Sessions
             | Session(_)
             | CreateSession
@@ -174,6 +182,44 @@ impl View {
             Agents | NewTeam => self.open_launcher(action == NewTeam, desk),
             Inbox | Machines => self.open_hub(action == Machines, desk),
             Review => self.open_review(id, desk),
+            TeamTasks => self.open_tasks(id, desk),
+            Projects | Project(_) | PinProject | AddProject => {
+                if let Err(e) = self.manage_project(action, desk, cx) {
+                    self.flash(format!("{e:#}"), cx)
+                }
+            }
+            Reopen => {
+                let size = draw::viewport(desk, w).tab();
+                match desk.reopen(size) {
+                    Ok(id) => self.change_tab(id, desk),
+                    Err(e) => self.flash(e.to_string(), cx),
+                }
+            }
+            BackgroundAlerts | Cleanup if desk.far().is_some() || desk.ephemeral => {
+                self.flash("Use a local named session", cx)
+            }
+            BackgroundAlerts => {
+                desk.notifications = !desk.notifications;
+                self.flash(
+                    if desk.notifications {
+                        "Background notifications and indicator on"
+                    } else {
+                        "Background notifications and indicator off"
+                    },
+                    cx,
+                );
+            }
+            Cleanup => {
+                desk.cleanup = !desk.cleanup;
+                self.flash(
+                    if desk.cleanup {
+                        "Remove clean, merged worktrees when workers close"
+                    } else {
+                        "Keep worktrees on close"
+                    },
+                    cx,
+                );
+            }
             Stats => self.show_menu(Menu::Stats, desk),
             Inventory => self.open_inventory(id, None, desk),
             StartAgent(provider) => {

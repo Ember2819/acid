@@ -56,6 +56,7 @@ pub struct Workspace {
     /// Whether any window has opened yet.
     pub opened: bool,
     pub session: Option<crate::display::Session>,
+    pub indicator: Option<crate::display::Indicator>,
     pub fonts: Fonts,
     pub font_size: f32,
     pub bindings: Bindings,
@@ -156,6 +157,7 @@ impl Workspace {
             opening: HashSet::new(),
             opened: false,
             session: None,
+            indicator: None,
             fonts,
             font_size,
             sidebar,
@@ -479,7 +481,15 @@ impl Workspace {
 
     /// Ends the session, wherever it runs.
     pub fn end(&mut self, cx: &mut Context<Self>) {
-        self.backend.end();
+        if !self.ephemeral && self.far().is_none() && crate::projects::pinned(&self.name) {
+            if let Err(e) = self.backend.save_project() {
+                self.alert = Some(format!("Could not save project · {e}"));
+                cx.notify();
+                return;
+            }
+        } else {
+            self.backend.end();
+        }
         self.quit(cx);
     }
 
@@ -523,6 +533,13 @@ impl Workspace {
             } else if let Some(session) = &self.session {
                 session.last_window_closed(cx);
                 self.backend.detach_ui();
+                if self.notifications {
+                    self.indicator = Some(crate::display::Indicator::new(
+                        session,
+                        self.name.clone(),
+                        self.backend.background_status(),
+                    ));
+                }
             }
         }
         if self.editing == Some(id) {
@@ -584,6 +601,9 @@ impl Workspace {
                 }
                 Event::Ended => self.quit(cx),
             }
+        }
+        if let Some(indicator) = &mut self.indicator {
+            indicator.update(self.backend.background_status());
         }
         if repaint && (self.main.is_some() || !self.detached.is_empty()) {
             cx.notify();

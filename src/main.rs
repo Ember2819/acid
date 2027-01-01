@@ -10,6 +10,7 @@ mod motion;
 mod paint;
 mod paste;
 mod previews;
+mod projects;
 mod sessions;
 mod view;
 mod viewport;

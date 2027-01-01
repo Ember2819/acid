@@ -322,8 +322,9 @@ else:
 if provider == "codex":
     text = json.dumps(answer) if isinstance(answer, dict) else answer
     event(type="item.completed", item={"type": "agent_message", "text": text})
-    event(type="turn.completed")
+    event(type="turn.completed", usage={"input_tokens": 20, "cached_input_tokens": 12, "output_tokens": 5})
 else:
     event(type="result", subtype="success", is_error=False, session_id=session,
+          usage={"input_tokens": 30, "cache_read_input_tokens": 3, "output_tokens": 7}, total_cost_usd=0.002,
           **({"structured_output": answer} if isinstance(answer, dict) else {"result": answer}))
 record("done-" + call, step)

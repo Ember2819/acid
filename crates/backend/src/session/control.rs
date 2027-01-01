@@ -258,7 +258,19 @@ impl Session {
                 .ok_or_else(|| Fault::target("Choose a managed team pane from acid ls"))
                 .map(|m| {
                     let report = self.control.results.get(&id).unwrap_or(&m.report);
-                    let text = format!("{} · {}\n{}\n{report}", m.title, m.phase.label(), m.detail);
+                    let mut text =
+                        format!("{} · {}\n{}\n{report}", m.title, m.phase.label(), m.detail);
+                    if let Some(team) = self
+                        .team(id)
+                        .filter(|t| t.manager() == id && t.board.awaiting_approval)
+                    {
+                        for task in &team.board.tasks {
+                            text.push_str(&format!(
+                                "\n\n#{} {} · prerequisites {:?}\n{}",
+                                task.worker, task.title, task.needs, task.brief
+                            ));
+                        }
+                    }
                     Reply::Text {
                         text: text
                             .chars()
@@ -383,9 +395,12 @@ impl Session {
             .unwrap();
         let text = match request {
             Request::Feed => {
-                return Ok(Reply::Text {
-                    text: team.collaboration.feed(&team.members),
-                });
+                let mut text = team.collaboration.feed(&team.members);
+                if !team.board.notes.is_empty() {
+                    text.push_str("\nProject notes (context only)\n");
+                    text.push_str(&team.board.notes);
+                }
+                return Ok(Reply::Text { text });
             }
             Request::Post { text } => {
                 let author = author

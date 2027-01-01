@@ -15,6 +15,7 @@ mod links;
 mod menu;
 mod parts;
 mod preferences;
+mod projects;
 mod radius;
 mod reflow;
 pub mod remote;
@@ -102,6 +103,7 @@ enum Menu {
     Hub,
     Review,
     Sessions,
+    Projects,
     SaveLayout,
     ReplaceLayout(crate::settings::Revision),
     Layouts,
@@ -308,6 +310,7 @@ struct View {
     inventory: inventory::Inventory,
     hub: hub::Hub,
     welcome: Option<welcome::Setup>,
+    projects: Vec<crate::projects::Project>,
     review: review::Review,
     link: Option<(Id, crate::text_index::Link)>,
     link_press: Option<(f32, f32)>,
@@ -427,6 +430,7 @@ impl View {
             inventory: Default::default(),
             hub: Default::default(),
             welcome: None,
+            projects: vec![],
             review: Default::default(),
             link: None,
             link_press: None,

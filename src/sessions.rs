@@ -22,6 +22,14 @@ pub(crate) fn welcome_marker() -> Result<PathBuf> {
 /// while detached. A crash or quit releases the lock automatically.
 pub(crate) fn first_run(opts: &mut launch::Options) -> (bool, Option<File>) {
     let pending = !welcome_marker().is_ok_and(|p| p.is_file());
+    if !pending
+        && let Ok(projects) = crate::projects::load()
+        && let Some(project) = projects.into_iter().find(|p| p.directory.is_dir())
+    {
+        opts.name = project.session;
+        opts.directory = project.directory;
+        return (false, None);
+    }
     #[cfg(target_os = "linux")]
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     #[cfg(target_os = "macos")]

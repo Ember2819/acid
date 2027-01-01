@@ -249,6 +249,17 @@ impl View {
 }
 
 impl View {
+    pub(super) fn open_tasks(&mut self, id: Id, desk: &mut Workspace) {
+        if let Some(manager) = desk
+            .team(id)
+            .or_else(|| desk.teams.last())
+            .map(Team::manager)
+        {
+            self.team_tool(Tool::Tasks(manager), desk);
+        } else {
+            self.open_launcher(true, desk)
+        }
+    }
     pub(super) fn open_launcher(&mut self, setup: bool, desk: &mut Workspace) {
         let selected = self.selected(desk);
         let manager = desk.team(selected).map(Team::manager);

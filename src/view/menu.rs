@@ -244,6 +244,9 @@ impl View {
         self.recorder = None;
         self.catalog = Default::default();
         self.menu = Some(menu);
+        if matches!(menu, Menu::Projects | Menu::Commands) && desk.far().is_none() {
+            self.projects = crate::projects::load().unwrap_or_default();
+        }
         self.filter_origin = self.filtering().then(|| self.selected(desk));
         self.dismiss_hover();
         self.menu_scroll = Default::default();
@@ -326,6 +329,13 @@ impl View {
             desk.reduced_motion,
         );
         match self.menu {
+            Some(Menu::Projects) => {
+                let mut items = filter(self.project_commands(), self.edit.value());
+                if self.edit.value().starts_with('/') || self.edit.value().starts_with("~/") {
+                    items.push(Command::new(AddProject, "Open folder", "", Icon::Plus));
+                }
+                return items;
+            }
             Some(Menu::Switch) => items.clear(),
             Some(Menu::Context(_)) => {
                 let order = [
@@ -370,6 +380,9 @@ impl View {
                 }
             }
             Some(Menu::Commands) => {
+                if self.single.is_none() && !self.edit.value().is_empty() && desk.far().is_none() {
+                    items.extend(self.project_commands());
+                }
                 if self.single.is_none()
                     && desk.detached.contains_key(&self.selected(desk))
                     && let Some(command) = items.iter_mut().find(|item| item.action == PopOut)
@@ -635,6 +648,9 @@ impl View {
             p.round(self.size, 0., p.theme.base());
             p.alpha = 1.;
         }
+        if menu == Menu::Projects {
+            return self.draw_projects(desk, p);
+        }
         if menu == Menu::Agents {
             return self.draw_launcher(desk, p);
         }
@@ -695,6 +711,7 @@ impl View {
         let list = |rows: usize| head + rows as f32 * ROW + GUTTER;
         let rect = match menu {
             Menu::Welcome
+            | Menu::Projects
             | Menu::Agents
             | Menu::Preferences
             | Menu::Stats

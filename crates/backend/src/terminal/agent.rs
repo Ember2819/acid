@@ -279,6 +279,7 @@ impl Terminal {
     pub(super) fn end_program(&mut self) {
         self.left |= self.cli.take().is_some();
         self.launched_cli = None;
+        self.conversation = None;
         self.worker_folder = None;
         self.starting_after = None;
         self.typed = None;

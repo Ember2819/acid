@@ -1,5 +1,7 @@
 //! Window lifetime is shorter than shell lifetime. Serialize Wayland/X11
 //! connect and disconnect operations so a fast reattach never gets lost.
+mod indicator;
+pub(crate) use indicator::Indicator;
 #[cfg(target_os = "macos")]
 mod macos;
 

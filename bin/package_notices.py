@@ -28,7 +28,7 @@ def notices(triple, output, package="acid-backend"):
                 continue
             root = Path(pkg["manifest_path"]).parent
             files = [p for p in root.iterdir() if p.is_file() and p.name.lower().startswith(
-                ("license", "licence", "copyright", "notice", "copying")
+                ("license", "licence", "unlicense", "copyright", "notice", "copying")
             )]
             if not files and "Apache-2.0" in (pkg["license"] or ""):
                 files = [Path("vendor/alacritty_terminal/LICENSE-APACHE")]

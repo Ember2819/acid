@@ -84,6 +84,7 @@ pub enum Event {
     Checkpoint(Box<Retry>),
     Plan(String, Vec<Task>),
     Turn(u32),
+    Usage(Id, u64, Option<f64>),
     Round(u32),
     Complete,
 
@@ -91,6 +92,7 @@ pub enum Event {
 }
 
 pub struct Job {
+    pub initial_turns: u32,
     pub directory: PathBuf,
     pub members: Vec<Member>,
     pub edits: bool,
@@ -397,6 +399,10 @@ impl Channel {
                 Err(e) => return Err(e),
             }
         };
+        if result.tokens > 0 || result.cost_usd.is_some() {
+            self.post(Event::Usage(id, result.tokens, result.cost_usd))
+                .await;
+        }
         if let Some(session) = result.session
             && phase != Phase::Consulting
         {
@@ -1115,7 +1121,7 @@ pub async fn run(job: Job, tx: Sender<Event>) {
         tx,
         root: job.directory.clone(),
         edits: job.edits,
-        turns: Arc::new(AtomicU32::new(0)),
+        turns: Arc::new(AtomicU32::new(job.initial_turns)),
         limits: job.limits,
         notes: job.notes.clone(),
         members: job.members.clone(),
