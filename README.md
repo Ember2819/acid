@@ -4,7 +4,7 @@
 
 A native Linux terminal for coding agents. Give each worker a Git worktree, follow the conversation across terminals, and review each patch before applying it.
 
-[Guide](docs/guide.md) · [Agent teams](docs/agents.md) · [CLI](docs/cli.md) · [Servers](docs/server.md) · [Releases](https://github.com/Ember2819/acid/releases)
+[Website](https://olenthompson.me/acid/) · [Guide](docs/guide.md) · [Agent teams](docs/agents.md) · [CLI](docs/cli.md) · [Servers](docs/server.md) · [Releases](https://github.com/Ember2819/acid/releases)
 
 ![Acid workspace with tests, a development server and a Git diff](docs/workspace.png)
 

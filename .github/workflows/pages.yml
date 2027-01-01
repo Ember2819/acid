@@ -1,0 +1,45 @@
+name: Publish website
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - website/**
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Redirect the previous /website/ URL
+        run: |
+          mkdir website/website
+          cat > website/website/index.html <<'HTML'
+          <!doctype html>
+          <title>Acid</title>
+          <script>location.replace('../' + location.search + location.hash)</script>
+          <noscript><meta http-equiv="refresh" content="0; url=../"></noscript>
+          <a href="../">Go to Acid</a>
+          HTML
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: website
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deployment
