@@ -387,7 +387,29 @@ impl Team {
         if self.member(pane).is_none() {
             bail!("That thread has ended");
         }
-        let retrying = pane == self.manager() && input.split_whitespace().next() == Some("/retry");
+        let approve = input
+            .strip_prefix("/approve ")
+            .and_then(|n| n.parse::<u64>().ok());
+        let manager = pane == self.manager();
+        let cmd = input.split_whitespace().next();
+        if cmd == Some("/approve") {
+            ensure!(
+                manager && self.board.awaiting_approval && approve == Some(self.generation),
+                "Review the current plan before approving it"
+            );
+        } else {
+            ensure!(
+                !self.board.awaiting_approval,
+                "Approve or discard the pending plan first"
+            );
+        }
+        if cmd == Some("/plan") {
+            ensure!(
+                manager && input.starts_with("/plan ") && input.len() > 6,
+                "Enter a goal after /plan"
+            );
+        }
+        let retrying = manager && (cmd == Some("/retry") || approve.is_some());
         let notes = project::notes(&self.directory, None)?;
         let retry = if retrying {
             let retry = self
@@ -395,7 +417,14 @@ impl Team {
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("No unfinished assignments to retry"))?;
             retry.check(&self.members)?;
-            Some(retry.clone())
+            let mut retry = retry.clone();
+            if approve.is_some() {
+                ensure!(retry.pending(), "No pending plan");
+                retry.preview = false;
+                self.board.awaiting_approval = false;
+                self.retry = Some(retry.clone());
+            }
+            Some(retry)
         } else {
             None
         };

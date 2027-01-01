@@ -2,8 +2,7 @@
 //!
 //! An agent runs this server outside its command sandbox, passes text without
 //! a shell in between, and reads the briefing before its first turn. Only
-//! messages and the screens of the team are offered here. Nothing on this list
-//! can type into a terminal or run a command.
+//! team operations are exposed. Hiring a worker requires a one-use grant.
 use super::{
     Call, Reply, Request, SOCKET, client,
     join::{NAME, TOOL_SECONDS},
@@ -50,6 +49,14 @@ fn tools() -> Value {
             }),
             &["to", "text"],
             false,
+        ),
+        tool(
+            "team_hire",
+            "Manager only. With one explicit hiring grant from the user, start a worker of a supported provider in this project and assign a task. May start a paid turn.",
+            json!({"provider":{"type":"string","enum":crate::agents::Provider::ALL.map(crate::agents::Provider::command)},
+                   "task":{"type":"string","minLength":1,"maxLength":16384}}),
+            &["provider", "task"],
+            false
         ),
         tool(
             "team_dispatch",
@@ -152,6 +159,10 @@ fn request(name: &str, input: &Value) -> Result<Request> {
             text: text("text")?,
             title: text("title").ok(),
             interrupt: input["interrupt"] == true,
+        },
+        "team_hire" => Request::Hire {
+            provider: text("provider")?.parse()?,
+            task: text("task")?,
         },
         "team_dispatch" => Request::Dispatch {
             assignments: serde_json::from_value(input["assignments"].clone())?,
@@ -289,8 +300,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_tool_leads_to_a_request_that_cannot_run_anything() {
-        let input = json!({"to": "Ann", "text": "hi", "member": "Ann", "path":"src", "minutes": 900, "assignments":[{"to":"Ann","text":"hi"}]});
+    fn tools_are_limited_to_team_operations() {
+        let input = json!({"provider":"codex","task":"review","to": "Ann", "text": "hi", "member": "Ann", "path":"src", "minutes": 900, "assignments":[{"to":"Ann","text":"hi"}]});
         let tools = tools();
         let tools = tools.as_array().unwrap();
         for tool in tools {
@@ -298,6 +309,7 @@ mod tests {
             assert!(matches!(
                 request,
                 Request::Send { .. }
+                    | Request::Hire { .. }
                     | Request::Dispatch { .. }
                     | Request::Ask { seconds: 3300, .. }
                     | Request::Inbox { .. }
@@ -308,7 +320,7 @@ mod tests {
                     | Request::Glance { .. }
             ));
         }
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
         assert!(request("run", &input).is_err());
         assert!(request("team_send", &json!({"to": "Ann"})).is_err());
     }

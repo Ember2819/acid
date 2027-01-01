@@ -10,6 +10,9 @@ const HEAD: f32 = 24.;
 
 impl View {
     pub(in crate::view) fn draw_launcher(&mut self, desk: &Workspace, p: &mut Paint) {
+        if let Some(sheet) = self.agents.sheet {
+            return self.draw_sheet(sheet, desk, p);
+        }
         let area = self.size.inset(6.);
         let page = self.agents.page;
         let team = match page {
@@ -250,6 +253,13 @@ impl View {
         };
         let head = |r: Rect| Rect::new(r.x + INSET - GUTTER, r.y - HEAD, r.w - 20., HEAD - 4.);
         p.note(head(left), "Team", t.dim(false));
+        self.button(
+            p,
+            head(left),
+            "Presets  ·  P",
+            Target::Agent(Hit::Tool(Tool::Presets)),
+            Tone::Plain,
+        );
         let whose = format!("{} runs", role(self.agents.member));
         p.note(head(right), &whose, t.dim(false));
         let rule = Rect::new(middle, r.y - GUTTER, 1., workspace.y - r.y + GUTTER);

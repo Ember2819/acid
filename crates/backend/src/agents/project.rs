@@ -78,6 +78,10 @@ pub struct Board {
     pub round: u32,
     pub limits: Limits,
     pub can_retry: bool,
+    #[serde(default)]
+    pub awaiting_approval: bool,
+    #[serde(default)]
+    pub allow_hire: bool,
     pub notes: String,
     pub past: Vec<String>,
     pub queue: Vec<String>,
@@ -108,6 +112,7 @@ impl Board {
             self.past.insert(0, line);
             self.past.truncate(8);
         }
+        self.awaiting_approval = false;
         self.plan.clear();
         self.tasks.clear();
         self.round = 0;
@@ -175,6 +180,18 @@ impl Team {
         let (cmd, tail) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
         let tail = tail.trim();
         let answer = match cmd {
+            "/discard" => {
+                ensure!(self.running.is_none() && self.retry.is_some(), "No stopped or pending plan");
+                self.retry = None;
+                self.board.can_retry = false;
+                self.board.awaiting_approval = false;
+                self.board.tasks.clear();
+                self.board.plan.clear();
+                self.members[0].phase = super::Phase::Idle;
+                self.members[0].detail.clear();
+                self.members[0].report.clear();
+                "Plan discarded. Worker files are unchanged.".into()
+            }
             "/queue" | "/unqueue" => {
                 let queue = &mut self.board.queue;
                 if cmd == "/unqueue" {
@@ -209,7 +226,7 @@ impl Team {
                 if self.board.past.is_empty() { "No earlier plans in this team.".into() }
                 else { self.board.past.join("\n\n") }
             }
-            "/help" => "Task runner\n/queue TEXT   Save a brief   ·   /next   Start it   ·   /unqueue N   Remove it\n/retry [answer]   Resume unfinished work\n/history   Earlier plans and results\n/remember TEXT   Save context for this project\n/memory   Read notes   ·   /forget all   Clear notes\n/limits turns=16 rounds=3 retries=1 minutes=30   Set team limits".into(),
+            "/help" => "Task runner\n/plan TEXT   Preview a plan before dispatch\n/approve NUMBER   Start the reviewed plan   ·   /discard   Drop it\n/queue TEXT   Save a brief   ·   /next   Start it   ·   /unqueue N   Remove it\n/retry [answer]   Resume unfinished work\n/history   Earlier plans and results\n/remember TEXT   Save context for this project\n/memory   Read notes   ·   /forget all   Clear notes\n/limits turns=16 rounds=3 retries=1 minutes=30   Set team limits".into(),
             _ => return Ok(None),
         };
         Ok(Some(answer))

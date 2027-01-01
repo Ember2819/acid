@@ -588,6 +588,7 @@ impl Server {
             }
             Ask::Tell(id, text) => session.tell(id, &text).map(|()| Answer::Done),
             Ask::Interrupt(id) => Ok(Answer::Flag(session.interrupt_agent(id))),
+            Ask::Brief(id, text) => session.run_batch(id, &text).map(Answer::Brief),
             Ask::StopTeam(id) => {
                 session.stop_team(id);
                 Ok(Answer::Done)

@@ -2128,6 +2128,58 @@ def agents_cycle(desk):
 
 
 @test
+def roster_and_hiring(desk):
+    """Reload a preset without trust, then let only the manager use a single hiring grant."""
+    with offline_agents(desk):
+        app = desk.app()
+        app.launch()
+        app.press("ctrl+shift+l", "Tab", "a", "p")
+        app.type("Mixed", enter=True)
+        path = desk.dirs["config"] / "multi-term/teams.json"
+        desk.until("preset", path.exists)
+        check(not json.loads(path.read_text())["Mixed"]["auto_approve"], "Preset remembered trust")
+        app.press("p", "Return", "ctrl+Return")
+        app.wait_file("pty-2")
+        app.type("hire pi", enter=True)
+        check(json.loads(app.wait_file("hire-2-pi"))[1], "Unapproved hire")
+        app.press("ctrl+shift+l", "t")
+        app.type("/hire on", enter=True)
+        app.press("Escape", "Escape")
+        app.type("hire claude", enter=True)
+        check(not json.loads(app.wait_file("hire-2-claude"))[1], "Approved hire failed")
+        app.wait_file("pty-5")
+        app.type("hire opencode", enter=True)
+        check(json.loads(app.wait_file("hire-2-opencode"))[1], "Grant reused")
+
+
+@test
+def plan_approval(desk):
+    """Preview stays inert across restart. Approve once, without replanning."""
+    with offline_agents(desk):
+        app = desk.app("--team", "codex", "--workers", "2", "--managed")
+        app.wait_main()
+        app.press("ctrl+shift+l", "t")
+        app.type("parallel review", enter=True)
+        app.wait_file("done-1-1")
+        def pending():
+            data = checkpoint(desk, app)
+            return data and data["teams"][0]["board"]["awaiting_approval"] and data["teams"][0]["board"]["tasks"]
+        desk.until("the plan to be saved", pending)
+        control(app, "team", "run", "1", "/approve 999", ok=(1, 2))
+        control(app, "team", "run", "1", "/retry", ok=(1, 2))
+        app.process.kill()
+        app.wait_exit()
+        app.process = desk.spawn(app.args, log=app.log, env=app.env)
+        app.wait_main()
+        app.press("ctrl+shift+l", "t")
+        check(not app.file("call-2-1"), "Unapproved worker ran")
+        app.press("ctrl+Return")
+        app.wait_file("done-1-2")
+        check(app.file("done-2-1") and "reports" in agent_call(app, 1, 2)["input"], "Plan was not reused")
+        desk.until("completion", lambda: "Complete" in control(app, "team", "result", "1"))
+
+
+@test
 def agents_persistent_tasks(desk):
     """A blocked plan and queued work survive a restart without making a call."""
     repo = example_repository(desk)

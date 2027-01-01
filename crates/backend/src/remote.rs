@@ -34,7 +34,7 @@ use std::{
 
 /// Add one for every change of the types in here, or of any type they contain.
 /// Both sides have to agree, and an older one can only say so.
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 /// Sent first by both, so that anything else on the line is noticed at once.
 const MAGIC: &[u8; 8] = b"mt-link\n";
 /// A snapshot with a very long history is the largest.
@@ -210,6 +210,7 @@ pub enum Ask {
     Tell(Id, String),
     Interrupt(Id),
     StopTeam(Id),
+    Brief(Id, String),
     /// Which of them would lose work.
     Busy(Vec<Id>),
     /// Where a new terminal would start.
@@ -240,6 +241,7 @@ pub enum Answer {
     Layout(String),
     Saved(WriteOutcome),
     Diff(String),
+    Brief(String),
     Usage(Box<crate::usage::Report>),
     Inventory(Box<crate::inventory::Report>),
 }

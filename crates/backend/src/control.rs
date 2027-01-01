@@ -130,6 +130,10 @@ pub enum Request {
         directory: PathBuf,
         path: Option<String>,
     },
+    Hire {
+        provider: Provider,
+        task: String,
+    },
     Open {
         agent: Provider,
         name: Option<String>,

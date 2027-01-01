@@ -1475,6 +1475,11 @@ impl View {
             cx.notify();
             return;
         }
+        if self.menu == Some(Menu::Agents) && self.agents.typing() {
+            self.scroll_sheet(-dominant);
+            cx.notify();
+            return;
+        }
         if self.menu == Some(Menu::Agents) && self.agents.on_map() {
             self.scroll_talk(dominant);
             cx.notify();

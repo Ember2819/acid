@@ -113,6 +113,8 @@ def interactive():
         to, _, body = rest.partition(": ")
         if verb == "dispatch":
             record(f"dispatch-{pane}", tools("team_dispatch", assignments=json.loads(rest)))
+        elif verb == "hire":
+            record(f"hire-{pane}-{rest}", tools("team_hire", provider=rest, task="hold"))
         elif verb == "post":
             record(f"posted-{pane}", tools("team_post", text=rest))
         elif verb == "claim":

@@ -135,9 +135,7 @@ impl Session {
             }
             Start::Team(setup) => {
                 let mut team = Team::new(setup, &dir, first)?;
-                if setup.automated {
-                    team.load_notes();
-                }
+                team.load_notes();
                 let trees = if setup.worktrees {
                     crate::worktree::create(&dir, team.members.len() - 1)?
                 } else {
@@ -157,6 +155,13 @@ impl Session {
     }
 
     pub fn run_batch(&mut self, id: Id, text: &str) -> Result<String> {
+        let text = text.trim();
+        if self.far.is_some() {
+            return match self.request(Ask::Brief(id, text.into()))? {
+                Answer::Brief(text) => Ok(text),
+                _ => anyhow::bail!("Unexpected reply from team"),
+            };
+        }
         let team = self
             .teams
             .iter_mut()
@@ -166,7 +171,13 @@ impl Session {
             text.len() <= agents::MESSAGE_LIMIT,
             "Keep the message under 16 KiB"
         );
-        if team.setup.automated
+        let cmd = text.split_whitespace().next().unwrap_or_default();
+        if id == team.manager() && matches!(text, "/hire on" | "/hire off") {
+            team.board.allow_hire = text == "/hire on";
+            self.changed();
+            return Ok("Updated manager hiring permission".into());
+        }
+        if (team.setup.automated || matches!(cmd, "/remember" | "/memory" | "/forget"))
             && id == team.manager()
             && let Some(answer) = team.command(text.trim())?
         {
@@ -300,9 +311,13 @@ impl Session {
                     node.session = Some(session);
                 }
             }
-            Event::Checkpoint(retry) => t.retry = Some(*retry),
+            Event::Checkpoint(retry) => {
+                t.board.awaiting_approval = retry.pending();
+                t.retry = Some(*retry);
+            }
             Event::Complete => {
                 t.retry = None;
+                t.board.awaiting_approval = false;
                 t.board.can_retry = false;
             }
             Event::Turn(count) => t.board.turns = t.board.turns.max(count),
@@ -316,6 +331,9 @@ impl Session {
             Event::Finished => {
                 t.running = None;
                 t.board.can_retry = t.retry.is_some();
+                if t.board.awaiting_approval {
+                    t.members[0].detail = format!("Review plan · /approve {}", t.generation);
+                }
             }
         }
         if checkpoint {

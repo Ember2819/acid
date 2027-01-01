@@ -43,6 +43,7 @@ impl View {
             return None;
         }
         match self.menu? {
+            Menu::Agents if self.agents.typing() => Some(&mut self.edit),
             Menu::Preferences => self.option_filter(),
             Menu::Inventory if self.inventory.locked() => None,
             Menu::Commands

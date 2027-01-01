@@ -106,6 +106,8 @@ type Mail = BTreeMap<usize, Vec<(usize, String)>>;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Retry {
+    #[serde(default)]
+    pub(crate) preview: bool,
     input: String,
     plan: Option<Plan>,
     completed: BTreeMap<usize, Receipt>,
@@ -124,7 +126,8 @@ struct Receipt {
 impl Retry {
     pub(super) fn new(input: &str) -> Self {
         Self {
-            input: input.to_owned(),
+            preview: input.starts_with("/plan "),
+            input: input.strip_prefix("/plan ").unwrap_or(input).to_owned(),
             plan: None,
             completed: BTreeMap::new(),
             delivered: BTreeSet::new(),
@@ -132,6 +135,10 @@ impl Retry {
             round: 0,
             addenda: Vec::new(),
         }
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.preview && self.plan.is_some()
     }
 
     pub(crate) fn check(&self, members: &[Member]) -> Result<()> {
@@ -465,7 +472,7 @@ fn roster(members: &[Member]) -> Vec<Value> {
     members
         .iter()
         .skip(1)
-        .map(|m| json!({"number":m.number,"name":m.title}))
+        .map(|m| json!({"number":m.number,"name":m.title,"provider":m.provider.command()}))
         .collect()
 }
 
@@ -730,7 +737,6 @@ async fn execute(channel: &Channel, mut job: Job) -> Result<()> {
         return Ok(());
     }
     state.plan = Some(plan.clone());
-    state.save(channel).await;
     channel
         .post(Event::Plan(
             limit(&plan.message, 512).to_owned(),
@@ -739,14 +745,25 @@ async fn execute(channel: &Channel, mut job: Job) -> Result<()> {
                 .map(|a| Task {
                     worker: a.worker,
                     title: task_name(a),
-                    brief: limit(&a.task, 1024).to_owned(),
+                    brief: a.task.clone(),
                     needs: a.depends_on.clone(),
                 })
                 .collect(),
         ))
         .await;
+    state.save(channel).await;
     if !plan.message.is_empty() && state.completed.is_empty() {
         channel.line(manager, Tone::Message, &plan.message).await;
+    }
+    if state.preview {
+        channel
+            .post(Event::State(
+                manager,
+                Phase::Blocked,
+                "Review the plan before starting workers".into(),
+            ))
+            .await;
+        return Ok(());
     }
     let numbers: Vec<_> = plan.assignments.iter().map(|a| a.worker).collect();
     channel

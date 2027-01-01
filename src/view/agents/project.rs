@@ -114,10 +114,24 @@ impl View {
         p.rule(head.x, head.y + 54., head.w);
 
         let heading = line(r, head.y + 68.);
-        p.title(heading, "Team", t.text());
+        let target = Target::Agent(Hit::Tool(Tool::Tasks(team.manager())));
+        self.hit(target, heading.inset(-4.));
+        if self.hover == Some(target) {
+            p.hovered(heading.inset(-4.));
+        }
+        p.title(heading, "Tasks  ›", t.text());
         let tasks = desk.tasks_from(team.manager());
         let open = tasks.iter().filter(|task| task.stage.open()).count();
-        let count = if open == 1 {
+        let count = if team.board.awaiting_approval {
+            "Review plan".into()
+        } else if !team.board.tasks.is_empty() {
+            let done = team
+                .members
+                .iter()
+                .filter(|m| m.number > 0 && m.phase == Phase::Done)
+                .count();
+            format!("{} / {} complete", done, team.board.tasks.len())
+        } else if open == 1 {
             "1 active task".into()
         } else if open > 1 {
             format!("{open} active tasks")
@@ -140,6 +154,20 @@ impl View {
             let label = Rect::new(row.x + 34., row.cy() - 19., row.w - 44., 20.);
             graph::draw_sign(p, Rect::new(row.x + 9., label.y, 16., 20.), m.provider);
             let (doing, status, about) = map::standing(desk, m);
+            let about = if let Some(task) = team.board.tasks.iter().find(|a| a.worker == m.number) {
+                let deps = tasks::dependencies(task);
+                format!("{deps}{}", task.title)
+            } else {
+                about
+            };
+            let status = if let Some(other) = desk.waiting_on(m.pane).and_then(|id| team.member(id))
+            {
+                format!("Asking {}", other.title)
+            } else if team.board.awaiting_approval && m.number > 0 {
+                "Proposed".into()
+            } else {
+                status
+            };
             let color = status_color(doing, t, here);
             let status_area = Rect {
                 x: label.x + 89.,

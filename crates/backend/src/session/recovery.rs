@@ -277,9 +277,9 @@ impl Session {
         for team in &mut teams {
             team.setup.auto_approve = false;
             team.setup.validate()?;
-            if team.setup.automated {
-                team.load_notes();
-            }
+            team.board.allow_hire = false;
+            team.board.awaiting_approval = false;
+            team.load_notes();
             team.board.limits.validate()?;
             let mut numbers = HashSet::new();
             ensure!(
@@ -301,6 +301,7 @@ impl Session {
                 .find(|t| t.setup.automated && t.manager() == manager)
                 .context("Missing task owner")?;
             if retry.check(&team.members).is_ok() {
+                team.board.awaiting_approval = retry.pending();
                 team.retry = Some(retry);
                 team.board.can_retry = true;
                 team.members[0].phase = Phase::Incomplete;

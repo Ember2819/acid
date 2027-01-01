@@ -3,7 +3,9 @@ mod graph;
 mod launcher;
 mod map;
 mod project;
+mod tasks;
 pub(super) use project::{MIN_HEIGHT, MIN_WIDTH};
+use tasks::{Sheet, Tool};
 
 use super::parts::{BUTTON, FIELD, GUTTER, INSET, NOTE, ROW, TEXT, Tone};
 use super::*;
@@ -30,6 +32,7 @@ pub(super) enum Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Hit {
     Page(Page),
+    Tool(Tool),
     Open(Provider),
     /// A row in the builder for a new team. The manager is number 0.
     Member(usize),
@@ -90,6 +93,9 @@ fn spots(setup: &Setup) -> Vec<Spot> {
 #[derive(Default)]
 pub(super) struct Ui {
     page: Page,
+    sheet: Option<Sheet>,
+    presets: Vec<(String, Setup)>,
+    notice: String,
     project: PathBuf,
     available: Vec<Provider>,
     setup: Setup,
@@ -121,7 +127,11 @@ impl Ui {
     }
 
     pub(super) fn on_map(&self) -> bool {
-        matches!(self.page, Page::Map(_))
+        self.sheet.is_none() && matches!(self.page, Page::Map(_))
+    }
+
+    pub(super) fn typing(&self) -> bool {
+        self.sheet.is_some()
     }
 
     fn missing(&self) -> Option<Provider> {
@@ -134,6 +144,7 @@ impl Ui {
 impl View {
     pub(super) fn agent_reference(&self, hit: Hit) -> String {
         match hit {
+            Hit::Tool(tool) => format!("team:{tool:?}").to_lowercase(),
             Hit::Page(Page::Open) => "agents:terminal".into(),
             Hit::Page(Page::Setup) => "agents:new-team".into(),
             Hit::Page(Page::Map(_)) => "agents:team-map".into(),
@@ -164,6 +175,7 @@ impl View {
 
     pub(super) fn agent_label(&self, hit: Hit, desk: &Workspace) -> String {
         match hit {
+            Hit::Tool(tool) => format!("{tool:?}"),
             Hit::Page(Page::Open) => "Open CLI".into(),
             Hit::Page(Page::Setup) => "New team".into(),
             Hit::Page(Page::Map(_)) | Hit::Map(_) => "Team map".into(),
@@ -270,6 +282,7 @@ impl View {
     }
 
     fn agent_page(&mut self, page: Page, desk: &Workspace) {
+        self.agents.sheet = None;
         self.agents.page = page;
         self.agents.available = desk.providers();
         if let Page::Map(manager) = page {
@@ -347,6 +360,7 @@ impl View {
         cx: &mut Context<Workspace>,
     ) {
         match hit {
+            Hit::Tool(tool) => self.team_tool(tool, desk),
             Hit::Page(page) => self.agent_page(page, desk),
             Hit::Open(p) => self.start_agent(Start::Interactive(p), w, desk),
             Hit::Inventory => {
@@ -497,7 +511,13 @@ impl View {
         desk: &mut Workspace,
         cx: &mut Context<Workspace>,
     ) {
+        if let Some(sheet) = self.agents.sheet {
+            return self.sheet_key(sheet, k, desk, cx);
+        }
         let key = k.key.as_str();
+        if key == "p" && self.agents.page == Page::Setup {
+            return self.team_tool(Tool::Presets, desk);
+        }
         if key == "m" && k.modifiers == gpui::Modifiers::default() {
             return self.agent_click(Hit::Inventory, w, desk, cx);
         }

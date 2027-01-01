@@ -69,6 +69,14 @@ pub(super) fn standing(desk: &Workspace, member: &Member) -> (Doing, String, Str
     };
     let ended = || task.stage.ended().unwrap_or_default().to_owned();
     let (doing, status) = match task.stage {
+        Stage::Sent if quiet => (
+            Doing::Waiting,
+            format!("Queued {}", short_time(task.time())),
+        ),
+        Stage::Working if task.time().as_secs() > 900 && !matches!(doing, Doing::Failed) => (
+            Doing::Waiting,
+            format!("Check in · {}", short_time(task.time())),
+        ),
         Stage::Working if doing == Doing::Working => {
             (doing, format!("Working {}", short_time(task.time())))
         }
@@ -294,6 +302,18 @@ impl View {
                 Tone::Plain,
             );
         }
+        if end - line.x > 235. {
+            end = self.button(
+                p,
+                Rect {
+                    w: end - line.x - 8.,
+                    ..line
+                },
+                "Tasks  ·  T",
+                Target::Agent(Hit::Tool(Tool::Tasks(team.manager()))),
+                Tone::Plain,
+            );
+        }
         let label = if self.agents.map.feed {
             "Messages  ·  F"
         } else {
@@ -328,6 +348,7 @@ impl View {
                 }
                 return true;
             }
+            "t" => Some(Hit::Tool(Tool::Tasks(team.manager()))),
             "f" => Some(Hit::ToggleFeed),
             "enter" | "space" if member.is_some() => member.map(Hit::Focus),
             "enter" | "space" if member.is_none() => self.agents.map.hire.map(Hit::Hire),
