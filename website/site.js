@@ -193,7 +193,7 @@ copy.addEventListener('click', async () => {
     icon.setAttribute('href', '#check')
   } catch {
     window.getSelection().selectAllChildren(commands)
-    status.textContent = 'Press Ctrl+C'
+    status.textContent = /Mac/.test(navigator.platform) ? 'Press ⌘C' : 'Press Ctrl+C'
   }
   clearTimeout(resetCopy)
   resetCopy = setTimeout(() => {

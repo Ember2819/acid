@@ -4,15 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Acid — Orchestrate your coding agents</title>
-  <meta name="description" content="Run Codex, Claude Code, OpenCode, and more as one team in Acid. Choose a lead to delegate tasks, follow the conversation, and review patches in one Linux terminal.">
+  <meta name="description" content="Run Codex, Claude Code, OpenCode, and more as one team in Acid. Choose a lead to delegate tasks, follow the conversation, and review patches in one terminal on macOS or Linux.">
   <link rel="icon" href="assets/acid.svg?v=melt" type="image/svg+xml" sizes="any">
   <script>
     try {
       if (localStorage.getItem('acid-theme') === 'dark') document.documentElement.dataset.theme = 'dark'
     } catch {}
   </script>
-  <link rel="stylesheet" href="styles.css">
-  <script defer src="site.js"></script>
+  <link rel="stylesheet" href="styles.css?v=3">
+  <script defer src="site.js?v=3"></script>
 </head>
 <body id="top">
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -49,10 +49,10 @@
     <section class="hero" aria-labelledby="headline">
       <div class="intro">
         <h1 id="headline">Orchestrate your <span>coding agents</span></h1>
-        <p>Pick a lead to split the work across Codex, Claude Code, and more.<br>
-          Follow their conversation and review each patch in one terminal.</p>
+        <p>Run Codex, Claude Code, and more in one terminal on macOS or Linux.<br>
+          Pick a lead, follow the conversation, and review each patch.</p>
         <div class="actions">
-          <a class="button primary" href="#install"><svg aria-hidden="true"><use href="#install-icon"/></svg>Install for Linux</a>
+          <a class="button primary" href="#install"><svg aria-hidden="true"><use href="#install-icon"/></svg>Download Acid</a>
           <a class="button" id="watch" href="assets/demo.mp4" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#play"/></svg>Watch demo</a>
         </div>
       </div>
@@ -193,26 +193,44 @@ Press <strong>h</strong> to show help</div>
       </a>
     </section>
 
-    <section id="install" class="section" aria-labelledby="install-title">
+    <section id="install" class="section" aria-label="Download Acid">
       <div>
-        <h2 id="install-title">Install on Linux</h2>
-        <p>The desktop runs on x86-64 Linux with glibc 2.39 or later, Vulkan, and Wayland or X11.</p>
-        <p class="access">Use GitHub CLI or <a href="https://github.com/Ember2819/acid/releases/latest">download the latest release <svg aria-hidden="true"><use href="#external"/></svg></a></p>
+        <h2>Acid for macOS</h2>
+        <p>Apple silicon · macOS 14 or later</p>
+        <div class="downloads">
+          <a class="button primary" href="https://github.com/Ember2819/acid/releases/latest/download/Acid-macOS-arm64.zip" aria-label="Download ZIP for macOS, Apple silicon"><svg aria-hidden="true"><use href="#install-icon"/></svg>Download ZIP</a>
+          <a class="access" href="https://github.com/Ember2819/acid/blob/master/docs/macos.md">Mac guide <svg aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
+        <details>
+          <summary>First launch</summary>
+          <p>Unzip the download, then drag <strong>Acid.app</strong> to Applications. This build is ad hoc signed and hasn’t been notarized by Apple. If macOS blocks it, see <a href="https://support.apple.com/en-us/102445">Apple’s guidance</a>.</p>
+        </details>
       </div>
-      <div class="snippet">
-        <button id="copy-button" aria-label="Copy install commands" title="Copy install commands">
-          <span role="status"></span><svg aria-hidden="true"><use href="#copy"/></svg>
-        </button>
-        <pre><code id="commands"><span>gh release download \
-    -R Ember2819/acid \
-    -p install-desktop.sh -O - | sh</span>
+      <div>
+        <h2>Acid for Linux</h2>
+        <p>x86-64 · glibc 2.39+ · Vulkan · Wayland or X11</p>
+        <div class="downloads">
+          <a class="button primary" href="https://github.com/Ember2819/acid/releases/latest/download/acid-desktop-linux-x86_64.tar.gz" aria-label="Download tar.gz for Linux x86-64"><svg aria-hidden="true"><use href="#install-icon"/></svg>Download tar.gz</a>
+          <a class="access" href="https://github.com/Ember2819/acid/blob/master/docs/guide.md#linux">Linux guide <svg aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
+        <details>
+          <summary>Install from the terminal</summary>
+          <div class="snippet">
+            <button id="copy-button" aria-label="Copy Linux install commands" title="Copy Linux install commands">
+              <span role="status"></span><svg aria-hidden="true"><use href="#copy"/></svg>
+            </button>
+            <pre><code id="commands"><span>curl -fsSL \
+https://github.com/Ember2819/acid/<wbr>releases/latest/download/<wbr>install-desktop.sh | sh</span>
 <span>~/.local/bin/acid</span></code></pre>
+          </div>
+        </details>
       </div>
     </section>
   </main>
 
   <footer>
     <a class="brand" href="#top"><img src="assets/acid.svg?v=melt" alt="" width="26" height="26">Acid</a>
+    <a href="https://github.com/Ember2819/acid/releases/latest">Releases <svg aria-hidden="true"><use href="#external"/></svg></a>
     <a href="#top">Back to top <svg aria-hidden="true"><use href="#up"/></svg></a>
   </footer>
 
