@@ -16,6 +16,7 @@ use std::{
 
 use crate::{
     blueprint::Blueprint,
+    control::{PANE_VARIABLE, PROGRAM_VARIABLE, SOCKET_VARIABLE},
     launch,
     layout::{Id, Layout},
     settings::{Revision, WriteOutcome},
@@ -176,7 +177,11 @@ fn open(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0);
+        .process_group(0)
+        // A program from before this version would pass these on.
+        .env_remove(SOCKET_VARIABLE)
+        .env_remove(PROGRAM_VARIABLE)
+        .env_remove(PANE_VARIABLE);
     if let Some(token) = token {
         cmd.env("XDG_ACTIVATION_TOKEN", token);
     }

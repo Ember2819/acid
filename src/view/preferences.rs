@@ -267,11 +267,17 @@ impl View {
     }
 
     pub(super) fn reveal_preference(&mut self, key: &str) -> bool {
+        if self.menu != Some(Menu::Preferences) {
+            return false;
+        }
         let found = FIELDS.iter().position(|field| field.key() == key);
-        if let (Some(i), Some(original)) = (found, &mut self.preferences) {
+        // An open list covers the sheet, which must not move under it.
+        if let (Some(i), Some(original)) = (found, &mut self.preferences)
+            && original.picker.is_none()
+        {
             self.choice = i;
             original.reveal = true;
-            return original.picker.is_none();
+            return true;
         }
         false
     }

@@ -4,6 +4,7 @@ use super::Exit;
 use anyhow::{Context, Result};
 use std::{
     env, fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -82,8 +83,12 @@ impl Place {
             Ok(text) if text == TEXT.as_bytes() => Ok(State::Current),
             Ok(_) => Ok(State::Different),
             // A link to nowhere is somebody's, and must not be replaced.
-            Err(_) if self.folder.is_symlink() || self.file().is_symlink() => Ok(State::Different),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::Missing),
+            Err(_) if self.linked() => Ok(State::Different),
+            // So is a file where a folder belongs, or the other way around.
+            Err(e) if matches!(e.kind(), ErrorKind::NotADirectory | ErrorKind::IsADirectory) => {
+                Ok(State::Different)
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(State::Missing),
             Err(e) => Err(e).with_context(|| format!("Cannot read {}", self.file().display())),
         }
     }
@@ -98,10 +103,29 @@ impl Place {
         Ok(state)
     }
 
+    fn linked(&self) -> bool {
+        self.folder.is_symlink() || self.file().is_symlink()
+    }
+
     /// Writes through links, so one source can serve several agents.
     pub fn install(&self, force: bool) -> Result<()> {
-        if self.check(force)? == State::Current {
+        let state = self.check(force)?;
+        if state == State::Current {
             return Ok(());
+        }
+        if state == State::Different {
+            // Nothing can be written through these, so make room. A directory
+            // is only removed if it is empty.
+            if dangling(&self.folder) || self.folder.is_file() {
+                fs::remove_file(&self.folder)?;
+            }
+            let file = self.file();
+            if dangling(&file) {
+                fs::remove_file(&file)?;
+            } else if file.is_dir() {
+                fs::remove_dir(&file)
+                    .with_context(|| format!("Cannot replace {}", file.display()))?;
+            }
         }
         fs::create_dir_all(&self.folder)
             .with_context(|| format!("Cannot create {}", self.folder.display()))?;
@@ -109,18 +133,41 @@ impl Place {
     }
 
     /// Leaves behind anything else that is in the folder.
-    pub fn remove(&self, force: bool) -> Result<()> {
-        if self.check(force)? == State::Missing {
-            return Ok(());
+    fn delete(&self) -> Result<()> {
+        let file = self.file();
+        let gone = |result: std::io::Result<()>| match result {
+            // Two agents can share one folder through a link further up.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(()),
+            result => result.with_context(|| format!("Cannot remove {}", file.display())),
+        };
+        if self.folder.is_symlink() || self.folder.is_file() {
+            return gone(fs::remove_file(&self.folder));
         }
-        if self.folder.is_symlink() {
-            fs::remove_file(&self.folder)?;
+        if file.is_dir() && !file.is_symlink() {
+            gone(fs::remove_dir(&file))?;
         } else {
-            fs::remove_file(self.file())?;
-            let _ = fs::remove_dir(&self.folder);
+            gone(fs::remove_file(&file))?;
         }
+        let _ = fs::remove_dir(&self.folder);
         Ok(())
     }
+}
+
+fn dangling(path: &Path) -> bool {
+    path.is_symlink() && !path.exists()
+}
+
+/// Removes the skill from all of these, or from none if one is not ours.
+pub fn remove(places: &[Place], force: bool) -> Result<()> {
+    let mut installed = vec![];
+    for place in places {
+        if place.check(force)? != State::Missing {
+            installed.push(place);
+        }
+    }
+    // Links go first, so that none is left pointing at what was deleted.
+    installed.sort_by_key(|place| !place.linked());
+    installed.into_iter().try_for_each(Place::delete)
 }
 
 #[cfg(test)]
@@ -139,18 +186,65 @@ mod tests {
         fs::create_dir_all(claude.folder.parent().unwrap()).unwrap();
         symlink(&codex.folder, &claude.folder).unwrap();
         fs::write(codex.file(), "my own notes").unwrap();
-        assert!(claude.install(false).is_err() && claude.remove(false).is_err());
+        assert!(
+            claude.install(false).is_err() && remove(std::slice::from_ref(&claude), false).is_err()
+        );
         assert_eq!(fs::read_to_string(codex.file()).unwrap(), "my own notes");
         claude.install(true).unwrap();
         assert!(claude.folder.is_symlink());
         assert_eq!(codex.state().unwrap(), State::Current);
 
-        claude.remove(false).unwrap();
+        remove(std::slice::from_ref(&claude), false).unwrap();
         assert_eq!(claude.state().unwrap(), State::Missing);
         assert_eq!(codex.state().unwrap(), State::Current);
         fs::write(codex.folder.join("mine.txt"), "").unwrap();
-        codex.remove(false).unwrap();
+        remove(std::slice::from_ref(&codex), false).unwrap();
         assert!(!codex.file().exists() && codex.folder.join("mine.txt").exists());
+    }
+
+    #[test]
+    fn shared_copies_are_removed_together_or_not_at_all() {
+        let home = tempfile::tempdir().unwrap();
+        let places = places_in(home.path());
+        let [codex, claude, antigravity] = &places;
+        codex.install(false).unwrap();
+        fs::create_dir_all(claude.folder.parent().unwrap()).unwrap();
+        symlink(&codex.folder, &claude.folder).unwrap();
+        fs::create_dir_all(&antigravity.folder).unwrap();
+        fs::write(antigravity.file(), "my own notes").unwrap();
+        assert!(remove(&places, false).is_err());
+        assert!(codex.file().exists() && claude.folder.is_symlink());
+
+        fs::write(antigravity.file(), TEXT).unwrap();
+        remove(&places, false).unwrap();
+        for place in &places {
+            assert_eq!(place.state().unwrap(), State::Missing);
+            assert!(!place.folder.is_symlink());
+        }
+    }
+
+    #[test]
+    fn force_replaces_broken_links_and_wrong_kinds_of_file() {
+        let home = tempfile::tempdir().unwrap();
+        let [codex, claude, antigravity] = places_in(home.path());
+        for place in [&codex, &claude, &antigravity] {
+            fs::create_dir_all(place.folder.parent().unwrap()).unwrap();
+        }
+        symlink(home.path().join("nowhere"), &codex.folder).unwrap();
+        fs::create_dir(&claude.folder).unwrap();
+        symlink(home.path().join("nowhere/SKILL.md"), claude.file()).unwrap();
+        fs::write(&antigravity.folder, "").unwrap();
+        for place in [codex, claude, antigravity] {
+            assert_eq!(place.state().unwrap(), State::Different);
+            assert!(place.install(false).is_err());
+            place.install(true).unwrap();
+            assert_eq!(place.state().unwrap(), State::Current);
+            fs::remove_file(place.file()).unwrap();
+            fs::create_dir(place.file()).unwrap();
+            assert_eq!(place.state().unwrap(), State::Different);
+            place.install(true).unwrap();
+            assert_eq!(place.state().unwrap(), State::Current);
+        }
     }
 
     #[test]

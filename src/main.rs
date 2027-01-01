@@ -37,6 +37,16 @@ fn main() -> Result<ExitCode> {
     if let Some(command) = cli::command() {
         return Ok(command.run());
     }
+    // Commands above reach the session they run in. A new session gets its own
+    // address, and must not hand its shells an outer one.
+    for name in [
+        control::SOCKET_VARIABLE,
+        control::PROGRAM_VARIABLE,
+        control::PANE_VARIABLE,
+    ] {
+        // SAFETY: no other thread is running yet.
+        unsafe { std::env::remove_var(name) };
+    }
     let Some(opts) = Options::parse()? else {
         return Ok(ExitCode::SUCCESS);
     };

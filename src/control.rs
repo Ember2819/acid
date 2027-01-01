@@ -449,7 +449,15 @@ pub fn request(socket: &Path, call: &Call, timeout: Option<Duration>) -> Result<
     match BufReader::new(&stream).read_line(&mut answer) {
         Ok(0) => bail!("The session closed the connection"),
         Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => bail!("Timed out"),
+        // Either kind can mean that the read timeout passed.
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            bail!("Timed out")
+        }
         Err(e) => return Err(e.into()),
     }
     Ok(match serde_json::from_str(&answer)? {

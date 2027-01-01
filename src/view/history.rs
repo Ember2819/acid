@@ -294,6 +294,12 @@ impl View {
             .collect()
     }
 
+    /// Whether the list of all terminals has a result to choose at this place.
+    pub(super) fn result_listed(&self, i: usize, desk: &Workspace) -> bool {
+        let found = self.history.found.at(i);
+        found.is_some_and(|(id, ..)| desk.terms.contains_key(&id))
+    }
+
     /// Start work after event dispatch. This also handles IME commits, paste,
     /// keyboard repeats and pointer actions that edit the same field.
     pub(super) fn schedule_search(&mut self, cx: &mut Context<Self>) {
@@ -455,7 +461,12 @@ impl View {
         cx.notify();
     }
 
-    fn copy_search(&mut self, id: Id, desk: &mut Workspace, cx: &mut Context<Workspace>) {
+    pub(super) fn copy_search(
+        &mut self,
+        id: Id,
+        desk: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    ) {
         if self.history.pending() {
             self.history.copy = true;
             return;

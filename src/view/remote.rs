@@ -111,6 +111,12 @@ pub fn arrange(
     }
 }
 
+pub fn unzoom(workspace: &Entity<Workspace>, cx: &mut App) {
+    if let Some(main) = workspace.read(cx).main {
+        with(main, cx, |view, _, _, _| view.zoomed = false);
+    }
+}
+
 pub fn zoom(workspace: &Entity<Workspace>, id: Id, on: Option<bool>, cx: &mut App) -> Done<bool> {
     let desk = workspace.read(cx);
     let main = desk.main.ok_or_else(Failure::window)?;
@@ -159,7 +165,9 @@ pub fn action(
     let floating = pane
         .and_then(|id| desk.detached.get(&id).copied())
         .filter(|_| {
-            !controls::main_only(action) && !matches!(action, Action::Dock | Action::PopOut)
+            // Docking is asked of the main window, unless there is none to ask.
+            let docks = matches!(action, Action::Dock | Action::PopOut);
+            !controls::main_only(action) && (desk.main.is_none() || !docks)
         });
     let window = floating.or(desk.main).ok_or_else(Failure::window)?;
     with(window, cx, |view, desk, w, cx| {
@@ -170,20 +178,38 @@ pub fn action(
         if view.menu == Some(Menu::Preferences) {
             view.finish_preferences(false, desk, cx);
         }
+        let started = Instant::now();
+        let done = |view: &View| {
+            let toast = view.toast.as_ref().filter(|(_, at)| *at >= started);
+            Ok(json!({
+                "menu": view.menu.map(Menu::name),
+                "message": toast.map(|(text, _)| text),
+            }))
+        };
+        // The find bar copies the match it shows, as its own shortcut does.
+        if let Some(Menu::Find(found)) = view.menu
+            && action == Action::Copy
+            && pane.is_none_or(|id| id == found)
+        {
+            view.copy_search(found, desk, cx);
+            return done(view);
+        }
+        // Close an open menu properly. The filter of the overview stays, as it
+        // does for a shortcut.
+        if view.menu.is_some() && !view.filtering() {
+            view.hide_menu(desk);
+        }
         if let Some(id) = pane.filter(|_| floating.is_none()) {
             view.select_pane(id, desk);
         }
-        let before = desk.alert.clone();
-        let started = Instant::now();
+        // Whatever is reported now is about this action, even if it repeats.
+        let before = desk.alert.take();
         view.invoke(action, w, desk, cx);
-        if let Some(problem) = desk.alert.clone().filter(|_| desk.alert != before) {
-            return Err(Failure::new(Code::Failed, problem));
+        if let Some(problem) = &desk.alert {
+            return Err(Failure::new(Code::Failed, problem.clone()));
         }
-        let toast = view.toast.as_ref().filter(|(_, at)| *at >= started);
-        Ok(json!({
-            "menu": view.menu.map(Menu::name),
-            "message": toast.map(|(text, _)| text),
-        }))
+        desk.alert = before;
+        done(view)
     })
     .unwrap_or_else(|| Err(Failure::window()))
 }
@@ -205,10 +231,12 @@ pub fn summary(workspace: &Entity<Workspace>, cx: &App) -> Value {
 }
 
 /// Performs a gesture and describes the window once it has come to rest.
+/// Stops before the next input if `abandoned`.
 pub async fn gesture(
     workspace: &Entity<Workspace>,
     window: Option<String>,
     gesture: Gesture,
+    abandoned: &dyn Fn() -> bool,
     cx: &mut AsyncApp,
 ) -> Done {
     let window = cx.update(|cx| {
@@ -222,7 +250,7 @@ pub async fn gesture(
             .copied()
             .ok_or_else(|| Failure::missing(format!("Pane {id} is not in a floating window")))
     })?;
-    let hand = Hand(window);
+    let hand = Hand { window, abandoned };
     hand.settle(false, cx).await?;
     let modifiers = |names: &[String]| {
         keys::modifiers(names).map_err(|e| Failure::new(Code::Usage, e.to_string()))
@@ -248,8 +276,14 @@ pub async fn gesture(
                 Button::Right => MouseButton::Right,
             };
             for click in 1..=count {
-                hand.press(at, button, click, modifiers, cx)?;
-                hand.release(at, button, click, modifiers, cx)?;
+                if let Err(failure) = hand.press(at, button, click, modifiers, cx) {
+                    // An earlier click of these may have closed the window.
+                    if click == 1 {
+                        return Err(failure);
+                    }
+                    break;
+                }
+                hand.release(at, button, click, modifiers, cx);
             }
         }
         Gesture::Hover {
@@ -258,6 +292,7 @@ pub async fn gesture(
         } => {
             let modifiers = modifiers(&names)?;
             let at = hand.locate(&target, cx).await?;
+            hand.look(cx, |view, _| view.rearm_hover())?;
             hand.hover(at, modifiers, cx)?;
             hovering = true;
         }
@@ -274,8 +309,16 @@ pub async fn gesture(
                 let lean = if (*b, *a) <= (*d, *c) { 0.3 } else { -0.3 };
                 (*left, *right) = (-lean, lean);
             }
-            let end = hand.place(to, last, cx).await?;
             let start = hand.place(from, first, cx).await?;
+            let end = hand.place(to, last, cx).await?;
+            // Bringing the far end into view can scroll the near one away.
+            let kept = hand.look(cx, |view, desk| view.shown(from, first, desk))?;
+            if kept != Some(start) {
+                return Err(Failure::new(
+                    Code::Failed,
+                    format!("{from:?} and {to:?} cannot both be in view at once"),
+                ));
+            }
             hand.hover(start, modifiers, cx)?;
             hand.press(start, MouseButton::Left, 1, modifiers, cx)?;
             for step in 1..=4 {
@@ -294,7 +337,7 @@ pub async fn gesture(
                 )?;
                 cx.background_executor().timer(FRAME).await;
             }
-            hand.release(end, MouseButton::Left, 1, modifiers, cx)?;
+            hand.release(end, MouseButton::Left, 1, modifiers, cx);
         }
         Gesture::Scroll {
             target,
@@ -307,20 +350,31 @@ pub async fn gesture(
             }
             let at = hand.locate(&target, cx).await?;
             hand.hover(at, modifiers, cx)?;
-            hand.input(
-                PlatformInput::Scroll(ScrollEvent {
-                    position: point(px(at.0), px(at.1)),
-                    delta: ScrollDelta::Lines(point(0., -lines)),
-                    modifiers,
-                    touch_phase: TouchPhase::Moved,
-                    source: Default::default(),
-                }),
-                cx,
-            )?;
+            // The window takes only so much from one turn of the wheel.
+            let most = controls::WHEEL_LINES as f32;
+            let mut left = lines;
+            loop {
+                let step = left.clamp(-most, most);
+                hand.wanted()?;
+                hand.input(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(at.0), px(at.1)),
+                        delta: ScrollDelta::Lines(point(0., -step)),
+                        modifiers,
+                        touch_phase: TouchPhase::Moved,
+                        source: Default::default(),
+                    }),
+                    cx,
+                )?;
+                left -= step;
+                if left == 0. {
+                    break;
+                }
+            }
         }
         Gesture::Drop { target, files } => {
             let at = hand.locate(&target, cx).await?;
-            hand.drop_files(at, files, cx)?;
+            hand.drop_files(workspace, at, files, cx)?;
         }
         Gesture::Keys(names) => {
             let pressed = names
@@ -328,22 +382,41 @@ pub async fn gesture(
                 .map(|name| keys::parse(name))
                 .collect::<Result<Vec<_>>>()
                 .map_err(|e| Failure::new(Code::Usage, e.to_string()))?;
-            for key in pressed {
+            let count = pressed.len();
+            for (i, key) in pressed.into_iter().enumerate() {
                 hand.key(key, cx)?;
-                hand.settle(false, cx).await?;
+                if let Err(failure) = hand.settle(false, cx).await {
+                    // Closing the window with the last key is what was asked for.
+                    if i + 1 < count {
+                        return Err(failure);
+                    }
+                }
             }
         }
         Gesture::Type(text) => {
             hand.look(cx, |view, desk| {
                 let id = view.selected(desk);
-                if view.takes_text() || view.menu.is_none() && desk.managed_member(id).is_some() {
+                let refuse = |why: String| Err(Failure::new(Code::Failed, why));
+                if view.input_paused(desk) {
+                    return refuse("Typing is paused. Resume with: multi-term ui key escape".into());
+                }
+                if view.takes_text() {
                     return Ok(());
                 }
-                Err(Failure::new(
-                    Code::Failed,
-                    format!(
-                        "No text field is open. To type in a terminal, use: multi-term send -p {id}"
-                    ),
+                // A managed agent takes typing into its own composer.
+                if view.menu.is_none() && desk.managed_member(id).is_some() {
+                    if desk.terms.get(&id).is_some_and(|t| t.copy_status().is_some()) {
+                        return refuse(format!(
+                            "Pane {id} is in copy mode. Leave it with: multi-term do copy-mode -p {id}"
+                        ));
+                    }
+                    if view.single.is_none() && desk.detached.contains_key(&id) {
+                        return refuse(format!("Pane {id} is in its own window. Add -w {id}"));
+                    }
+                    return Ok(());
+                }
+                refuse(format!(
+                    "No text field is open. To type in a terminal, use: multi-term send -p {id}"
                 ))
             })??;
             hand.key(keys::text(&text), cx)?;
@@ -357,7 +430,11 @@ pub async fn gesture(
 }
 
 /// A pointer and keyboard for one window.
-struct Hand(AnyWindowHandle);
+struct Hand<'a> {
+    window: AnyWindowHandle,
+    /// Whether the caller has stopped waiting.
+    abandoned: &'a dyn Fn() -> bool,
+}
 
 type Place = (f32, f32);
 
@@ -365,21 +442,35 @@ fn closed() -> Failure {
     Failure::new(Code::NoWindow, "The window has closed")
 }
 
-impl Hand {
+impl Hand<'_> {
+    /// Nothing more is done for a caller who has left.
+    fn wanted(&self) -> Done<()> {
+        if (self.abandoned)() {
+            return Err(Failure::new(Code::Failed, "The caller has left"));
+        }
+        Ok(())
+    }
+
+    /// Fails once the window is closed or about to be.
     fn look<R>(
         &self,
         cx: &mut AsyncApp,
         read: impl FnOnce(&mut View, &mut Workspace) -> R,
     ) -> Done<R> {
-        cx.update(|cx| with(self.0, cx, |view, desk, _, _| read(view, desk)))
-            .ok_or_else(closed)
+        cx.update(|cx| {
+            with(self.window, cx, |view, desk, _, _| {
+                (!view.ended(desk)).then(|| read(view, desk))
+            })
+        })
+        .flatten()
+        .ok_or_else(closed)
     }
 
     /// Lay out the current state without waiting for the compositor, which
     /// sends no frames to a window on a hidden workspace.
     fn draw(&self, cx: &mut AsyncApp) -> Done<()> {
         cx.update(|cx| {
-            self.0.update(cx, |_, w, cx| {
+            self.window.update(cx, |_, w, cx| {
                 w.draw(cx).clear(cx);
                 // This frame was not presented. Let the next real one be.
                 w.refresh();
@@ -391,6 +482,7 @@ impl Hand {
     async fn settle(&self, hovering: bool, cx: &mut AsyncApp) -> Done<()> {
         let end = Instant::now() + SETTLE + Duration::from_millis(if hovering { 5000 } else { 0 });
         loop {
+            self.wanted()?;
             self.draw(cx)?;
             if !self.look(cx, |view, _| view.changing(hovering))? || Instant::now() > end {
                 return Ok(());
@@ -401,7 +493,7 @@ impl Hand {
 
     fn input(&self, event: PlatformInput, cx: &mut AsyncApp) -> Done<()> {
         cx.update(|cx| {
-            self.0.update(cx, |_, w, cx| {
+            self.window.update(cx, |_, w, cx| {
                 w.dispatch_event(event, cx);
             })
         })
@@ -412,6 +504,7 @@ impl Hand {
     }
 
     fn hover(&self, at: Place, modifiers: Modifiers, cx: &mut AsyncApp) -> Done<()> {
+        self.wanted()?;
         self.input(
             PlatformInput::MouseMove(MouseMoveEvent {
                 position: point(px(at.0), px(at.1)),
@@ -430,6 +523,7 @@ impl Hand {
         modifiers: Modifiers,
         cx: &mut AsyncApp,
     ) -> Done<()> {
+        self.wanted()?;
         self.input(
             PlatformInput::MouseDown(MouseDownEvent {
                 button,
@@ -449,8 +543,9 @@ impl Hand {
         click_count: usize,
         modifiers: Modifiers,
         cx: &mut AsyncApp,
-    ) -> Done<()> {
-        let result = self.input(
+    ) {
+        // Always follows its press, which may have closed the window.
+        let _ = self.input(
             PlatformInput::MouseUp(MouseUpEvent {
                 button,
                 position: point(px(at.0), px(at.1)),
@@ -459,11 +554,10 @@ impl Hand {
             }),
             cx,
         );
-        // The press may have closed the window already.
-        if click_count == 1 { Ok(()) } else { result }
     }
 
     fn key(&self, keystroke: Keystroke, cx: &mut AsyncApp) -> Done<()> {
+        self.wanted()?;
         self.input(
             PlatformInput::KeyDown(KeyDownEvent {
                 keystroke: keystroke.clone(),
@@ -476,18 +570,27 @@ impl Hand {
         Ok(())
     }
 
-    fn drop_files(&self, at: Place, files: Vec<PathBuf>, cx: &mut AsyncApp) -> Done<()> {
+    fn drop_files(
+        &self,
+        workspace: &Entity<Workspace>,
+        at: Place,
+        files: Vec<PathBuf>,
+        cx: &mut AsyncApp,
+    ) -> Done<()> {
+        self.wanted()?;
         let position = point(px(at.0), px(at.1));
         let paths = gpui::ExternalPaths(files.into_iter().collect());
-        self.look(cx, |_, desk| desk.remote.files = Some(paths.clone()))?;
-        for event in [
+        workspace.update(cx, |desk, _| desk.remote.files = Some(paths.clone()));
+        let sent = [
             FileDropEvent::Entered { position, paths },
             FileDropEvent::Pending { position },
             FileDropEvent::Submit { position },
-        ] {
-            self.input(PlatformInput::FileDrop(event), cx)?;
-        }
-        let ignored = self.look(cx, |_, desk| desk.remote.files.take().is_some())?;
+        ]
+        .into_iter()
+        .try_for_each(|event| self.input(PlatformInput::FileDrop(event), cx));
+        // Left behind, these would be pasted by the next real drop.
+        let ignored = workspace.update(cx, |desk, _| desk.remote.files.take().is_some());
+        sent?;
         if ignored {
             return Err(Failure::new(Code::Failed, "Files cannot be dropped there"));
         }
@@ -523,6 +626,9 @@ impl Hand {
         for parent in parents(name) {
             let over = self.look(cx, |view, desk| view.find(&parent, Spot::Any, desk))?;
             let Some(over) = over else { continue };
+            if name.starts_with("preview:") {
+                self.look(cx, |view, _| view.rearm_hover())?;
+            }
             self.hover(over, Modifiers::default(), cx)?;
             self.settle(name.starts_with("preview:"), cx).await?;
             if let Some(place) = self.look(cx, |view, desk| view.find(name, spot, desk))? {
@@ -599,7 +705,10 @@ impl Spot {
             "center" => Some(Self::Part(0.5, 0.5)),
             _ if name.is_empty() => pair(',')
                 .and_then(|(x, y)| Some(Self::Pixel(x.parse().ok()?, y.parse().ok()?)))
-                .filter(|p| matches!(p, Self::Pixel(x, y) if *x >= 0. && *y >= 0.)),
+                .filter(|p| {
+                    matches!(p, Self::Pixel(x, y)
+                        if x.is_finite() && y.is_finite() && *x >= 0. && *y >= 0.)
+                }),
             _ => pair(':')
                 .and_then(|(x, y)| Some(Self::Cell(x.parse().ok()?, y.parse().ok()?, 0.)))
                 .or_else(|| {
@@ -692,6 +801,20 @@ impl View {
         self.change_tab(id, desk);
     }
 
+    /// Whether this window has lost what it shows, or the session all of it.
+    fn ended(&self, desk: &Workspace) -> bool {
+        desk.terms.is_empty() || self.single.is_some_and(|id| !desk.terms.contains_key(&id))
+    }
+
+    /// Dismissing a preview leaves its tab hovered, and hovering that tab again
+    /// would change nothing. Forget it, so that the preview can come back.
+    fn rearm_hover(&mut self) {
+        if !self.strip && self.hover_timer.is_none() {
+            self.hover = None;
+            self.last_press = None;
+        }
+    }
+
     fn changing(&self, hovering: bool) -> bool {
         self.motion.running
             || self.glide.is_some()
@@ -699,6 +822,7 @@ impl View {
             || self.saving.is_some()
             || self.restoring.is_some()
             || self.catalog.pending.is_some()
+            || self.menu == Some(Menu::Layouts) && self.catalog.preview.loading()
             || self.history.busy()
             || self.loading_themes()
             || hovering && self.hover_timer.is_some() && !self.hover_ready
@@ -879,6 +1003,8 @@ impl View {
             Target::Pane(id) | Target::Thumbnail(id) => self.selected(desk) == id,
             Target::Agent(hit) => self.agent_selected(hit),
             Target::Regex => self.history.uses_regex(),
+            // Its rows leave out matches, so they are not in step with the items.
+            Target::MenuItem(i) if self.menu == Some(Menu::History) => i == self.choice,
             Target::MenuItem(i) | Target::Option(i) => rows.get(i).is_some_and(|row| row.selected),
             _ => false,
         }
@@ -888,6 +1014,10 @@ impl View {
     /// drawn over it.
     fn point_on(&self, target: Target, bounds: Rect) -> Option<Place> {
         let area = bounds.intersect(self.size);
+        // Touching the far edge of the window is not being in it.
+        if area.w <= 0. || area.h <= 0. {
+            return None;
+        }
         let parts = [0.5, 0.3, 0.7, 0.12, 0.88, 0.02, 0.98];
         parts
             .iter()
@@ -939,6 +1069,17 @@ impl View {
             .and_then(|(target, bounds, center)| self.spot(target, bounds, center, spot))
     }
 
+    /// Where a name or point is now, without scrolling or hovering for it.
+    fn shown(&mut self, name: &str, spot: Spot, desk: &Workspace) -> Option<Place> {
+        if let (true, Spot::Pixel(x, y)) = (name.is_empty(), spot) {
+            return Some((x, y));
+        }
+        self.find(name, spot, desk).or_else(|| {
+            let named = self.find_label(name, spot, desk);
+            named.first().copied().filter(|_| named.len() == 1)
+        })
+    }
+
     fn find_label(&mut self, name: &str, spot: Spot, desk: &Workspace) -> Vec<Place> {
         let rows = self.rows(desk);
         let wanted = name.to_lowercase();
@@ -978,6 +1119,13 @@ impl View {
                 self.tab_offset = self.max_offset * i as f32 / last.max(1) as f32;
                 self.reveal_tab = false;
                 true
+            }
+            ("item", Some(i)) if self.menu == Some(Menu::History) => {
+                let listed = self.result_listed(i, desk);
+                if listed {
+                    self.choice = i;
+                }
+                listed
             }
             ("item" | "shortcut", Some(i)) if self.menu.is_some() => {
                 let count = self.rows(desk).len();
@@ -1078,6 +1226,9 @@ impl View {
             .toast
             .as_ref()
             .filter(|(_, at)| at.elapsed() < Duration::from_millis(1450));
+        // A window without focus has yet to show the hold, and drops input all
+        // the same.
+        let hold = self.hold.or(desk.interrupted.then_some(Hold::Ended));
         json!({
             "window": self.single.map_or(json!("main"), |id| json!(id)),
             "width": self.size.w.round() as i32,
@@ -1090,7 +1241,7 @@ impl View {
             "toast": toast.map(|(text, _)| text),
             "alert": desk.message(),
             // Typing goes nowhere until Escape or a click.
-            "paused": self.hold.map(|hold| hold.message(desk.message()).0),
+            "paused": hold.map(|hold| hold.message(desk.message()).0),
             "elements": elements,
         })
     }
@@ -1138,6 +1289,8 @@ mod tests {
         assert_eq!(parse("me@host"), ("me@host", Spot::Any));
         assert_eq!(parse("pane:5@2,2"), ("pane:5@2,2", Spot::Any));
         assert_eq!(parse("pane:5@0:3"), ("pane:5@0:3", Spot::Any));
+        assert_eq!(parse("@inf,0"), ("@inf,0", Spot::Any));
+        assert_eq!(parse("@0,inf"), ("@0,inf", Spot::Any));
     }
 
     #[test]

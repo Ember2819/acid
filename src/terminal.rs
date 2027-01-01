@@ -329,8 +329,22 @@ impl SearchSource {
 
     /// The history and the screen, without the breaks of wrapped lines.
     pub fn text(&self) -> String {
-        let term = self.term.lock();
-        TextIndex::plain(term.grid(), term.topmost_line(), false)
+        self.plain(true, false)
+    }
+
+    /// The live screen as text, even while the user looks at the scrollback.
+    /// The terminal is locked only to copy it.
+    pub fn plain(&self, history: bool, rows: bool) -> String {
+        let index = {
+            let term = self.term.lock();
+            let top = if history {
+                term.topmost_line()
+            } else {
+                Line(0)
+            };
+            TextIndex::capture_from(term.grid(), top)
+        };
+        index.into_plain(rows)
     }
 }
 
@@ -647,6 +661,13 @@ impl Terminal {
         let snapshot = Arc::new(screen);
         self.cache = Some(snapshot.clone());
         snapshot
+    }
+
+    /// The screen as it is now. Without a window nothing reports output, so
+    /// the kept snapshot can be old.
+    pub fn current_screen(&mut self) -> Arc<Screen> {
+        self.cache = None;
+        self.screen()
     }
 
     pub fn copy_status(&self) -> Option<Status> {
@@ -1173,17 +1194,6 @@ impl Terminal {
 
     pub fn command_status(&self) -> alacritty_terminal::term::CommandStatus {
         self.term.lock().command_status()
-    }
-
-    /// The live screen as text, even while the user looks at the scrollback.
-    pub fn text(&self, history: bool, rows: bool) -> String {
-        let term = self.term.lock();
-        let top = if history {
-            term.topmost_line()
-        } else {
-            Line(0)
-        };
-        TextIndex::plain(term.grid(), top, rows)
     }
 
     /// Whether the foreground program reads keys one at a time, as line editors

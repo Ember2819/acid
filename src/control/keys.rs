@@ -1,6 +1,10 @@
 //! Key names as people write them: `ctrl+c`, `enter`, `alt+left`, `?`.
+use crate::input::{lower, upper};
 use anyhow::{Result, bail, ensure};
 use gpui::{Keystroke, Modifiers};
+
+/// What shift types on a US layout, other than letters.
+const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
 
 /// Reads modifiers from the front, so `ctrl++` and `ctrl+-` still name a key.
 /// `ctrl-c`, as in keys.toml, works too.
@@ -17,26 +21,23 @@ pub fn parse(text: &str) -> Result<Keystroke> {
     let mut letters = rest.chars();
     if let (Some(c), None) = (letters.next(), letters.next()) {
         ensure!(!c.is_control(), "{text:?} is not a key");
-        // Linux reports a shifted letter in lower case with shift, and any
-        // other shifted key as the symbol alone.
+        // Linux reports a shifted letter in lower case with shift, and a
+        // symbol that needs shift as the symbol alone.
         modifiers.shift |= c.is_uppercase();
-        let key: String = c.to_lowercase().collect();
+        if c == ' ' {
+            return Ok(space(modifiers));
+        }
+        // A key is named by one character, even if its lower case takes two.
+        let key = lower(c);
         let types = !(modifiers.control || modifiers.alt || modifiers.platform);
-        let typed = if modifiers.shift {
-            c.to_uppercase().collect()
-        } else {
-            key.clone()
-        };
-        if !c.is_alphabetic() {
+        let typed = if modifiers.shift { upper(c) } else { key };
+        if SHIFTED.contains(c) {
             modifiers.shift = false;
         }
-        return Ok(match c {
-            ' ' => space(modifiers),
-            _ => Keystroke {
-                modifiers,
-                key,
-                key_char: types.then_some(typed),
-            },
+        return Ok(Keystroke {
+            modifiers,
+            key: key.into(),
+            key_char: types.then(|| typed.into()),
         });
     }
     let name = rest.to_ascii_lowercase();
@@ -143,6 +144,11 @@ mod tests {
         assert_eq!(key("Return"), is("", "enter", ""));
         assert_eq!(key("alt+PgUp"), is("a", "pageup", ""));
         assert_eq!(key("f12"), is("", "f12", ""));
+        // Shift stays with keys it does not turn into another character.
+        assert_eq!(key("ctrl+shift+1"), is("cs", "1", ""));
+        assert_eq!(key("shift+ "), is("s", "space", " "));
+        assert_eq!(key("shift+?"), is("", "?", "?"));
+        assert_eq!(key("ctrl+\u{130}"), is("cs", "\u{130}", ""));
         for bad in ["", "ctrl+", "hello", "f36", "enter+c", "ctrl+hello"] {
             assert!(parse(bad).is_err(), "{bad}");
         }

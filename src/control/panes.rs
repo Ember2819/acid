@@ -6,10 +6,10 @@ use crate::{
     activity::Mark,
     agents::{Provider, Setup, Start},
     blueprint::Blueprint,
-    input::{encode_paste, key_event},
+    input::{clean_paste, encode_paste, key_event},
     layout::{Id, neighbor},
     settings::WriteOutcome,
-    terminal::clean_label,
+    terminal::{SearchSource, clean_label},
     text_index::{Query, Syntax},
     view::remote as window,
     workspace::{Workspace, exit_code},
@@ -25,6 +25,8 @@ use std::{
 
 /// A client asks for an exit status soon after it launched a program.
 const REMEMBERED: usize = 256;
+/// Far more lines than any scrollback holds.
+const MOST_LINES: i32 = 1_000_000;
 /// Programs such as Codex take a Return that follows text too closely for a
 /// part of a paste.
 const RETURN_DELAY: Duration = Duration::from_millis(150);
@@ -41,6 +43,9 @@ pub struct Remote {
     ended: VecDeque<(Id, Option<i32>)>,
     waiting: Vec<(Id, Responder)>,
     replies: Replies,
+    /// Closed when the session ends, so that new callers hear of it at once.
+    requests: Option<async_channel::Receiver<Request>>,
+    gestures: Option<async_channel::Sender<Pointing>>,
     /// What a drop made through the socket carries. The compositor holds the
     /// files of a real one.
     pub files: Option<gpui::ExternalPaths>,
@@ -58,8 +63,9 @@ impl Remote {
     /// A pane can close long after its program has exited.
     pub fn closed(&mut self, id: Id) {
         self.launched.remove(&id);
-        if self.status(id).is_none() {
-            self.finished(id, None);
+        match self.status(id) {
+            None => self.finished(id, None),
+            Some(status) => self.wake(id, status),
         }
     }
 
@@ -68,9 +74,23 @@ impl Remote {
             self.ended.pop_front();
         }
         self.ended.push_back((id, status));
+        self.wake(id, status);
+    }
+
+    fn wake(&mut self, id: Id, status: Option<i32>) {
         for (_, caller) in self.waiting.extract_if(.., |(pane, _)| *pane == id) {
             caller.send(Ok(ending(id, status)));
         }
+        self.prune();
+    }
+
+    fn wait_for(&mut self, id: Id, caller: Responder) {
+        // A script that times out again and again must not leave a trail.
+        self.prune();
+        self.waiting.push((id, caller));
+    }
+
+    fn prune(&mut self) {
         self.waiting.retain(|(_, caller)| !caller.abandoned());
     }
 
@@ -84,6 +104,9 @@ impl Remote {
 
     /// The session is ending. Every pane ends with it.
     pub fn finish(&mut self) -> Replies {
+        if let Some(requests) = &self.requests {
+            requests.close();
+        }
         for (id, caller) in self.waiting.drain(..) {
             caller.send(Ok(ending(id, None)));
         }
@@ -98,13 +121,34 @@ fn ending(id: Id, status: Option<i32>) -> Value {
 
 type Done<T = Value> = std::result::Result<T, Failure>;
 
+/// A `ui` request waiting for its turn.
+type Pointing = (Option<String>, Gesture, Responder);
+
 pub fn listen(
     workspace: Entity<Workspace>,
     requests: async_channel::Receiver<Request>,
     replies: Replies,
     cx: &mut App,
 ) {
-    workspace.update(cx, |desk, _| desk.remote.replies = replies);
+    let (gestures, queue) = async_channel::unbounded::<Pointing>();
+    workspace.update(cx, |desk, _| {
+        desk.remote.replies = replies;
+        desk.remote.requests = Some(requests.clone());
+        desk.remote.gestures = Some(gestures);
+    });
+    let desk = workspace.clone();
+    // One at a time, in the order they came. Two pointers at once would tangle
+    // each other's drags, menus and focus.
+    cx.spawn(async move |cx| {
+        while let Ok((window, gesture, caller)) = queue.recv().await {
+            if !caller.abandoned() {
+                let gone = caller.abandonment();
+                let reply = window::gesture(&desk, window, gesture, &gone, cx).await;
+                caller.send(reply);
+            }
+        }
+    })
+    .detach();
     cx.spawn(async move |cx| {
         while let Ok((call, caller)) = requests.recv().await {
             cx.update(|cx| answer(&workspace, call, caller, cx));
@@ -114,6 +158,11 @@ pub fn listen(
 }
 
 fn answer(workspace: &Entity<Workspace>, call: Call, caller: Responder, cx: &mut App) {
+    // The last pane has closed and the event loop is about to stop. There is
+    // nothing left to look at or act on.
+    if workspace.read(cx).terms.is_empty() {
+        return caller.send(Err(Failure::new(Code::Failed, "The session is ending")));
+    }
     let desk = workspace.clone();
     /// Requests that take time must not hold up the ones behind them.
     macro_rules! later {
@@ -126,15 +175,15 @@ fn answer(workspace: &Entity<Workspace>, call: Call, caller: Responder, cx: &mut
         Call::New(new) => {
             let wait = new.wait;
             match open(workspace, new, cx) {
-                Ok(id) if wait => {
-                    workspace.update(cx, |desk, _| desk.remote.waiting.push((id, caller)))
-                }
+                Ok(id) if wait => workspace.update(cx, |desk, _| desk.remote.wait_for(id, caller)),
                 result => caller.send(result.map(|id| placed(desk.read(cx), id))),
             }
         }
         Call::Wait { pane, until } => wait(workspace, &pane, until, caller, cx),
         Call::Ui { window, gesture } => {
-            later!(async |cx: &mut AsyncApp| window::gesture(&desk, window, gesture, cx).await)
+            if let Some(queue) = &workspace.read(cx).remote.gestures {
+                let _ = queue.try_send((window, gesture, caller));
+            }
         }
         Call::Show => later!(async |cx: &mut AsyncApp| show(&desk, cx).await),
         Call::Send { pane, text, enter } => {
@@ -146,8 +195,9 @@ fn answer(workspace: &Entity<Workspace>, call: Call, caller: Responder, cx: &mut
             regex,
             limit,
         } => {
+            let gone = caller.abandonment();
             later!(async |cx: &mut AsyncApp| {
-                find(&desk, pane.as_deref(), &pattern, regex, limit, cx).await
+                find(&desk, pane.as_deref(), &pattern, regex, limit, gone, cx).await
             })
         }
         Call::SaveLayout { name, replace } => {
@@ -161,7 +211,23 @@ fn answer(workspace: &Entity<Workspace>, call: Call, caller: Responder, cx: &mut
             history,
             lines,
             wrapped,
-        } => caller.send(capture(desk.read(cx), &pane, history, lines, wrapped)),
+        } => {
+            let desk = desk.read(cx);
+            match self::pane(desk, &pane) {
+                Ok(id) => {
+                    // Scrollback can be long. Only copying it needs the
+                    // terminal, and none of it needs the UI thread.
+                    let source = desk.terms[&id].search_source();
+                    cx.background_executor()
+                        .spawn(async move {
+                            let text = capture(&source, history, lines, wrapped);
+                            caller.send(Ok(json!({ "pane": id, "text": text })))
+                        })
+                        .detach();
+                }
+                Err(failure) => caller.send(Err(failure)),
+            }
+        }
         Call::Kill { force } => {
             let blocked = workspace
                 .read(cx)
@@ -184,7 +250,17 @@ fn answer(workspace: &Entity<Workspace>, call: Call, caller: Responder, cx: &mut
 fn now(workspace: &Entity<Workspace>, call: Call, cx: &mut App) -> Done {
     let find = |name: &str, cx: &App| pane(workspace.read(cx), name);
     match call {
-        Call::Session => Ok(session(workspace, cx)),
+        Call::Session => {
+            // Without a window, nothing else follows the terminals.
+            workspace.update(cx, |desk, _| {
+                if desk.main.is_none() {
+                    for term in desk.terms.values_mut() {
+                        term.refresh_process();
+                    }
+                }
+            });
+            Ok(session(workspace, cx))
+        }
         Call::Status { pane } => status(workspace, find(&pane, cx)?, cx),
         Call::Detach => {
             window::detach(workspace, cx)?;
@@ -238,7 +314,7 @@ fn now(workspace: &Entity<Workspace>, call: Call, cx: &mut App) -> Done {
             let id = find(&pane, cx)?;
             workspace.update(cx, |desk, _| {
                 let mode = writable(desk, id)?;
-                let bytes = encode_paste(text, mode);
+                let bytes = encode_paste(clean_paste(text), mode);
                 desk.terms.get_mut(&id).unwrap().input(bytes);
                 Ok(Value::Null)
             })
@@ -310,7 +386,8 @@ fn now(workspace: &Entity<Workspace>, call: Call, cx: &mut App) -> Done {
                 ScrollTo::Bottom => Scroll::Bottom,
                 ScrollTo::PageUp => Scroll::PageUp,
                 ScrollTo::PageDown => Scroll::PageDown,
-                ScrollTo::Lines(n) => Scroll::Delta(n),
+                // The terminal adds this to its offset without looking for overflow.
+                ScrollTo::Lines(n) => Scroll::Delta(n.clamp(-MOST_LINES, MOST_LINES)),
             };
             workspace.update(cx, |desk, _| {
                 let term = desk.terms.get_mut(&id).unwrap();
@@ -444,7 +521,8 @@ fn now(workspace: &Entity<Workspace>, call: Call, cx: &mut App) -> Done {
 /// or `focused`.
 pub fn pane(desk: &Workspace, name: &str) -> Done<Id> {
     let name = name.trim();
-    if name == "focused" {
+    // Queued work can ask after the last pane, and its tab, have gone.
+    if name == "focused" && !desk.layout.tabs.is_empty() {
         return Ok(desk.layout.focused());
     }
     let missing = || {
@@ -647,6 +725,8 @@ fn session(workspace: &Entity<Workspace>, cx: &App) -> Value {
 
 fn status(workspace: &Entity<Workspace>, id: Id, cx: &mut App) -> Done {
     workspace.update(cx, |desk, _| {
+        // Timers that follow these stop while there is no window.
+        desk.terms.get_mut(&id).unwrap().refresh_process();
         let mut info = describe(desk, id);
         info["tab"] = json!(desk.layout.tab_for(id).map(|index| index + 1));
         info["busy"] = json!(desk.busy(id) || desk.terms[&id].starting_cli());
@@ -674,7 +754,7 @@ fn status(workspace: &Entity<Workspace>, id: Id, cx: &mut App) -> Done {
         };
         info["copy_mode"] = json!(term.copy_status().is_some());
         info["paste_error"] = json!(term.paste_error);
-        let screen = term.screen();
+        let screen = term.current_screen();
         info["full_screen"] = json!(screen.alternate);
         info["cursor"] = json!({ "column": screen.cursor.0 + 1, "row": screen.cursor.1 + 1 });
         info["scroll"] = json!({ "offset": screen.offset, "history": screen.history });
@@ -686,7 +766,8 @@ impl Workspace {
     fn busy_panes(&self, panes: &[Id]) -> Vec<(Id, String)> {
         panes
             .iter()
-            .filter(|&&id| self.busy(id))
+            // An agent's command may not have been typed yet.
+            .filter(|&&id| self.busy(id) || self.terms[&id].starting_cli())
             .map(|&id| (id, self.caption(id).title))
             .collect()
     }
@@ -791,6 +872,10 @@ fn open(workspace: &Entity<Workspace>, new: NewPane, cx: &mut App) -> Done<Id> {
     })?;
     if new.focus {
         window::focus(workspace, id, cx);
+        // As after splitting by hand, the new pane must be in sight.
+        if matches!(new.place, Place::Split { .. }) {
+            window::unzoom(workspace, cx);
+        }
     }
     Ok(id)
 }
@@ -878,15 +963,8 @@ async fn send(
     Ok(Value::Null)
 }
 
-fn capture(
-    desk: &Workspace,
-    name: &str,
-    history: bool,
-    lines: Option<usize>,
-    wrapped: bool,
-) -> Done {
-    let id = pane(desk, name)?;
-    let mut text = desk.terms[&id].text(history || lines.is_some(), wrapped);
+fn capture(source: &SearchSource, history: bool, lines: Option<usize>, wrapped: bool) -> String {
+    let mut text = source.plain(history || lines.is_some(), wrapped);
     if let Some(count) = lines {
         let start = text
             .rmatch_indices('\n')
@@ -894,7 +972,7 @@ fn capture(
             .map_or(0, |(at, _)| at + 1);
         text.drain(..if count == 0 { text.len() } else { start });
     }
-    Ok(json!({ "pane": id, "text": text }))
+    text
 }
 
 fn select(desk: &mut Workspace, id: Id, what: Option<Select>) -> Done {
@@ -951,6 +1029,7 @@ async fn find(
     pattern: &str,
     regex: bool,
     limit: usize,
+    abandoned: impl Fn() -> bool + Send + 'static,
     cx: &mut AsyncApp,
 ) -> Done {
     let syntax = if regex {
@@ -974,9 +1053,14 @@ async fn find(
             let mut total = 0;
             let mut matches = vec![];
             for (id, source) in sources {
+                if abandoned() {
+                    break;
+                }
+                // The limit is for the whole reply. Later panes are only counted.
+                let room = limit.saturating_sub(matches.len());
                 let hits = source
                     .capture()
-                    .search_until(&query, limit, || false)
+                    .search_until(&query, room, &abandoned)
                     .unwrap_or_default();
                 total += hits.total;
                 matches.extend(hits.list.iter().map(|hit| {
@@ -997,14 +1081,24 @@ async fn find(
 fn wait(workspace: &Entity<Workspace>, name: &str, until: Until, caller: Responder, cx: &mut App) {
     if until == Until::Exit {
         workspace.update(cx, |desk, _| {
-            // The pane may have closed between two commands of one script.
-            let known = name.parse::<Id>().ok();
-            if let Some(status) = known.and_then(|id| desk.remote.status(id)) {
-                return caller.send(Ok(ending(known.unwrap(), status)));
-            }
-            match pane(desk, name) {
-                Ok(id) => desk.remote.waiting.push((id, caller)),
-                Err(failure) => caller.send(Err(failure)),
+            let id = match pane(desk, name) {
+                Ok(id) => id,
+                Err(failure) => {
+                    // The pane may have closed between two commands of one script.
+                    let closed = name.parse::<Id>().ok();
+                    let closed = closed.and_then(|id| Some((id, desk.remote.status(id)?)));
+                    return caller
+                        .send(closed.map(|(id, status)| ending(id, status)).ok_or(failure));
+                }
+            };
+            // A pane can stay open long after its program, however it is named.
+            let ended = desk.remote.status(id).or_else(|| {
+                let status = desk.terms[&id].exited;
+                status.map(|status| Some(exit_code(status)))
+            });
+            match ended {
+                Some(status) => caller.send(Ok(ending(id, status))),
+                None => desk.remote.wait_for(id, caller),
             }
         });
         return;
@@ -1072,17 +1166,21 @@ async fn show(workspace: &Entity<Workspace>, cx: &mut AsyncApp) -> Done {
     if cx.update(|cx| window::activate(workspace, cx)) {
         return Ok(Value::Null);
     }
-    let name = workspace.read_with(cx, |desk, _| desk.name.clone());
-    smol::unblock(move || crate::launch::activate(&name, None)).await?;
-    for _ in 0..100 {
-        if workspace.read_with(cx, |desk, _| desk.main.is_some()) {
-            return Ok(Value::Null);
-        }
-        cx.background_executor()
-            .timer(Duration::from_millis(50))
-            .await;
+    // Only a session that owns its name can have left the display.
+    let reconnect = workspace.read_with(cx, |desk, _| {
+        desk.session.as_ref().map(crate::display::Session::show)
+    });
+    let shown = match reconnect {
+        Some(shown) => shown.recv().await.unwrap_or(false),
+        None => cx
+            .update(|cx| crate::view::open(workspace.clone(), None, cx))
+            .await
+            .is_ok(),
+    };
+    if !shown {
+        return Err(Failure::new(Code::Failed, "The window could not open"));
     }
-    Err(Failure::new(Code::Failed, "The window could not open"))
+    Ok(Value::Null)
 }
 
 async fn save_layout(
@@ -1138,4 +1236,44 @@ async fn open_layout(workspace: &Entity<Workspace>, name: String, cx: &mut Async
             .collect();
         Ok(json!({ "pane": id, "panes": panes }))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closing_pane_answers_everyone_still_waiting_for_it() {
+        let mut remote = Remote::default();
+        remote.finished(1, Some(3));
+        let (caller, reply, _) = Responder::pair();
+        remote.wait_for(1, caller);
+        remote.closed(1);
+        assert_eq!(reply.try_recv().unwrap(), Ok(ending(1, Some(3))));
+        // The recorded status must not be replaced by the closing.
+        assert_eq!(remote.status(1), Some(Some(3)));
+    }
+
+    #[test]
+    fn callers_who_left_are_forgotten_as_others_arrive() {
+        let mut remote = Remote::default();
+        let (first, _, gone) = Responder::pair();
+        remote.wait_for(1, first);
+        gone.store(true, std::sync::atomic::Ordering::Release);
+        let (second, ..) = Responder::pair();
+        remote.wait_for(1, second);
+        assert_eq!(remote.waiting.len(), 1);
+    }
+
+    #[test]
+    fn a_session_that_is_ending_takes_no_more_requests() {
+        let (requests, queue) = async_channel::unbounded::<Request>();
+        let mut remote = Remote {
+            requests: Some(queue),
+            ..Remote::default()
+        };
+        remote.finish();
+        let (caller, ..) = Responder::pair();
+        assert!(requests.try_send((Call::Session, caller)).is_err());
+    }
 }

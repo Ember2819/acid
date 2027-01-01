@@ -69,7 +69,7 @@ mt links -p 5
 mt select output -p 5                       # Needs shell integration
 ```
 
-`--text` also matches text that is already on screen, including a command you just typed. Wait for something only the program prints. `last_command` in `status` needs shell integration.
+`--text` searches the screen and the scrollback, so it also matches text that is already there, including a command you just typed. Wait for something only the program prints. `last_command` in `status` needs shell integration.
 
 ## Type
 
@@ -156,7 +156,7 @@ Use this for anything visual, or to check what the user sees. `mt ui` lists ever
 ```sh
 mt ui                                       # What is on screen
 mt ui click tab:2
-mt ui click pane:5/split-right
+mt ui click pane:5/split-down
 mt ui click pane:5 --button right --show    # Open its menu and list the choices
 mt ui click item:3
 mt ui key escape
@@ -183,16 +183,16 @@ mt ui type server
 mt ui key enter
 ```
 
-Preferences can be changed the same way. `mt do preferences` lists rows such as `pref:motion`. Click `pref:motion/+1` or `pref:motion/-1` to change one, `pref:theme/0` to open its choices, then `confirm` or `cancel`.
+Preferences can be changed the same way. Run `mt do preferences`, then `mt ui` to list controls such as `pref:font-size/+1` and `pref:font-size/-1`, or `pref:motion/+1` and `pref:motion/+2`. Which steps exist depends on the current value. Click one to change it, or `pref:theme/0` to open the choices, then `confirm` or `cancel`.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Done |
-| 1 | It failed, timed out or found nothing. The message says why |
+| 1 | It failed, timed out or found nothing. A message says why, except that `find` without a match exits silently |
 | 2 | Wrong usage |
 | 3 | No such session, pane, tab or element, or several match. List them again |
 | 4 | No session answers. Start one with `mt new NAME` if the user wants that |
 
-`run --wait` and `wait` exit with the program's own status, so these codes are not distinct there.
+`run --wait`, `split --wait`, `tab new --wait` and `wait --for exit` (the default) exit with the program's own status, so these codes are not distinct there. `wait --for idle` and `wait --text` use the codes above.

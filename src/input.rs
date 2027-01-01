@@ -290,11 +290,11 @@ fn only_char(text: &str) -> Option<char> {
     chars.next().filter(|_| chars.next().is_none())
 }
 
-fn lower(c: char) -> char {
+pub fn lower(c: char) -> char {
     only_char(&c.to_lowercase().to_string()).unwrap_or(c)
 }
 
-fn upper(c: char) -> char {
+pub fn upper(c: char) -> char {
     only_char(&c.to_uppercase().to_string()).unwrap_or(c)
 }
 

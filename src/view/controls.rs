@@ -46,10 +46,14 @@ impl Pressed {
     }
 }
 
+/// The most that one turn of a wheel scrolls.
+pub(super) const WHEEL_LINES: i32 = 100;
+
 /// Keep fractional trackpad movement in the context that received it.
 fn scroll_lines(remainder: &mut f32, delta: f32, height: f32) -> i32 {
     *remainder += delta;
-    let lines = (*remainder / height).trunc().clamp(-100., 100.) as i32;
+    let most = WHEEL_LINES as f32;
+    let lines = (*remainder / height).trunc().clamp(-most, most) as i32;
     *remainder %= height;
     lines
 }

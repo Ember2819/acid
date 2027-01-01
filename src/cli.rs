@@ -28,7 +28,7 @@ use args::{Args, Opt, Spec, number};
 use serde_json::{Value, json};
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::{self, IsTerminal, Read, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -249,7 +249,7 @@ const COMMANDS: &[Spec] = &[
     spec(
         "wait",
         "PANE [--for exit|idle] [--text REGEX] [--timeout SECONDS]",
-        "Wait for a program to exit, a prompt, or text on screen",
+        "Wait for a program to exit, a prompt, or text on screen or in the scrollback",
         &[PANE, ("for", None, true), ("text", None, true), TIMEOUT],
         (0, 1),
     ),
@@ -555,27 +555,60 @@ pub struct Request(Vec<OsString>);
 
 /// `None` leaves the command line to `launch`.
 pub fn command() -> Option<Request> {
-    let mut args: Vec<_> = env::args_os().skip(1).collect();
-    // `-s NAME COMMAND` reads naturally too.
-    let session = match args.first()?.to_str()? {
-        "-s" | "--session" => 2,
-        first if first.starts_with("--session=") => 1,
-        _ => 0,
-    };
-    let word = args.get(session)?.to_str()?;
-    let known = word == "help"
+    request(env::args_os().skip(1).collect())
+}
+
+fn request(mut args: Vec<OsString>) -> Option<Request> {
+    // `-s NAME COMMAND` and `--json COMMAND` read naturally too.
+    let mut leading = 0;
+    while let Some(arg) = args.get(leading).and_then(|arg| arg.to_str()) {
+        leading += match arg {
+            "-s" | "--session" => 2,
+            "--json" => 1,
+            _ if arg.starts_with("--session=") => 1,
+            _ => break,
+        };
+    }
+    let word = args.get(leading)?.to_str()?;
+    let help = word == "help";
+    let known = help
         || COMMANDS
             .iter()
             .any(|spec| spec.name.split(' ').next() == Some(word));
     if !known {
         return None;
     }
-    if session > 0 {
-        let options: Vec<_> = args.drain(..session).collect();
-        let words = find(&args).map_or(1, |spec| spec.name.split(' ').count());
-        args.splice(words..words, options);
+    if leading > 0 {
+        let options: Vec<_> = args.drain(..leading).collect();
+        // Help is the same for every session.
+        if !help {
+            let words = find(&args).map_or(1, |spec| spec.name.split(' ').count());
+            args.splice(words..words, options);
+        }
     }
     Some(Request(args))
+}
+
+/// The commands whose names start with a word, such as `tab`.
+fn group(word: &OsStr) -> Option<String> {
+    let known: Vec<_> = COMMANDS
+        .iter()
+        .filter(|spec| {
+            spec.name
+                .split(' ')
+                .next()
+                .is_some_and(|first| word == first)
+        })
+        .map(|spec| format!("  multi-term {} {}", spec.name, spec.usage))
+        .collect();
+    (!known.is_empty()).then(|| format!("Usage:\n{}", known.join("\n")))
+}
+
+fn describe(spec: &Spec) -> String {
+    format!(
+        "{}.\n\nUsage: multi-term {} {}\n",
+        spec.about, spec.name, spec.usage
+    )
 }
 
 /// The longest command that these arguments start with.
@@ -592,15 +625,7 @@ fn find(args: &[OsString]) -> Option<&'static Spec> {
 }
 
 fn parse(args: Vec<OsString>) -> Done<(&'static Spec, Args)> {
-    let spec = find(&args).ok_or_else(|| {
-        let group = args[0].to_string_lossy();
-        let known: Vec<_> = COMMANDS
-            .iter()
-            .filter(|spec| spec.name.split(' ').next() == Some(&*group))
-            .map(|spec| format!("  multi-term {} {}", spec.name, spec.usage))
-            .collect();
-        Exit::usage(format!("Usage:\n{}", known.join("\n")))
-    })?;
+    let spec = find(&args).ok_or_else(|| Exit::usage(group(&args[0]).unwrap_or_else(help)))?;
     let words = spec.name.split(' ').count();
     Args::parse(spec, args.into_iter().skip(words))
         .map(|args| (spec, args))
@@ -633,19 +658,28 @@ impl Request {
 
     fn answer(self) -> Done {
         let mut args = self.0;
+        // Asking about a command must never run it, whatever follows its name.
         if args[0] == "help" {
             args.remove(0);
-            if args.is_empty() || find(&args).is_none() {
-                return out(&help());
-            }
-            args.push("--help".into());
+            return out(&match find(&args) {
+                Some(spec) => describe(spec),
+                None => args
+                    .first()
+                    .and_then(|word| group(word))
+                    .map_or_else(help, |usage| usage + "\n"),
+            });
+        }
+        if find(&args).is_none()
+            && args
+                .get(1)
+                .is_some_and(|arg| arg == "-h" || arg == "--help")
+            && let Some(usage) = group(&args[0])
+        {
+            return out(&(usage + "\n"));
         }
         let (spec, args) = parse(args)?;
         if args.has("help") {
-            return out(&format!(
-                "{}.\n\nUsage: multi-term {} {}\n",
-                spec.about, spec.name, spec.usage
-            ));
+            return out(&describe(spec));
         }
         run(spec.name, &args)
     }
@@ -1341,7 +1375,8 @@ fn actions(args: &Args) -> Done {
 /// Running sessions watch these files and apply changes at once.
 fn config(name: &str, args: &Args) -> Done {
     if name == "config path" {
-        return out(&format!("{}\n", Settings::path().display()));
+        let path = Settings::path();
+        return show(args, &json!(path), |_| format!("{}\n", path.display()));
     }
     if name == "config themes" {
         let mut themes: Vec<_> = crate::theme::PRESETS
@@ -1400,7 +1435,7 @@ fn config(name: &str, args: &Args) -> Done {
     let after = Settings::parse(&source).map_err(|e| Exit::usage(e.to_string()))?;
     after.palette()?;
     after.save(&settings)?;
-    Ok(())
+    show(args, &Value::Null, nothing)
 }
 
 /// Reads a value as the kind of the current one.
@@ -1458,7 +1493,7 @@ fn keys(name: &str, args: &Args) -> Done {
         "keys clear" => edit(&|source| rebind::clear(source, target))?,
         _ => edit(&|source| rebind::reset(source, target))?,
     }
-    Ok(())
+    show(args, &Value::Null, nothing)
 }
 
 /// Both the form in keys.toml, `ctrl-shift-t`, and `ctrl+shift+t`.
@@ -1473,7 +1508,7 @@ fn shortcut(text: &str) -> Done<Shortcut> {
 
 fn skills(name: &str, args: &Args) -> Done {
     if name == "skill show" {
-        return out(skill::TEXT);
+        return show(args, &json!(skill::TEXT), |_| skill::TEXT.to_owned());
     }
     let places = skill::places(&args.rest)?;
     if places.is_empty() {
@@ -1483,13 +1518,13 @@ fn skills(name: &str, args: &Args) -> Done {
         ));
     }
     let force = args.has("force");
+    match name {
+        "skill setup" => places.iter().try_for_each(|place| place.install(force))?,
+        "skill remove" => skill::remove(&places, force)?,
+        _ => {}
+    }
     let mut rows = vec![];
     for place in &places {
-        match name {
-            "skill setup" => place.install(force)?,
-            "skill remove" => place.remove(force)?,
-            _ => {}
-        }
         rows.push((place.agent, place.state()?.name(), place.file()));
     }
     let reply: Vec<_> = rows
@@ -1575,6 +1610,33 @@ mod tests {
         assert!(find(&["tab".into(), "nope".into()]).is_none());
     }
 
+    fn words(line: &str) -> Vec<OsString> {
+        line.split(' ').map(Into::into).collect()
+    }
+
+    #[test]
+    fn options_before_a_command_move_behind_its_name() {
+        let hoisted = |line| request(words(line)).map(|request| request.0);
+        assert_eq!(hoisted("--json ls"), Some(words("ls --json")));
+        assert_eq!(
+            hoisted("--json -s main tab new sh"),
+            Some(words("tab new --json -s main sh"))
+        );
+        assert_eq!(hoisted("-s main help ls"), Some(words("help ls")));
+        assert_eq!(hoisted("-s main"), None);
+        assert_eq!(hoisted("--json"), None);
+    }
+
+    #[test]
+    fn a_word_can_stand_for_its_group_of_commands() {
+        let tabs = group(OsStr::new("tab")).unwrap();
+        assert!(tabs.contains("multi-term tab rename") && !tabs.contains("multi-term ls"));
+        assert!(group(OsStr::new("nope")).is_none());
+        // Help for a command that takes a program finds the command alone.
+        assert_eq!(find(&words("run echo hi")).unwrap().name, "run");
+        assert_eq!(find(&words("tab new sh")).unwrap().name, "tab new");
+    }
+
     #[test]
     fn every_action_can_be_named() {
         for command in shortcut_commands() {
@@ -1599,5 +1661,8 @@ mod tests {
         let key = shortcut("ctrl+shift+t").unwrap();
         assert_eq!(key, shortcut("ctrl-shift-t").unwrap());
         assert!(shortcut("hyper+nope").is_err());
+        // Rejected like the other spelling, not bound without the shift.
+        assert!(shortcut("ctrl+shift+1").is_err() && shortcut("ctrl-shift-1").is_err());
+        assert_eq!(shortcut("ctrl+?").unwrap(), shortcut("ctrl-?").unwrap());
     }
 }

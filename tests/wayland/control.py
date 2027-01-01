@@ -5,6 +5,7 @@ way a script or an agent runs them, and results are checked where possible in th
 shells themselves and in the compositor's window tree.
 """
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -125,6 +126,10 @@ def programs_report_their_status(desk):
     equal(mt.run("capture", "-p", pane), f"{desk.dirs['home']}\ndone", "Output of an ended program")
     equal(mt.panes()[int(pane)]["exited"], 3, "Status of an ended program")
     mt.run("send", "-p", pane, "x", code=1)
+    # However the pane is named, its program has already ended.
+    mt.run("focus", pane)
+    mt.run("wait", "focused", "--timeout", 10, code=3)
+    mt.run("wait", "1.2", "--timeout", 10, code=3)
     mt.run("close", pane)
 
     # A status can be asked for after the pane has gone.
@@ -158,8 +163,9 @@ def input_and_output(desk):
 
     mt.run("send", "-p", 1, "--enter", "sleep 0.7; echo slow-$((40+2))")
     equal(mt.run("wait", 1, "--text", r"slow-\d+", "--timeout", 10), "slow-42", "Awaited text")
-    mt.run("send", "-p", 1, "--enter", "sleep 0.7; echo end-$((40+3))")
-    time.sleep(0.2)
+    mt.run("send", "-p", 1, "--enter", "echo start-$((1+1)); sleep 0.7; echo end-$((40+3))")
+    # The line is running once its first command has printed.
+    mt.run("wait", 1, "--text", "^start-2$", "--timeout", 10)
     mt.run("wait", 1, "--for", "idle", "--timeout", 10)
     check("end-43" in mt.run("capture", "-p", 1), "Idle was reported too early")
     mt.run("wait", 1, "--text", "never-printed-$", "--timeout", "0.4", code=1)
@@ -177,6 +183,25 @@ def input_and_output(desk):
     mt.run("scroll", "-p", 1, "bottom")
     check("299\n300" in mt.run("select", "all", "-p", 1), "Selected text")
     equal(mt.run("select", "none", "-p", 1), "", "Cleared selection")
+
+    mt.run("scroll", "-p", 1, "top")
+    mt.run("scroll", "-p", 1, "2147483647")
+    check(mt.json("status", 1)["scroll"]["offset"] > 200, "An enormous scroll wrapped around")
+    mt.run("scroll", "-p", 1, "bottom")
+
+    # A paste cannot leave its brackets and run a command.
+    mt.run("paste", "-p", 1, stdin="true\x1b[201~\nrec broke\r")
+    time.sleep(0.5)
+    check(not (app.dir / "rec-broke").exists(), "Pasted text ran")
+    mt.run("key", "-p", 1, "ctrl+c")
+
+    mt.run("split", "--no-focus")
+    app.wait_shells(2)
+    mt.run("send", "-p", 2, "--enter", "clear; seq 300")
+    mt.run("wait", 2, "--text", "^300$", "--timeout", 10)
+    found = mt.json("find", "^29[0-4]$", "--regex", "--limit", 7)
+    equal((found["total"], len(found["matches"])), (10, 7), "A limit for the whole reply")
+    mt.run("close", 2)
 
     mt.run("send", "-p", 1, "--enter", "clear; echo https://example.com/a?b=c")
     mt.run("wait", 1, "--text", "^https", "--timeout", 10)
@@ -215,6 +240,15 @@ def commands_inside_a_session_use_it(desk):
     equal(json.loads(app.wait_file("ls"))["name"], app.name, "Session of the caller")
     socket = desk.dirs["run"] / "multi-term"
     equal(socket.stat().st_mode & 0o777, 0o700, "Access to the control sockets")
+
+    # Asking for help never runs anything, and options can come first.
+    for line in (("help", "run", "sleep", "60"), ("help", "tab", "new", "sh"), ("help", "split", "sh")):
+        check(mt.run(*line, "-s", app.name).count("Usage: multi-term") == 1, f"No help from {line}")
+    equal(len(mt.json("-s", app.name, "ls")["tabs"][0]["panes"]), 3, "Panes after help")
+    check("multi-term tab rename" in mt.run("tab", "--help"), "Help for a group")
+    equal(mt.run("help", "tab"), mt.run("tab", "-h"), "Help for a group, either way")
+    equal(mt.run("-s", app.name, "help", "ls"), mt.run("ls", "--help"), "Help after a session")
+    equal(mt.run("--json", "-s", app.name, "layout", "ls"), "[]", "JSON asked for first")
 
 
 @test
@@ -323,6 +357,25 @@ def the_window_can_be_operated(desk):
     desk.until("the dropped path", lambda: "a\\ note.txt" in mt.run("capture", "-p", 1))
     mt.run("ui", "drop", "title-bar", note, code=1)
     mt.run("ui", "click", "nothing", code=3)
+    mt.run("key", "-p", 1, "ctrl+c")
+
+    # More than one turn of the wheel can scroll.
+    mt.run("send", "-p", 1, "--enter", "clear; seq 900")
+    mt.run("wait", 1, "--text", "^900$", "--timeout", 10)
+    mt.run("ui", "scroll", "pane:1", -500)
+    offset = mt.json("status", 1)["scroll"]["offset"]
+    check(offset >= 490, f"Scrolled only {offset} lines")
+    mt.run("scroll", "-p", 1, "bottom")
+
+    # A preview that was dismissed can be shown and chosen again.
+    mt.run("ui", "click", "tab:2")
+    mt.run("ui", "click", "tab:1")
+    mt.run("ui", "click", "preview:1")
+
+    # A new split comes into sight even from a zoomed pane.
+    mt.run("zoom", 1, "--on")
+    mt.run("split", "-p", 1, "--below")
+    check(not mt.json("ls")["view"]["zoomed"], "The new pane is hidden behind the zoomed one")
 
 
 @test
@@ -354,6 +407,9 @@ def every_action_runs_by_name(desk):
                     mt.run("do", "dock", "-p", pane)
         mt.run("do", "reset-input")
     check(one.alive(), "A shell ended")
+    # The same complaint twice is still a failure both times.
+    mt.run("do", "codex", code=1)
+    mt.run("do", "codex", code=1)
     result = mt.json("do", "end-session")
     equal(result["menu"], "end-session", "Confirmation")
     mt.run("ui", "click", "cancel")
@@ -381,6 +437,74 @@ def floating_windows_are_reachable(desk):
     desk.until("the pane to dock", lambda: not app.floating())
     equal(mt.tabs(), [[1, 2]], "Panes after docking")
 
+    # Docking brings the main window back if it was detached.
+    mt.run("do", "pop-out", "-p", 2)
+    app.wait_floating()
+    mt.run("detach")
+    desk.until("the main window to close", lambda: not app.main())
+    mt.run("do", "dock", "-p", 2)
+    desk.until("both panes in one window", lambda: app.main() and not app.floating())
+
+    # A key that closes its window reports that, and is not a failure.
+    mt.run("do", "pop-out", "-p", 2)
+    app.wait_floating()
+    equal(mt.json("ui", "key", "-w", 2, "ctrl+shift+w"), {"closed": True}, "Closing a floating window")
+    equal(mt.tabs(), [[1]], "Panes left")
+
+
+@test
+def the_last_pane_can_be_closed_from_the_window(desk):
+    """Closing everything by gesture ends the session without a crash."""
+    for gesture in (("click", "tab-close:1"), ("key", "ctrl+shift+w")):
+        app, mt, _ = start(desk)
+        equal(mt.json("ui", *gesture), {"closed": True}, f"Reply to {gesture}")
+        desk.until("the session to end", lambda: app.process.poll() is not None)
+        equal(app.process.returncode, 0, "Exit status of the session")
+
+
+@test
+def an_ephemeral_session_can_show_its_window_again(desk):
+    """Its name is not its own, so `show` cannot look it up by name."""
+    app, mt, _ = start(desk)
+    other = desk.app("--ephemeral")
+    other.wait_main()
+    other.wait_shells(1)
+    target = ("-s", f"pid:{other.process.pid}")
+    mt.run("split", *target, "-p", 1)
+    other.wait_shells(2)
+    mt.run("do", "pop-out", *target, "-p", 2)
+    other.wait_floating()
+    desk.swaymsg(f"[con_id={other.main()['id']}]", "kill")
+    desk.until("the main window to close", lambda: not other.main())
+    mt.run("show", *target)
+    desk.until("the main window to return", other.main)
+
+
+@test
+def a_drag_never_lands_on_another_tab(desk):
+    """If both ends cannot be in view at once, nothing moves."""
+    app, mt, _ = start(desk, "--tabs", "30")
+    before = mt.tabs()
+    mt.run("tab", "focus", 30)
+    mt.run("ui", "drag", "tab:30", "tab:1", code=1)
+    equal(mt.tabs(), before, "Tabs after a drag that cannot be done")
+
+
+@test
+def shells_never_inherit_another_sessions_address(desk):
+    """A session that cannot be reached must not point at one that can."""
+    blocked = desk.dirs["run"] / "multi-term"
+    shutil.rmtree(blocked, ignore_errors=True)
+    blocked.write_text("")
+    try:
+        with patch.dict(desk.env, MULTI_TERM_SOCKET="/outer.sock", MULTI_TERM_BIN="/outer"):
+            app = desk.app()
+        app.launch()
+        app.run('echo "${MULTI_TERM_SOCKET-unset} ${MULTI_TERM_BIN-unset}" > "$MT_DIR/address"')
+        equal(app.wait_file("address").strip(), "unset unset", "Inherited address")
+    finally:
+        blocked.unlink()
+
 
 @test
 def a_hidden_window_still_responds(desk):
@@ -393,7 +517,7 @@ def a_hidden_window_still_responds(desk):
         began = time.monotonic()
         equal(mt.json("ui")["mode"], "overview", "View")
         mt.run("ui", "click", "tile:2", "--count", 2)
-        mt.run("ui", "key", "escape") if mt.json("ui")["mode"] != "tabs" else None
+        equal(mt.json("ui")["mode"], "tabs", "View after a double click on a tile")
         check(time.monotonic() - began < 8, "A hidden window is slow to answer")
         equal(mt.json("ls")["focused_pane"], 2, "Pane chosen while hidden")
     finally:
@@ -467,6 +591,9 @@ def teams_take_messages(desk):
             app.wait_file(f"pty-{pane}")
             equal(mt.panes()[pane]["agent"], agent, "Agent in the pane")
         check(not mt.json("status", manager)["team"]["managed"], "A CLI team is managed")
+        starting = mt.run("agent", "open", "opencode")
+        mt.run("close", starting, code=1)
+        mt.run("close", starting, "--force")
         mt.run("send", "-p", worker, "--enter", "hello")
         equal(json.loads(app.wait_file(f"typed-{worker}")), "hello", "Text sent to a CLI")
         mt.run("agent", "send", "-p", worker, "x", code=1)
