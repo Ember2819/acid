@@ -309,12 +309,16 @@ impl Session {
         }
     }
 
+    pub fn update_skill_status(&mut self, installed: bool) {
+        if let Some(far) = &mut self.far {
+            far.welcome.skill = installed;
+        }
+    }
+
     pub fn install_skill(&mut self) -> Result<()> {
         if self.far.is_some() {
             self.request(Ask::InstallSkill)?;
-            if let Some(far) = &mut self.far {
-                far.welcome.skill = true;
-            }
+            self.update_skill_status(true);
             return Ok(());
         }
         crate::control::skill::install().map(|_| ())
@@ -325,6 +329,43 @@ impl Session {
         self.forget_checkpoint();
         if self.far.is_some() {
             let _ = self.request(Ask::End);
+        }
+    }
+
+    /// Bind project discovery to a real pane. A remote client supplies an
+    /// identifier, never a host path to scan or to modify.
+    pub fn inventory_task(
+        &self,
+        id: Id,
+        provider: Provider,
+        change: crate::inventory::Change,
+    ) -> impl FnOnce() -> Result<crate::inventory::Report> + Send + 'static + use<> {
+        let link = self.far.as_ref().map(|far| far.link.clone());
+        let context = self.terms.get(&id).map(|term| {
+            let active = term.cli == Some(provider);
+            let strict_mcp = active
+                && provider == Provider::Claude
+                && self.team(id).is_some_and(|team| {
+                    team.setup.automated && (id == team.manager() || !team.setup.edits)
+                });
+            crate::inventory::ContextInfo {
+                directory: term.cwd.clone(),
+                provider,
+                joined: active && self.control.joined.contains(&id),
+                strict_mcp,
+            }
+        });
+        move || {
+            if let Some(link) = link {
+                return match link.ask(Ask::Inventory(id, provider, change))? {
+                    Answer::Inventory(report) => Ok(*report),
+                    _ => bail!("Unexpected response to agent inventory"),
+                };
+            }
+            let Some(context) = context else {
+                bail!("This terminal has closed")
+            };
+            crate::inventory::run(context, change)
         }
     }
 

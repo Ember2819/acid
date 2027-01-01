@@ -4,13 +4,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        For security problems, follow [SECURITY.md](https://github.com/Ember2819/multi-term/blob/master/SECURITY.md).
+        For security problems, follow [SECURITY.md](https://github.com/Ember2819/acid/blob/master/SECURITY.md).
         Remove private prompts, shell output, hostnames, install links and pairing codes.
   - type: textarea
     id: environment
     attributes:
       label: Environment
-      description: Include Multi Term version or commit, Linux distribution, Wayland compositor or X11, and relevant CLI versions. For a remote session include both versions and the transport.
+      description: Include Acid version or commit, Linux distribution, Wayland compositor or X11, and relevant CLI versions. For a remote session include both versions and the transport.
     validations:
       required: true
   - type: textarea

@@ -252,7 +252,7 @@ pub fn remote(host: &str) -> Result<Board> {
 }
 fn ssh_activity(host: &str) -> Result<Board> {
     let mut c = ssh(host, false)?;
-    c.arg(r#"exec sh -c 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; export PATH; for own in multi-term-server multi-term; do command -v "$own" >/dev/null && exec "$own" activity --server; done; echo "Run multi-term machines setup first" >&2; exit 127'"#);
+    c.arg(r#"exec sh -c 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; export PATH; for own in acid-server acid multi-term-server multi-term; do command -v "$own" >/dev/null && exec "$own" activity --server; done; echo "Run acid machines setup first" >&2; exit 127'"#);
     let mut child = c
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -279,19 +279,19 @@ fn ssh_activity(host: &str) -> Result<Board> {
         "{}",
         message.lines().last().unwrap_or("SSH timed out")
     );
-    let board: Board = serde_json::from_slice(&bytes)
-        .context("Update the server with multi-term machines setup")?;
+    let board: Board =
+        serde_json::from_slice(&bytes).context("Update the server with acid machines setup")?;
     Ok(board)
 }
 
 /// Only the explicit setup command transfers an executable. A failed test
 /// leaves the old version in place (for example on a different architecture).
 fn setup(host: &str) -> Result<()> {
-    let binary = env::current_exe()?.with_file_name("multi-term-server");
+    let binary = env::current_exe()?.with_file_name("acid-server");
     let file =
         fs::File::open(&binary).with_context(|| format!("Build {} first", binary.display()))?;
     let mut cmd = ssh(host, true)?;
-    let script = r#"exec sh -c 'set -eu; umask 077; mkdir -p "$HOME/.local/bin"; cd "$HOME/.local/bin"; t=$(mktemp .mt-server.XXXXXXXX); trap "rm -f -- $t" EXIT; cat > "$t"; chmod 700 "$t"; "./$t" --version; mv -fT -- "$t" multi-term-server; if ! test -e multi-term && ! test -L multi-term; then ln -s multi-term-server multi-term; fi'"#;
+    let script = r#"exec sh -c 'set -eu; umask 077; mkdir -p "$HOME/.local/bin"; cd "$HOME/.local/bin"; t=$(mktemp .mt-server.XXXXXXXX); trap "rm -f -- $t" EXIT; cat > "$t"; chmod 700 "$t"; "./$t" --version; mv -fT -- "$t" acid-server; if ! test -e acid && ! test -L acid; then ln -s acid-server acid; fi'"#;
     let status = cmd.arg(script).stdin(file).status()?;
     ensure!(
         status.success(),

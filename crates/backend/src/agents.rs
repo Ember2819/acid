@@ -1,7 +1,11 @@
 //! Local agent sessions. Interactive tabs run the unmodified CLI in a PTY.
 //! Managed threads use typed CLI events, never another terminal's input,
 //! selection, screen, or scrollback.
+mod collaboration;
+pub use collaboration::Collaboration;
 pub mod mail;
+mod project;
+pub use project::{Board, Limits, Task};
 mod provider;
 mod workflow;
 
@@ -14,6 +18,7 @@ use std::{
     time::Instant,
 };
 
+pub(crate) use workflow::Retry;
 pub use workflow::{Event, Job, Phase, Tone, run};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -126,6 +131,9 @@ pub struct Setup {
     pub automated: bool,
     pub edits: bool,
     pub worktrees: bool,
+    /// Explicit consent for this team's Codex worker directories, never for tools.
+    #[serde(default)]
+    pub auto_approve: bool,
 }
 
 impl Default for Setup {
@@ -145,6 +153,7 @@ impl Setup {
             automated: false,
             edits: false,
             worktrees: false,
+            auto_approve: false,
         }
     }
 
@@ -198,7 +207,14 @@ impl Setup {
         self.members().all(Provider::managed)
     }
 
+    pub fn has_codex_workers(&self) -> bool {
+        self.workers().contains(&Provider::Codex)
+    }
+
     fn settle(&mut self) {
+        if !self.has_codex_workers() {
+            self.auto_approve = false;
+        }
         if !self.can_automate() {
             self.automated = false;
             self.edits = false;
@@ -306,6 +322,10 @@ pub struct Team {
     #[serde(with = "running")]
     pub running: Option<Run>,
     pub generation: u64,
+    #[serde(default)]
+    pub board: Board,
+    #[serde(default)]
+    pub collaboration: Collaboration,
     #[serde(skip)]
     pub(crate) retry: Option<workflow::Retry>,
 }
@@ -329,6 +349,8 @@ impl Team {
             running: None,
             transfers: vec![],
             generation: 0,
+            board: Board::default(),
+            collaboration: Collaboration::default(),
             retry: None,
         })
     }
@@ -342,6 +364,8 @@ impl Team {
             transfers: self.transfers.clone(),
             running: self.running.is_some().then_some(Run(None)),
             generation: self.generation,
+            board: self.board.clone(),
+            collaboration: self.collaboration.clone(),
             retry: None,
         }
     }
@@ -367,22 +391,39 @@ impl Team {
         if self.member(pane).is_none() {
             bail!("That thread has ended");
         }
-        let retry = if pane == self.manager() && input.split_whitespace().next() == Some("/retry") {
-            Some(
-                self.retry
-                    .take()
-                    .ok_or_else(|| anyhow::anyhow!("No unfinished assignments to retry"))?,
-            )
+        let retrying = pane == self.manager() && input.split_whitespace().next() == Some("/retry");
+        let notes = project::notes(&self.directory, None)?;
+        let retry = if retrying {
+            let retry = self
+                .retry
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("No unfinished assignments to retry"))?;
+            retry.check(&self.members)?;
+            Some(retry.clone())
         } else {
-            if pane == self.manager() {
-                self.retry = None
-            }
             None
         };
+        self.board.notes = notes.clone();
+        self.board.turns = 0;
+        if pane == self.manager() {
+            if !retrying {
+                self.board.begin(&self.members);
+                self.retry = Some(Retry::new(input.trim()));
+                for node in self.members.iter_mut().skip(1) {
+                    node.detail.clear();
+                    node.report.clear();
+                    node.phase = Phase::Idle;
+                }
+            }
+            self.board.can_retry = false;
+            self.members[0].report.clear();
+        }
         self.generation += 1;
         self.transfers.clear();
         Ok(Job {
             retry,
+            notes,
+            limits: self.board.limits,
             directory: self.directory.clone(),
             members: self.members.clone(),
             edits: self.setup.edits,

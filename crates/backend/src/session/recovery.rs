@@ -2,10 +2,10 @@
 //! terminal bytes, credentials, prompts, or pending messages are replayed.
 use super::{Job, Session};
 use crate::{
-    agents::{Phase, Provider, Team, Tone},
+    agents::{Phase, Provider, Retry, Team},
     blueprint::Blueprint,
     layout::{Id, Layout},
-    terminal::{Size, Terminal},
+    terminal::Size,
     worktree::state_dir,
 };
 use anyhow::{Context, Result, ensure};
@@ -20,12 +20,16 @@ use std::{
     time::Duration,
 };
 
+const MAX_CHECKPOINT: usize = 8 << 20;
+
 #[derive(Serialize, Deserialize)]
 struct Saved {
     name: String,
     layout: Blueprint,
     ids: Vec<Id>,
     teams: Vec<Team>,
+    #[serde(default)]
+    pending: Vec<(Id, Retry)>,
     agents: Vec<(Id, Provider)>,
     parents: Vec<(Id, Id)>,
 }
@@ -62,7 +66,7 @@ pub fn recoverable(server: bool) -> Vec<String> {
     files
         .flatten()
         .filter_map(|file| {
-            let data = crate::settings::read_document(&file.path()).ok()?;
+            let data = crate::settings::read_bounded(&file.path(), MAX_CHECKPOINT).ok()?;
             let name = serde_json::from_str::<Saved>(&data).ok()?.name;
             crate::launch::validate_name(&name).ok()?;
             (path(server, &name).ok()? == file.path()).then_some(name)
@@ -89,6 +93,30 @@ impl Writer {
     }
 }
 impl Session {
+    /// A repeated task runner launch should not quietly discard a checkpoint
+    /// or open a different team with more permissions than the user requested.
+    pub fn resume_runner(&self, setup: crate::agents::Setup) -> Result<bool> {
+        let file = path(false, &self.name)?;
+        if !file.try_exists()? {
+            return Ok(false);
+        }
+        let saved: Saved =
+            serde_json::from_str(&crate::settings::read_bounded(&file, MAX_CHECKPOINT)?)?;
+        // A fresh launch preference is never authority to trust a saved pane's cwd.
+        let mut setup = setup;
+        setup.auto_approve = false;
+        let matches = saved.teams.len() == 1
+            && saved.teams[0].setup == setup
+            && saved.teams[0].directory == self.directory
+            && saved.teams[0].members.len() == setup.members().len();
+        ensure!(
+            matches,
+            "A different session is saved under this name. Resume with -s {} alone or choose a new session name.",
+            self.name
+        );
+        Ok(true)
+    }
+
     /// Start before the initial shells. The listener already owns the name.
     pub fn track(&mut self, server: bool, resume: bool) -> Result<bool> {
         let target = path(server, &self.name)?;
@@ -125,6 +153,13 @@ impl Session {
         }
         self.later(Duration::from_secs(1), Job::Checkpoint);
         self.reload_rules();
+        self.save_progress();
+    }
+
+    pub(super) fn save_progress(&mut self) {
+        if self.checkpoint.is_none() || self.terms.is_empty() {
+            return;
+        }
         let c = self.checkpoint.as_mut().unwrap();
         if c.pending.as_ref().is_some_and(|task| !task.is_finished()) {
             return;
@@ -162,9 +197,19 @@ impl Session {
         let ids = self.layout.all();
         let mut teams: Vec<_> = self.teams.iter().map(Team::shown).collect();
         for t in &mut teams {
+            t.setup.auto_approve = false;
             t.transfers.clear();
+            t.collaboration = Default::default();
+            t.board.notes.clear();
             t.running = None;
             for m in &mut t.members {
+                if t.setup.automated {
+                    if m.phase.active() {
+                        m.phase = Phase::Stopped;
+                        m.detail = "Interrupted · ready to resume".into();
+                    }
+                    continue;
+                }
                 m.report.clear();
                 m.detail.clear();
                 m.phase = Phase::Idle;
@@ -186,22 +231,26 @@ impl Session {
             agents,
             parents,
             teams,
+            pending: self
+                .teams
+                .iter()
+                .filter_map(|t| Some((t.manager(), t.retry.clone()?)))
+                .collect(),
         })?;
-        ensure!(
-            data.len() <= crate::settings::MAX_DOCUMENT,
-            "Checkpoint too large"
-        );
+        ensure!(data.len() <= MAX_CHECKPOINT, "Checkpoint too large");
         Ok(data)
     }
 
     fn restore_checkpoint(&mut self, file: &Path) -> Result<()> {
-        let saved: Saved = serde_json::from_str(&crate::settings::read_document(file)?)
-            .context("Unreadable session checkpoint")?;
+        let saved: Saved =
+            serde_json::from_str(&crate::settings::read_bounded(file, MAX_CHECKPOINT)?)
+                .context("Unreadable session checkpoint")?;
         let Saved {
             name,
             layout,
             ids,
-            teams,
+            mut teams,
+            pending,
             agents,
             parents,
         } = saved;
@@ -223,12 +272,20 @@ impl Session {
                 dirs.insert(id, dir.to_owned());
                 Ok(id)
             })
-            .context(
-                "A saved project folder is missing. Restore it or use multi-term recovery forget",
-            )?;
+            .context("A saved project folder is missing. Restore it or use acid recovery forget")?;
         let mut seen = HashSet::new();
-        for team in &teams {
+        for team in &mut teams {
+            team.setup.auto_approve = false;
             team.setup.validate()?;
+            if team.setup.automated {
+                team.load_notes();
+            }
+            team.board.limits.validate()?;
+            let mut numbers = HashSet::new();
+            ensure!(
+                team.members.iter().all(|m| numbers.insert(m.number)),
+                "Duplicate team member"
+            );
             ensure!(
                 team.members.first().is_some_and(|m| m.number == 0)
                     && team
@@ -238,48 +295,43 @@ impl Session {
                 "Invalid saved team"
             );
         }
+        for (manager, retry) in pending {
+            let team = teams
+                .iter_mut()
+                .find(|t| t.setup.automated && t.manager() == manager)
+                .context("Missing task owner")?;
+            if retry.check(&team.members).is_ok() {
+                team.retry = Some(retry);
+                team.board.can_retry = true;
+                team.members[0].phase = Phase::Incomplete;
+                team.members[0].detail = "Unfinished work · /retry to resume".into();
+            } else {
+                team.board.can_retry = false;
+            }
+        }
         let agents: HashMap<_, _> = agents.into_iter().collect();
         crate::resources::batch(ids.len())?;
         let mut terms = HashMap::new();
         for &id in &ids {
             let dir = dirs.remove(&id).unwrap();
-            let mut term = if let Some(m) = teams
-                .iter()
-                .filter(|t| t.setup.automated)
-                .find_map(|t| t.member(id))
-            {
-                let mut t =
-                    Terminal::transcript(id, dir, Size::default(), self.theme, self.sender.clone());
-                t.title = m.title.clone();
-                t.process = m.provider.label().into();
-                t.append_message(Tone::Heading, &m.title);
-                t.append_message(
-                    Tone::Note,
-                    if m.session.is_some() {
-                        "Conversation restored. Send a message to resume."
-                    } else {
-                        "Workspace restored. Ready for a new task."
-                    },
-                );
-                t
-            } else {
-                let mut t = self.spawn(id, dir, &[], Size::default())?;
-                if let Some(&p) = agents.get(&id)
-                    && p.executable().is_some()
-                {
-                    let linked =
-                        seen.contains(&id) || parents.iter().any(|(child, _)| *child == id);
-                    t.queue_cli(
-                        p,
-                        if linked {
-                            self.join_command(p)
-                        } else {
-                            p.command().into()
-                        },
-                    );
-                }
-                t
-            };
+            let mut term = self.spawn(id, dir, &[], Size::default())?;
+            let team = teams.iter().find(|team| team.member(id).is_some());
+            // Older managed checkpoints predate native terminals and have
+            // no launched_cli field for their members. Never replay a brief.
+            let managed = team.filter(|t| t.setup.automated);
+            let provider = managed
+                .and_then(|t| t.member(id))
+                .map(|m| m.provider)
+                .or_else(|| agents.get(&id).copied());
+            if let Some(p) = provider.filter(|p| p.executable().is_some()) {
+                let linked = team.is_some() || parents.iter().any(|(child, _)| *child == id);
+                let command = if linked {
+                    self.join_command(id, p, team, &mut term)
+                } else {
+                    p.command().into()
+                };
+                term.queue_cli(p, command);
+            }
             term.configure(self.settings.terminal_options());
             terms.insert(id, term);
         }

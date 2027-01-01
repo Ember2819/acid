@@ -59,7 +59,7 @@ fn receive<T: serde::de::DeserializeOwned>(stream: &mut Stream, max: usize) -> R
     let mut len = [0; 4];
     stream.read_exact(&mut len)?;
     let n = u32::from_be_bytes(len) as usize;
-    ensure!(n <= max, "Invalid Multi Term response");
+    ensure!(n <= max, "Invalid Acid response");
     let mut data = vec![0; n];
     stream.read_exact(&mut data)?;
     Ok(serde_json::from_slice(&data)?)
@@ -220,7 +220,7 @@ pub fn serve() -> Result<()> {
     let listener = network.listen()?;
     let lock = std::fs::File::create(root.join("listener.lock"))?;
     lock.try_lock()
-        .context("Another Multi Term listener is already running")?;
+        .context("Another Acid listener is already running")?;
     let count = Arc::new(());
     for socket in listener.incoming() {
         let socket = socket?;

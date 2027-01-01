@@ -1,4 +1,4 @@
-"""Input method tests for Multi Term on native Wayland.
+"""Input method tests for Acid on native Wayland.
 
 A scripted input method (ime.c, built for each run in the private directory)
 speaks input-method-v2 to the private headless Sway of harness.py, which relays

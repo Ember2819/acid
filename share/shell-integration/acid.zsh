@@ -1,9 +1,9 @@
-# Multi Term prompt marks (OSC 133) for Zsh. Opt in from the END of ~/.zshrc:
-#   source /path/to/multi-term.zsh
+# Acid prompt marks (OSC 133) for Zsh. Opt in from the END of ~/.zshrc:
+#   source /path/to/acid.zsh
 # It sends where prompts, input and output start, and the exit status. Never the command itself.
 
 # tmux and screen can inherit TERM_PROGRAM from the terminal they were started in.
-[[ -o interactive && ${TERM_PROGRAM-} == multi-term && ${TERM-} != dumb && -z ${TMUX-}${STY-} ]] ||
+[[ -o interactive && ( ${TERM_PROGRAM-} == acid || ${TERM_PROGRAM-} == multi-term ) && ${TERM-} != dumb && -z ${TMUX-}${STY-} ]] ||
     return 0
 
 # Not to stderr, which can be redirected with exec. Zsh also writes its prompt to the terminal.

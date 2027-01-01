@@ -1,4 +1,4 @@
-//! `multi-term stats` prints the token counts. It reads the logs of the agents
+//! `acid stats` prints the token counts. It reads the logs of the agents
 //! itself, so it also works without a session.
 use crate::usage::{self, Group, Limit, Local, Period, Progress, Report, Share, short};
 use anyhow::{Result, bail};

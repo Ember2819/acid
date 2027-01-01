@@ -453,7 +453,6 @@ impl Session {
             self.events.push(Event::Changed);
         }
         if let Some(title) = changes.title
-            && !term.is_transcript()
             && title != term.title
         {
             term.title = title;

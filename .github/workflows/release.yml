@@ -42,8 +42,8 @@ jobs:
         run: |
           make package-servers
           make test-server-install
-          tar -xzf target/dist/multi-term-server-linux-aarch64.tar.gz -C "$RUNNER_TEMP" ./multi-term-server
-          test "$(qemu-aarch64 "$RUNNER_TEMP/multi-term-server" --version)" = "multi-term-server ${TAG#v}"
+          tar -xzf target/dist/acid-server-linux-aarch64.tar.gz -C "$RUNNER_TEMP" ./acid-server
+          test "$(qemu-aarch64 "$RUNNER_TEMP/acid-server" --version)" = "acid-server ${TAG#v}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-release
@@ -70,4 +70,4 @@ jobs:
           cd dist
           sha256sum -c SHA256SUMS
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes \
-            --title "Multi Term $TAG" install-server.sh multi-term-server-linux-*.tar.gz SHA256SUMS
+            --title "Acid $TAG" install-server.sh acid-server-linux-*.tar.gz SHA256SUMS

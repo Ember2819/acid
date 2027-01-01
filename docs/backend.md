@@ -14,12 +14,12 @@ The desktop can embed a session or connect to a separate process. Both paths use
 
 | Launch | Session owner | Reconnect |
 | --- | --- | --- |
-| `multi-term -s work` | Desktop process | Activate the same session on the same display |
-| `multi-term --host local -s work` | Separate process, same Linux account | Repeat the launch from any local display |
-| `multi-term --host ts:studio -s work` | Separate process on a paired tailnet device | Open the server in Machines or repeat the launch |
-| `multi-term --host devbox -s work` | Separate process on devbox | Repeat the launch from a computer with SSH access |
+| `acid -s work` | Desktop process | Activate the same session on the same display |
+| `acid --host local -s work` | Separate process, same Linux account | Repeat the launch from any local display |
+| `acid --host ts:studio -s work` | Separate process on a paired tailnet device | Open the server in Machines or repeat the launch |
+| `acid --host devbox -s work` | Separate process on devbox | Repeat the launch from a computer with SSH access |
 
-The [server executable](../crates/backend/src/bin/multi-term-server.rs) depends only on the backend crate. Build it with `make server`. The desktop executable also understands the server commands. This lets `--host local` use the same protocol even when only the desktop executable is present.
+The [server executable](../crates/backend/src/bin/acid-server.rs) depends only on the backend crate. Build it with `make server`. The desktop executable also understands the server commands. This lets `--host local` use the same protocol even when only the desktop executable is present.
 
 ## Connecting
 
@@ -47,6 +47,12 @@ The [inbox](../src/view/hub.rs) uses [control queries](../crates/backend/src/hub
 
 The [session monitor](../crates/backend/src/session/automation.rs) dispatches status transitions to user-defined programs on a bounded queue. [Recovery](../crates/backend/src/session/recovery.rs) periodically writes changed metadata to a private file using an atomic rename. The next launch can restore that layout and resume managed CLI conversations. A live connection always wins over a checkpoint.
 
+The [task runner](../crates/backend/src/agents/workflow.rs) owns the worker futures and one shared call budget per submission. A private retry record stores the validated plan, completed reports, worker tree IDs, delivered handoffs and pending peer requests. The remote UI receives the team board without the retry record. A restored plan stays paused. [Project notes](../crates/backend/src/agents/project.rs) live separately on the host and are loaded by canonical directory. Protocol 8 carries the board, shared team updates and worker startup settings. Every member owns a real PTY. [Team coordination](../crates/backend/src/agents/collaboration.rs) runs in the session event loop so concurrent claims are checked and recorded in one step. Updates and claims are published in the remote state and cleared before writing a checkpoint. The separate batch runner never appends output to a member’s terminal. Use matching client and server builds.
+
+The [agent inventory](../crates/backend/src/inventory.rs) runs on demand off the session event loop. The client sends a pane ID and provider. The host resolves the directory from the live pane, scans the checkout and user settings, and returns display metadata. A Codex toggle must still match an eligible entry and the observed file revision when the host applies it. User settings are updated atomically. Session snapshots and recovery files omit the inventory.
+
+The [join wrapper](../crates/backend/src/control/join.rs) coordinates Codex and Claude Code startup through the host control socket. Workers wait for the first instance of their provider to join or report readiness. A timeout or exit leaves trust to the provider. The explicit Codex option uses a one-time grant for the worker’s assigned directory. The wrapper compares the actual working directory and passes a process-local project override. The host queues messages during setup. It never sends approval keys or persists the grant in recovery.
+
 [Worktree review](../crates/backend/src/worktree.rs) runs on the session host. The server resolves a member by ID and uses its recorded checkout paths. Git builds the comparison in a temporary index. The host rechecks the exact approved diff before applying it.
 
 ## Verifying changes
@@ -54,7 +60,7 @@ The [session monitor](../crates/backend/src/session/automation.rs) dispatches st
 * `bin/test-tailnet` exercises discovery, UI pairing on both ends, a real remote shell, reconnects and revocation inside a private Linux network namespace. It needs unprivileged user namespaces, iproute2 and the Wayland test dependencies. The fixture supplies Tailscale status and identity data, with SSH disabled.
 * `bin/test` runs both workspace packages. [Transport tests](../crates/backend/src/remote/tests.rs) cover multiple windows, connection loss, delayed readers, paste failure and protocol errors.
 * `bin/test --terminal` includes [snapshot tests](../vendor/alacritty_terminal/tests/snapshot.rs) that restore a terminal and check subsequent output and resizes.
-* After `make build`, run `bin/test-wayland target/release/multi-term -k another_computer -k server_team -k server_layout -k token_usage -k review_workers -k recover_`. The SSH fixture uses a local process with no display. The team fixture runs offline.
+* After `make build`, run `bin/test-wayland target/release/acid -k another_computer -k server_team -k server_layout -k token_usage -k review_workers -k recover_`. The SSH fixture uses a local process with no display. The team fixture runs offline.
 
 ## Private installation offers
 

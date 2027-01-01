@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <title>Multi Term</title>
-  <rect x="1.5" y="1.5" width="61" height="61" rx="14" fill="#252628" stroke="#494a4c"/>
-  <path fill="#f6f3eb" d="M12 48V28a12 12 0 0 1 20-8.944A12 12 0 0 1 52 28v8h-8v-8a4 4 0 0 0-8 0v20h-8V28a4 4 0 0 0-8 0v20Z"/>
-  <path fill="#ff835a" d="M44 40h8v8h-8z"/>
+  <title>Acid</title>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14" fill="#171b1a" stroke="#404640"/>
+  <path fill="#c0fa62" fill-rule="evenodd" d="M9 49 24 14h10l15 35h-9l-3-8H21l-3 8zm15-15h10l-5-13z"/>
+  <path fill="#f5f7f0" d="M42 49h13v5H42z"/>
 </svg>

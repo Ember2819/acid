@@ -10,9 +10,10 @@ use std::{
     process::ExitCode,
 };
 
-const TEXT: &str = include_str!("../../../../share/skills/multi-term/SKILL.md");
+const TEXT: &str = include_str!("../../../../share/skills/acid/SKILL.md");
 /// Every copy has this line. A file without it was written by someone else.
-const MARK: &str = "<!-- Managed by Multi Term.";
+const MARK: &str = "<!-- Managed by Acid.";
+const LEGACY_MARK: &str = "<!-- Managed by Multi Term.";
 
 #[derive(Debug, PartialEq)]
 enum State {
@@ -30,9 +31,9 @@ struct Copy {
 
 impl Copy {
     fn state(&self) -> io::Result<State> {
-        Ok(match fs::read_to_string(&self.path) {
+        Ok(match crate::settings::read_bounded(&self.path, 1 << 20) {
             Ok(text) if text == TEXT => State::Current,
-            Ok(text) if text.contains(MARK) => State::Outdated,
+            Ok(text) if text.contains(MARK) || text.contains(LEGACY_MARK) => State::Outdated,
             Ok(_) => State::Foreign,
             Err(e) if e.kind() == io::ErrorKind::NotFound => State::Missing,
             Err(e) if e.kind() == io::ErrorKind::InvalidData => State::Foreign,
@@ -58,7 +59,20 @@ impl Copy {
 
 /// Claude Code has a folder of its own. The others share one.
 fn copies(home: &Path, claude: Option<PathBuf>) -> [Copy; 2] {
-    let file = |root: PathBuf| root.join("skills/multi-term/SKILL.md");
+    let file = |root: PathBuf| {
+        let path = root.join("skills/acid/SKILL.md");
+        // Keep existing skill paths and any per-file disable settings. A
+        // third-party skill with the former name has no bearing on Acid.
+        let legacy = root.join("skills/multi-term/SKILL.md");
+        if !path.exists()
+            && crate::settings::read_bounded(&legacy, 1 << 20)
+                .is_ok_and(|text| text.contains(LEGACY_MARK) || text.contains(MARK))
+        {
+            legacy
+        } else {
+            path
+        }
+    };
     [
         Copy {
             readers: "Claude Code",
@@ -88,7 +102,7 @@ fn install_in(copies: &[Copy]) -> Result<String> {
     for copy in copies {
         if copy.state()? == State::Foreign {
             bail!(
-                "{} is not from Multi Term. Move it away to install the skill",
+                "{} is not from Acid. Move it away to install the skill",
                 copy.path.display()
             );
         }
@@ -141,7 +155,7 @@ pub fn command(command: SkillCommand) -> Result<ExitCode> {
             for copy in installed()? {
                 let state = match copy.state()? {
                     State::Current => "installed",
-                    State::Outdated => "outdated, run multi-term skill install",
+                    State::Outdated => "outdated, run acid skill install",
                     State::Missing => "not installed",
                     State::Foreign => "another skill has this name",
                 };
@@ -193,6 +207,21 @@ mod tests {
     }
 
     #[test]
+    fn update_legacy_skill_without_duplicating_or_replacing_a_foreign_skill() {
+        let home = tempfile::tempdir().unwrap();
+        let old = home.path().join(".agents/skills/multi-term/SKILL.md");
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, LEGACY_MARK).unwrap();
+        install_in(&copies(home.path(), None)).unwrap();
+        assert_eq!(fs::read_to_string(&old).unwrap(), TEXT);
+        assert_eq!(copies(home.path(), None)[1].path, old);
+        fs::write(&old, "mine").unwrap();
+        install_in(&copies(home.path(), None)).unwrap();
+        assert_eq!(fs::read_to_string(&old).unwrap(), "mine");
+        assert!(home.path().join(".agents/skills/acid/SKILL.md").is_file());
+    }
+
+    #[test]
     fn the_skill_meets_the_limits_of_every_agent() {
         let header = TEXT.strip_prefix("---\n").unwrap();
         let (header, body) = header.split_once("\n---\n").unwrap();
@@ -202,7 +231,7 @@ mod tests {
                 .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
                 .unwrap()
         };
-        assert_eq!(field("name"), "multi-term");
+        assert_eq!(field("name"), "acid");
         assert!(field("description").len() <= 1024);
         assert!(
             !field("description").contains(": "),
@@ -210,18 +239,37 @@ mod tests {
         );
         assert!(body.contains(MARK));
         assert!(body.lines().count() < 500);
-        // Reading and messages only. Anything that acts asks the user first.
+        // A wildcard after "team" would also grant batch execution and cancellation.
         for tool in field("allowed-tools").split(", ") {
-            let verb = tool.strip_prefix("Bash(multi-term ").unwrap();
-            let verb = verb.trim_end_matches([')', '*', ' ']);
-            assert!(["ls", "read", "wait", "team"].contains(&verb), "{tool}");
+            let verb = tool
+                .strip_prefix("Bash(acid ")
+                .unwrap()
+                .strip_suffix(')')
+                .unwrap();
+            assert!(
+                matches!(
+                    verb,
+                    "ls" | "ls *"
+                        | "read *"
+                        | "wait *"
+                        | "team"
+                        | "team send *"
+                        | "team ask *"
+                        | "team inbox"
+                        | "team feed"
+                        | "team post *"
+                        | "team claim *"
+                        | "team release *"
+                ),
+                "{tool}"
+            );
         }
     }
 
     #[test]
     fn every_command_in_the_skill_can_be_parsed() {
         let mut found = 0;
-        for line in TEXT.lines().filter(|l| l.starts_with("multi-term ")) {
+        for line in TEXT.lines().filter(|l| l.starts_with("acid ")) {
             let line = line.split(" #").next().unwrap().trim();
             assert!(super::super::client::understands(line), "{line}");
             found += 1;

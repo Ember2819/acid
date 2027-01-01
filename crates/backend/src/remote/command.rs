@@ -17,22 +17,22 @@ use std::{
 
 pub const HELP: &str = "Sessions without a window
 
-  multi-term-server serve [-s NAME] [-d DIR]   Run a session in the foreground
-  multi-term-server attach [-s NAME] [-d DIR] [--running]
-                                               Connect standard input and output to a
-                                               session, and start it unless --running
-  multi-term activity [--json]                 Activity across saved machines
-  multi-term machines                          Discover Multi Term servers
-  multi-term machines install-command   Print one command for another Linux machine
-  multi-term machines enable | disable         Toggle personal tailnet sharing
-  multi-term machines pair DEVICE              Request shell access
-  multi-term machines allow DEVICE CODE        Approve a pending request
-  multi-term machines revoke DEVICE            Remove shell access
-  multi-term-server tailnet                    Run the listener in the foreground
-  multi-term machines add|setup|remove HOST    Manage saved hosts or install via SSH
-  multi-term recovery [forget [--server] NAME]  Saved sessions
-  multi-term automations check                 Validate event rules
-  multi-term-server sessions                   List the sessions of this kind
+  acid-server serve [-s NAME] [-d DIR]   Run a session in the foreground
+  acid-server attach [-s NAME] [-d DIR] [--running]
+                                         Connect standard input and output to a
+                                         session, and start it unless --running
+  acid activity [--json]                 Activity across saved machines
+  acid machines                          Discover Acid servers
+  acid machines install-command          Print one command for another Linux machine
+  acid machines enable | disable         Toggle personal tailnet sharing
+  acid machines pair DEVICE              Request shell access
+  acid machines allow DEVICE CODE        Approve a pending request
+  acid machines revoke DEVICE            Remove shell access
+  acid-server tailnet                    Run the listener in the foreground
+  acid machines add|setup|remove HOST    Manage saved hosts or install via SSH
+  acid recovery [forget [--server] NAME]  Saved sessions
+  acid automations check                 Validate event rules
+  acid-server sessions                   List the sessions of this kind
 
 Use --host ts:DEVICE for direct tailnet connections or --host HOST for SSH.
 Closing the window leaves the session running.";

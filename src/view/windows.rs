@@ -68,7 +68,7 @@ fn open_reserved(
     };
     let options = WindowOptions {
         titlebar: None,
-        app_id: Some("multi-term".into()),
+        app_id: Some("acid".into()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
             window_size,

@@ -41,7 +41,7 @@ impl Change {
                 "Stop sharing",
             ),
             Self::Install(host) => (
-                format!("Install or replace multi-term-server on {host}?"),
+                format!("Install or replace acid-server on {host}?"),
                 "Install server",
             ),
             Self::Device(m) if m.action == Mode::Allow => (
@@ -677,7 +677,7 @@ impl View {
         let start = self.menu_scroll.reveal(self.choice, count, positions);
         let empty = if machines {
             if !self.hub.scanned {
-                "Finding Multi Term servers…"
+                "Finding Acid servers…"
             } else {
                 "No servers online. Choose Share this machine on your other computer."
             }

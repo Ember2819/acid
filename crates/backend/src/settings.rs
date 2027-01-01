@@ -1,6 +1,7 @@
 //! Preferences are plain TOML. The settings panel only writes fields the user
 //! changed and re-reads the file before applying a patch, preserving comments.
 mod store;
+pub(crate) use store::revision;
 pub mod watch;
 
 pub use store::{Revision, WriteOutcome, atomic_update, atomic_write};
@@ -98,7 +99,16 @@ impl Default for Settings {
 pub const MAX_DOCUMENT: usize = 1 << 20;
 
 pub fn read_document(path: &Path) -> std::io::Result<String> {
-    let too_large = || std::io::Error::new(ErrorKind::InvalidData, "File exceeds 1 MiB");
+    read_bounded(path, MAX_DOCUMENT)
+}
+
+pub(crate) fn read_bounded(path: &Path, max: usize) -> std::io::Result<String> {
+    let too_large = || {
+        std::io::Error::new(
+            ErrorKind::InvalidData,
+            format!("File exceeds {} MiB", max >> 20),
+        )
+    };
     // A FIFO in the config tree must never hold the UI waiting for a writer.
     let file = fs::OpenOptions::new()
         .read(true)
@@ -111,13 +121,12 @@ pub fn read_document(path: &Path) -> std::io::Result<String> {
             "Expected a regular file",
         ));
     }
-    if meta.len() > MAX_DOCUMENT as u64 {
+    if meta.len() > max as u64 {
         return Err(too_large());
     }
     let mut text = String::new();
-    file.take(MAX_DOCUMENT as u64 + 1)
-        .read_to_string(&mut text)?;
-    if text.len() > MAX_DOCUMENT {
+    file.take(max as u64 + 1).read_to_string(&mut text)?;
+    if text.len() > max {
         return Err(too_large());
     }
     Ok(text)

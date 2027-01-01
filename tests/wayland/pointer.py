@@ -1,4 +1,4 @@
-"""Pointer tests for Multi Term on native Wayland.
+"""Pointer tests for Acid on native Wayland.
 
 A virtual mouse (pointer.c, built for each run in the private directory) clicks,
 drags and scrolls inside the private headless Sway of harness.py. As in suite.py,
@@ -494,6 +494,30 @@ def compact_preferences_picker(desk):
     mouse.click(x + 272, y + 178)
     desk.until("the selected theme to be saved", lambda: '"paper"' in config.read_text())
     equal(app.shells(), [shell], "Shell after choosing a theme")
+
+
+@test
+def click_skills_manager(desk):
+    """Install the bundled skill only after confirmation, then inspect both providers' copies."""
+    with suite.offline_agents(desk):
+        app, mouse, [shell] = start(desk)
+        home = desk.dirs["home"]
+        shared, claude = [home / root / "skills/acid/SKILL.md" for root in (".agents", ".claude")]
+        x, y = W / 2, H / 2
+        app.press("ctrl+alt+s")
+        mouse.click(x + 205, y + 236)  # Install Acid skill
+        mouse.click(x + 229, y + 236)  # Cancel
+        check(not shared.exists() and not claude.exists(), "Installed after cancellation")
+        mouse.click(x + 205, y + 236)
+        mouse.click(x + 320, y + 236)  # Confirm
+        desk.until("both copies of the skill", lambda: shared.exists() and claude.exists())
+        mouse.click(x + 235, y + 188)  # Copy path
+        desk.until("the shared skill path", lambda: desk.clipboard() == str(shared))
+        mouse.click(x - 228, y - 196)  # Claude Code
+        mouse.click(x + 320, y + 188)  # Copy path is the only action for a Claude skill
+        desk.until("the Claude skill path", lambda: desk.clipboard() == str(claude))
+        mouse.click(x + 356, y - 236)  # Close
+        app.expect_shell(shell, where="after closing Skills and MCP servers")
 
 
 @test

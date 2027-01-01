@@ -125,18 +125,6 @@ impl View {
             self.select_match(ids, desk);
         }
         let selected = self.selected(desk);
-        if let Some(Menu::Message(id)) = self.menu
-            && (id != selected
-                || desk.managed_member(id).is_none()
-                || matches!(self.mode, Mode::Grid(_))
-                || (self.single.is_none() && desk.detached.contains_key(&id)))
-        {
-            self.hide_menu(desk);
-        }
-        self.agents.drafts.retain(|id, _| desk.team(*id).is_some());
-        self.agents
-            .layouts
-            .retain(|id, _| desk.managed_member(*id).is_some());
         let held = p.window.is_window_active() && self.holding(desk);
         let focused = p.window.is_window_active()
             && !held
@@ -163,7 +151,7 @@ impl View {
             self.pty_focus = focus_id;
         }
         let title = format!(
-            "{}  —  {}  ·  Multi Term",
+            "{}  —  {}  ·  Acid",
             desk.member(selected)
                 .map_or_else(|| desk.terms[&selected].label(), |m| &m.title),
             desk.name
@@ -712,10 +700,26 @@ impl View {
         let exited = desk.terms[&id].exited;
         // A held command has no live PTY to reflow. Give its status a final
         // line of its own so even the last line of output can be selected.
-        let managed = desk.managed_member(id).is_some();
-        let footer = if managed && full && !detached {
-            self.agent_footer_height(id, target.w, target.h - header, p)
-        } else if full && !detached && exited.is_some() && target.h - header >= 96. {
+        let (r, target) = if regular
+            && desk.member(id).is_some()
+            && full
+            && detail > 0.999
+            && (r.w - target.w).abs() < 1.
+            && (r.h - target.h).abs() < 1.
+        {
+            let center = self.project_workspace(id, r, desk, p);
+            (
+                center,
+                Rect {
+                    x: target.x + center.x - r.x,
+                    w: center.w,
+                    ..target
+                },
+            )
+        } else {
+            (r, target)
+        };
+        let footer = if full && !detached && exited.is_some() && target.h - header >= 96. {
             32.
         } else {
             0.
@@ -904,10 +908,6 @@ impl View {
             }
             self.hit(Target::Pane(id), Rect::new(r.x, r.y, r.w, r.h - footer));
             self.hit(Target::Header(id), head);
-            if managed && footer > 0. && !animate {
-                let strip = Rect::new(r.x, r.bottom() - footer, r.w, footer);
-                self.draw_agent_footer(id, strip, active, desk, p);
-            }
             if !animate && self.menu.is_none() {
                 let term = &desk.terms[&id];
                 let cursor = (screen.cursor.1 + 1) as f32 * sized.height;
@@ -1110,6 +1110,23 @@ impl View {
         if self.drag.is_some() || !self.hover_ready {
             return;
         }
+        if matches!(target, Target::Agent(agents::Hit::ChooseWorker(_))) {
+            if let Some(hit) = self.hits.iter().rev().find(|h| h.target == target) {
+                self.tooltip(p, hit.bounds, "Add a worker", false);
+            }
+            return;
+        }
+        if target == Target::Agent(agents::Hit::ToggleWorkspace) {
+            if let Some(hit) = self.hits.iter().rev().find(|h| h.target == target) {
+                let label = if self.agents.hide_workspace {
+                    "Show team panel"
+                } else {
+                    "Hide team panel"
+                };
+                self.tooltip(p, hit.bounds, label, false);
+            }
+            return;
+        }
         if matches!(target, Target::TabClose(_)) {
             if let Some(hit) = self.hits.iter().rev().find(|h| h.target == target) {
                 self.tooltip(p, hit.bounds, "Close tab", self.sidebar(desk));
@@ -1133,6 +1150,7 @@ impl View {
             Action::Agents => ("Agents and teams", None),
             Action::Inbox => ("Activity inbox", None),
             Action::Stats => ("Token usage", None),
+            Action::Inventory => ("Skills and MCP servers", None),
             Action::Commands => ("Commands", None),
             Action::Overview if self.mode != Mode::Tabs => ("Return to tabs", Some("Esc")),
             Action::Overview => ("All terminals", None),

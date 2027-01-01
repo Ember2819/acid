@@ -365,6 +365,10 @@ pub struct Terminal {
     /// Only explicitly launched agents may be restarted. Never infer a
     /// restart instruction from a child process name or a status sequence.
     pub(crate) launched_cli: Option<crate::agents::Provider>,
+    /// One-time startup consent, consumed by join and never checkpointed.
+    pub(crate) worker_folder: Option<PathBuf>,
+    /// The native CLI in this pane is waiting on another pane's onboarding.
+    pub(crate) starting_after: Option<Id>,
     /// The time and the command to type once the shell is ready.
     pending_cli: Option<(Instant, String)>,
     pub program: Program,
@@ -385,7 +389,6 @@ pub struct Terminal {
     copy: Option<CopyMode>,
     /// Only the boundary matters. Never store the text typed into a PTY.
     unfinished_input: bool,
-    last_message: Option<crate::agents::Tone>,
     history_limit: usize,
     /// Input held back by a paste which is still being read.
     held: RefCell<Queue<Box<dyn std::any::Any + Send>>>,
@@ -462,6 +465,8 @@ impl Terminal {
             cli: None,
             pending_cli: None,
             launched_cli: None,
+            worker_folder: None,
+            starting_after: None,
             program: Program::default(),
             draft: agent::Draft::default(),
             keys: 0,
@@ -477,7 +482,6 @@ impl Terminal {
             cache: None,
             copy: None,
             unfinished_input: false,
-            last_message: None,
             history_limit: 0,
             held: RefCell::default(),
             paste_error: None,
@@ -492,63 +496,6 @@ impl Terminal {
             scroll_pixels: 0.,
         };
         (terminal, proxy)
-    }
-
-    /// Headless agents already use stdin/stdout for their CLI protocol.
-    /// Give each one a real Alacritty grid for scrollback, selection, search,
-    /// resize and previews, with no extra shell capable of executing messages.
-    pub fn transcript(id: Id, cwd: PathBuf, size: Size, theme: Theme, sender: Sender<Id>) -> Self {
-        Self::buffer(id, cwd, size, theme, sender).0
-    }
-
-    pub fn is_transcript(&self) -> bool {
-        match &self.remote {
-            Some(remote) => remote.facts.transcript,
-            None => self.replies.output.get().is_none(),
-        }
-    }
-
-    pub fn append_message(&mut self, tone: crate::agents::Tone, text: &str) {
-        use crate::agents::Tone;
-        debug_assert!(self.is_transcript());
-        let style = match tone {
-            Tone::Heading => "\x1b[1;36m",
-            Tone::You => "\x1b[1;34mYou\x1b[0m  ",
-            Tone::Message => "\x1b[0m",
-            Tone::Note => "\x1b[2m",
-            Tone::Error => "\x1b[31m",
-        };
-        let mut line = String::with_capacity(text.len() + 40);
-        // Leave the cursor at the end of the reply. Even a tiny float
-        // should show text instead of two empty trailing rows.
-        if let Some(last) = self.last_message.replace(tone) {
-            line.push_str("\r\n");
-            if !matches!(last, Tone::Heading) && !matches!((last, tone), (Tone::Note, Tone::Note)) {
-                line.push_str("\r\n");
-            }
-        }
-        line.push_str("\x1b[?25l");
-        line.push_str(style);
-        // Only app-owned formatting reaches the parser. A tool's answer must
-        // never set a title, send a reply, alter the clipboard or erase history.
-        for ch in text.chars() {
-            match ch {
-                '\n' => line.push_str("\r\n"),
-                '\t' => line.push_str("    "),
-                c if !c.is_control() => line.push(c),
-                _ => {}
-            }
-        }
-        line.push_str("\x1b[0m");
-        let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
-        {
-            let mut term = self.term.lock();
-            parser.advance(&mut *term, line.as_bytes());
-            let tapped = &self.mailbox.tapped;
-            tapped.parsed(self.id, self.size, &term, line.as_bytes(), true);
-        }
-        self.cache = None;
-        self.mailbox.revision.fetch_add(1, Ordering::Release);
     }
 
     pub fn spawn(
@@ -585,7 +532,7 @@ impl Terminal {
             env: [
                 ("TERM".into(), "xterm-256color".into()),
                 ("COLORTERM".into(), "truecolor".into()),
-                ("TERM_PROGRAM".into(), "multi-term".into()),
+                ("TERM_PROGRAM".into(), "acid".into()),
                 (
                     "TERM_PROGRAM_VERSION".into(),
                     env!("CARGO_PKG_VERSION").into(),
@@ -837,6 +784,7 @@ impl Terminal {
             // Never type into a password prompt or a startup subprocess.
             let (_, command) = self.pending_cli.take().unwrap();
             self.cli = None;
+            self.worker_folder = None;
             anyhow::bail!("Shell was not ready. Run {command} at the prompt.");
         }
         Ok(self.pending_cli.is_some())
@@ -984,7 +932,7 @@ impl Terminal {
     }
 
     pub fn label(&self) -> &str {
-        if short_title(&self.title) || (self.is_transcript() && visible_label(&self.title)) {
+        if short_title(&self.title) {
             &self.title
         } else if self.process.is_empty() {
             "Terminal"
@@ -1608,21 +1556,6 @@ stty sane; read -r _"#);
         assert!(t.contains("BOUNDED"));
         assert!(t.contains("5]11;rgb:1313/1616/1d1d1typed"));
         t.input(b"\r".to_vec());
-    }
-
-    #[test]
-    fn transcripts_cannot_execute_terminal_controls_or_write_the_clipboard() {
-        let (tx, _rx) = async_channel::unbounded();
-        let mut t = Terminal::transcript(5, "/tmp".into(), Size::default(), Theme::default(), tx);
-        t.append_message(crate::agents::Tone::Heading, "Manager");
-        t.append_message(
-            crate::agents::Tone::Message,
-            "\x1b[2J\x1b]2;overridden\x07\x1b]52;c;YQ==\x07\nReview complete",
-        );
-        let changes = t.take_changes();
-        assert!(changes.title.is_none() && changes.clipboard.is_none());
-        assert!(t.contains("Manager") && t.contains("Review complete"));
-        assert!(t.is_transcript() && !t.accepts_paste() && !t.busy());
     }
 
     #[test]

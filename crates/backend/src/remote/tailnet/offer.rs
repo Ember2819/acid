@@ -14,12 +14,16 @@ use std::{
 
 const FILES: [&str; 3] = [
     "install-server.sh",
-    "multi-term-server-linux-x86_64.tar.gz",
-    "multi-term-server-linux-aarch64.tar.gz",
+    "acid-server-linux-x86_64.tar.gz",
+    "acid-server-linux-aarch64.tar.gz",
 ];
 const OFFER: &str = "install-offer";
 const EXPIRY: Duration = Duration::from_secs(3600);
-const GH: &str = "gh release download -R Ember2819/multi-term -p install-server.sh -O - | sh";
+const GH: &str = concat!(
+    "gh release download v",
+    env!("CARGO_PKG_VERSION"),
+    " -R Ember2819/acid -p install-server.sh -O - | sh"
+);
 
 fn bundles() -> Result<PathBuf> {
     let data = env::var_os("XDG_DATA_HOME")

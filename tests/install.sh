@@ -5,13 +5,13 @@ set -eu
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-export HOME=$work/home
+export HOME="$work/home"
 mkdir -p "$HOME" "$work/out/release" "$work/empty"
-cat > "$work/out/release/multi-term" <<'STUB'
+cat > "$work/out/release/acid" <<'STUB'
 #!/bin/sh
 printf '<%s>\n' "$*" >> "$HOME/ran"
 STUB
-cp "$work/out/release/multi-term" "$work/out/release/multi-term-server"
+cp "$work/out/release/acid" "$work/out/release/acid-server"
 
 package() {
     env -i PATH="$PATH" HOME="$HOME" CARGO_TARGET_DIR="$work/out" \
@@ -26,28 +26,38 @@ validate() {
 
 stage="$work/stage dir"
 package install-server-files PREFIX=/usr DESTDIR="$stage"
-test -x "$stage/usr/bin/multi-term-server"
-test "$(readlink "$stage/usr/bin/multi-term")" = multi-term-server
+test -x "$stage/usr/bin/acid-server"
+test "$(readlink "$stage/usr/bin/acid")" = acid-server
+test "$stage/usr/bin/multi-term" -ef "$stage/usr/bin/acid-server"
+test "$stage/usr/bin/multi-term-server" -ef "$stage/usr/bin/acid-server"
 test ! -e "$stage/usr/share"
 package uninstall-server PREFIX=/usr DESTDIR="$stage"
 test -z "$(find "$stage" \( -type f -o -type l \))"
+old=$stage/usr/share/applications/multi-term.desktop
+mkdir -p "$(dirname "$old")"
+printf '%s\n' 'Name=Multi Term' 'Exec=/usr/bin/multi-term' 'StartupWMClass=multi-term' > "$old"
 package install-files PREFIX=/usr DESTDIR="$stage"
-desktop=$stage/usr/share/applications/multi-term.desktop
+test ! -e "$old"
+test "$stage/usr/bin/multi-term" -ef "$stage/usr/bin/acid"
+desktop=$stage/usr/share/applications/acid.desktop
 validate "$desktop"
-grep -Fxq "Exec=/usr/bin/multi-term" "$desktop"
-grep -Fxq "Exec=/usr/bin/multi-term --ephemeral" "$desktop"
-test -x "$stage/usr/bin/multi-term"
+grep -Fxq "Name=Acid" "$desktop"
+grep -Fxq "StartupWMClass=acid" "$desktop"
+grep -Fxq "Exec=/usr/bin/acid" "$desktop"
+grep -Fxq "Exec=/usr/bin/acid --ephemeral" "$desktop"
+test -x "$stage/usr/bin/acid"
 package install-server-files PREFIX=/usr DESTDIR="$stage"
-test ! -L "$stage/usr/bin/multi-term"
-test -x "$stage/usr/bin/multi-term-server"
-cmp assets/icon.svg "$stage/usr/share/icons/hicolor/scalable/apps/multi-term.svg"
+test ! -L "$stage/usr/bin/acid"
+test -x "$stage/usr/bin/acid-server"
+cmp assets/icon.svg "$stage/usr/share/icons/hicolor/scalable/apps/acid.svg"
 for shell in bash zsh; do
-    cmp "share/shell-integration/multi-term.$shell" \
-        "$stage/usr/share/multi-term/shell-integration/multi-term.$shell"
+    cmp "share/shell-integration/acid.$shell" "$stage/usr/share/multi-term/shell-integration/multi-term.$shell"
+    cmp "share/shell-integration/acid.$shell" \
+        "$stage/usr/share/acid/shell-integration/acid.$shell"
 done
 touch "$stage/usr/bin/keep"
 package uninstall PREFIX=/usr DESTDIR="$stage"
-test "$(find "$stage" -type f)" = "$stage/usr/bin/keep"
+test "$(find "$stage" \( -type f -o -type l \))" = "$stage/usr/bin/keep"
 
 # Try both actions without BINDIR in PATH. GioUnix isn't a build dependency.
 gio=
@@ -62,11 +72,16 @@ if [ -z "$gio" ]; then
 fi
 for path in "$HOME/.local" "$work/tools & tests" "$work/tools 100%"; do
     mkdir -p "$path/bin"
-    ln -s "$stage/usr/bin/keep" "$path/bin/multi-term"
+    ln -s "$stage/usr/bin/keep" "$path/bin/acid"
     package install-files PREFIX="$path"
-    test ! -L "$path/bin/multi-term"
+    # An old launcher uses the same quoting for spaces and percent signs.
+    old=$path/share/applications/multi-term.desktop
+    sed -e 's/^Name=Acid$/Name=Multi Term/' -e 's|/acid|/multi-term|g' -e 's/^StartupWMClass=acid$/StartupWMClass=multi-term/' "$path/share/applications/acid.desktop" > "$old"
+    package install-files PREFIX="$path"
+    test ! -e "$old"
+    test ! -L "$path/bin/acid"
     test ! -s "$stage/usr/bin/keep"
-    validate "$path/share/applications/multi-term.desktop"
+    validate "$path/share/applications/acid.desktop"
     if [ -n "$gio" ]; then
         : > "$HOME/ran"
         env -i PATH=/usr/bin:/bin HOME="$HOME" XDG_DATA_HOME="$path/share" \
@@ -78,7 +93,7 @@ from gi.repository import GioUnix
 from pathlib import Path
 from time import monotonic, sleep
 
-app = GioUnix.DesktopAppInfo.new("multi-term.desktop")
+app = GioUnix.DesktopAppInfo.new("acid.desktop")
 assert app and app.launch([], None)
 # Older GioUnix typelibs expose this as a function without a bound receiver.
 GioUnix.DesktopAppInfo.launch_action(app, "Independent", None)
@@ -92,6 +107,6 @@ while True:
 PY
     fi
     package uninstall PREFIX="$path"
-    test ! -e "$path/bin/multi-term"
+    test ! -e "$path/bin/acid"
 done
 echo "Package and desktop checks passed"

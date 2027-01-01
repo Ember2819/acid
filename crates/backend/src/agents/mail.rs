@@ -21,7 +21,7 @@ const MAX_TITLE: usize = 72;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Letter {
-    /// `None` if nobody can be answered, as for a notice from Multi Term.
+    /// `None` if nobody can be answered, as for a notice from Acid.
     pub from: Option<Id>,
     pub sender: String,
     pub to: Id,
@@ -776,7 +776,7 @@ mod tests {
         let rx = wait(&mut mail, BOSS, Some(ANN));
         let notice = Letter {
             from: None,
-            sender: "Multi Term".into(),
+            sender: "Acid".into(),
             to: BOSS,
             text: "gone".into(),
             title: None,

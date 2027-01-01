@@ -1,4 +1,4 @@
-"""Opt-in endurance test for Multi Term on a private headless Wayland desktop.
+"""Opt-in endurance test for Acid on a private headless Wayland desktop.
 
 Runs in the foreground until --duration has passed, a check fails, or a signal
 arrives. One session keeps several shells alive: the first prints a line every
@@ -34,7 +34,7 @@ from pathlib import Path
 
 from harness import Desktop, Failure, Process, check, descendants, equal
 
-DEFAULT_BINARY = Path(__file__).resolve().parents[2] / "target/debug/multi-term"
+DEFAULT_BINARY = Path(__file__).resolve().parents[2] / "target/debug/acid"
 SCROLLBACK = 10_000  # The app's default, which warming up fills.
 BURST_LINES = 1_500
 BURSTING = 3  # Shells after the first that print bursts.

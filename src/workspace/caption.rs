@@ -50,7 +50,7 @@ impl Workspace {
             t.path(),
         );
         if let Some(member) = member {
-            caption.detail = if self.managed_member(id).is_some() {
+            caption.detail = if self.batch_status(id).is_some() {
                 format!("{}  ·  {}", member.provider.label(), member.phase.label())
             } else if t.cli.is_some() {
                 // The icon says which agent it is, so the task can take its place.

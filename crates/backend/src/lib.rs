@@ -11,6 +11,7 @@ pub mod control;
 pub mod copy_mode;
 pub mod hub;
 pub mod input;
+pub mod inventory;
 pub mod keys;
 pub mod launch;
 pub mod layout;

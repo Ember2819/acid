@@ -4,12 +4,12 @@
 set -eu
 
 install_server() (
-    repo=Ember2819/multi-term
+    repo=Ember2819/acid
     version='@VERSION@'
     case "$(uname -s):$(uname -m)" in
         Linux:x86_64|Linux:amd64) arch=x86_64; digest='@X86_64@' ;;
         Linux:aarch64|Linux:arm64) arch=aarch64; digest='@AARCH64@' ;;
-        *) echo "Multi Term server supports Linux x86-64 and ARM64." >&2; exit 1 ;;
+        *) echo "Acid server supports Linux x86-64 and ARM64." >&2; exit 1 ;;
     esac
     case "${1-}" in
         --help|-h) echo "Usage: sh install-server.sh [--no-enable]"; exit 0 ;;
@@ -22,10 +22,10 @@ install_server() (
     umask 077
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
-    asset=multi-term-server-linux-$arch.tar.gz
+    asset=acid-server-linux-$arch.tar.gz
     archive=$work/$asset
     if [ -n "${MULTI_TERM_SOURCE:-}" ]; then
-        # An expiring offer from the user's own Multi Term instance.
+        # An expiring offer from the user's own Acid instance.
         curl -qfsS --interface tailscale0 --noproxy '*' --connect-timeout 10 --max-time 180 \
             "$MULTI_TERM_SOURCE/$asset" -o "$archive"
     elif command -v gh >/dev/null && gh auth status --hostname github.com >/dev/null 2>&1; then

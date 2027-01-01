@@ -9,6 +9,7 @@ mod grid_find;
 mod history;
 mod hub;
 mod ime;
+mod inventory;
 mod layout_preview;
 mod links;
 mod menu;
@@ -89,12 +90,12 @@ impl Hold {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
     Agents,
-    Message(Id),
     Commands,
     Shortcuts,
     Record,
     Preferences,
     Stats,
+    Inventory,
     Hub,
     Review,
     Sessions,
@@ -116,6 +117,7 @@ enum Menu {
 enum Target {
     Agent(agents::Hit),
     Stats(stats::Hit),
+    Inventory(inventory::Hit),
     Hub(hub::Hit),
     Review(review::Hit),
     Action(Action),
@@ -165,7 +167,7 @@ impl Target {
 
     fn cursor(self) -> CursorStyle {
         match self {
-            Self::Pane(_) | Self::Agent(agents::Hit::Compose(_)) => CursorStyle::IBeam,
+            Self::Pane(_) => CursorStyle::IBeam,
             Self::Header(_)
             | Self::Move
             | Self::Strip
@@ -298,6 +300,7 @@ struct View {
     choice: usize,
     history: history::Search,
     stats: stats::Stats,
+    inventory: inventory::Inventory,
     hub: hub::Hub,
     review: review::Review,
     link: Option<(Id, crate::text_index::Link)>,
@@ -414,6 +417,7 @@ impl View {
             choice: 0,
             history: history::Search::default(),
             stats: stats::Stats::default(),
+            inventory: Default::default(),
             hub: Default::default(),
             review: Default::default(),
             link: None,
@@ -649,6 +653,7 @@ impl Render for View {
         }
         self.schedule_search(cx);
         self.schedule_stats(cx);
+        self.schedule_inventory(cx);
         self.schedule_hub(cx);
         self.schedule_review(cx);
         self.schedule_palette_preview(cx);

@@ -121,9 +121,9 @@ impl Place {
                 let attach = attach.collect::<Vec<_>>().join(" ");
                 let script = format!(
                     "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; \
-                     for own in multi-term-server multi-term; do \
+                     for own in acid-server acid multi-term-server multi-term; do \
                      command -v $own >/dev/null && exec $own {attach}; done; \
-                     echo 'Install multi-term-server on this computer first' >&2; exit 127"
+                     echo 'Install acid-server on this computer first' >&2; exit 127"
                 );
                 command.arg("--").arg(host);
                 command.arg(format!("exec sh -c {}", quote(&script)));

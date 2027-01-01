@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use std::{env, fs, io::Write, process::Command};
 
+// Keep the unit and ownership marker stable across upgrades.
 const UNIT: &str = "multi-term-tailnet.service";
 const HEADER: &str = "# Managed by multi-term machines enable\n";
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -61,11 +62,8 @@ pub fn share(on: bool) -> Result<String> {
         return Ok("Tailnet sharing is off".into());
     }
     let network = super::nodes::Network::current()?;
-    let binary = env::current_exe()?.with_file_name("multi-term-server");
-    ensure!(
-        binary.is_file(),
-        "Install multi-term-server alongside Multi Term"
-    );
+    let binary = env::current_exe()?.with_file_name("acid-server");
+    ensure!(binary.is_file(), "Install acid-server alongside Acid");
     let exe = binary.to_str().context("Invalid server path")?;
     ensure!(!exe.contains(char::is_control), "Invalid server path");
     let exe = exe
@@ -93,7 +91,7 @@ pub fn share(on: bool) -> Result<String> {
     // The listener can be stopped while detached session processes keep running.
     write!(
         file,
-        "{HEADER}[Unit]\nDescription=Multi Term tailnet listener\n\n[Service]\nExecStart=\"{exe}\" tailnet\nRestart=on-failure\nRestartSec=10\nKillMode=process\n\n[Install]\nWantedBy=default.target\n"
+        "{HEADER}[Unit]\nDescription=Acid tailnet listener\n\n[Service]\nExecStart=\"{exe}\" tailnet\nRestart=on-failure\nRestartSec=10\nKillMode=process\n\n[Install]\nWantedBy=default.target\n"
     )?;
     file.persist(path)?;
     systemctl(&["daemon-reload"])?;

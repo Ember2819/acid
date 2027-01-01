@@ -71,7 +71,7 @@ def exercise(desk, server):
             sharing.press("Escape", "ctrl+shift+q", "Return")
             sharing.wait_exit()
         desk.run(["sh", "-c", command])
-        binary = desk.dirs["home"] / ".local" / "bin" / "multi-term-server"
+        binary = desk.dirs["home"] / ".local" / "bin" / "acid-server"
         check(version in desk.run([binary, "--version"]).decode(), "Installed a different server")
         host("machines", "install-command")  # Replaces the previous offer.
         desk.run(["sh", "-c", command], ok=(22,))
@@ -133,7 +133,7 @@ if __name__ == "__main__":
     desktop = Desktop(binary, 15)
     try:
         desktop.start()
-        exercise(desktop, binary.with_name("multi-term-server"))
+        exercise(desktop, binary.with_name("acid-server"))
     except Exception:
         print(desktop.log("tailnet.log", 12))
         for app in desktop.apps:

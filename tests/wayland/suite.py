@@ -1,4 +1,4 @@
-"""Integration tests for Multi Term on native Wayland.
+"""Integration tests for Acid on native Wayland.
 
 Each test starts its own randomly named session in a private headless Sway (see
 harness.py), types with a virtual keyboard, and checks facts that do not depend
@@ -16,13 +16,14 @@ import sys
 import tempfile
 import time
 import traceback
+import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
 from harness import Desktop, Process, check, descendants, equal, proc_stat
 
-DEFAULT_BINARY = Path(__file__).resolve().parents[2] / "target/debug/multi-term"
+DEFAULT_BINARY = Path(__file__).resolve().parents[2] / "target/debug/acid"
 TESTS = []
 
 
@@ -1158,7 +1159,7 @@ def open_team(desk, *crew):
 
 
 def control(app, *args, pane=None, ok=(0,)):
-    """Run a `multi-term` command as a program in a terminal of the app would."""
+    """Run an `acid` command as a program in a terminal of the app would."""
     env = app.desk.env
     command = [app.desk.binary, *args[:1], "-s", app.name, *args[1:]]
     if pane:
@@ -1169,6 +1170,11 @@ def control(app, *args, pane=None, ok=(0,)):
     result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=30)
     check(result.returncode in ok, f"{args} exited with {result.returncode}: {result.stderr}")
     return result.stdout or result.stderr
+
+
+def batch(app, brief, pane=1):
+    """Submit to the independent runner. A native terminal never interprets this text."""
+    return control(app, "team", "run", str(pane), brief)
 
 
 @test
@@ -1188,6 +1194,99 @@ def agents_cli_team(desk):
         app.type("quit", enter=True)
         app.expect_shell(shells[2], where="after a worker quits")
         check(not list(app.dir.glob("call-*")), "CLI tab invoked the automated runner")
+
+
+def codex_trust(app, pane):
+    args = json.loads(app.wait_file(f"options-{pane}"))
+    projects = [arg for arg in args if arg.startswith("projects=")]
+    return tomllib.loads("\n".join(projects)).get("projects", {})
+
+
+@test
+def agents_share_trust(desk):
+    """One native decision per CLI, even when the manager uses a different one."""
+    with offline_agents(desk), patch.dict(desk.env, MT_TRUST_STARTUP="1"):
+        app = desk.app("--team", "codex", "--worker", "claude", "--worker", "codex", "--worker", "claude")
+        app.wait_main()
+        for pane in (1, 2):
+            app.wait_file(f"startup-{pane}")
+        for pane in (3, 4):
+            desk.until("a worker waiting for its own CLI", lambda: "Waiting for" in control(app, "read", str(pane)))
+            check(not app.file(f"startup-{pane}"), "Duplicate startup prompt")
+        desk.until("pending setup in the roster", lambda: "waiting for setup" in control(app, "team", pane=1))
+        control(app, "team", "send", "Worker 2", "hello", pane=1)
+        app.press("Return")
+        app.wait_file("pty-3")
+        equal(json.loads(app.wait_file("got-3-1")), ["Manager", "hello"], "Queued through setup")
+        check(not app.file("startup-4"), "Codex released a Claude worker")
+        app.press("alt+2", "Return")
+        app.wait_file("pty-4")
+        for pane in (1, 2, 3, 4):
+            equal(codex_trust(app, pane), {}, "Native decision was overridden")
+
+
+@test
+def agents_trust_leader_exit(desk):
+    """Quitting the first CLI releases its peer without granting it trust."""
+    with offline_agents(desk), patch.dict(desk.env, MT_TRUST_STARTUP="1"):
+        app = desk.app("--team", "claude", "--workers", "1")
+        app.wait_main()
+        app.wait_file("startup-1")
+        desk.until("worker to await setup", lambda: "waiting for setup" in control(app, "team", pane=1))
+        app.press("ctrl+shift+w", "Return")
+        app.wait_file("startup-2")
+        desk.until("the worker to ask", lambda: "Trust this folder?" in control(app, "read", "2"))
+        check(not app.file("pty-2"), "Trust granted after manager closed")
+        app.press("Return")
+        app.wait_file("pty-2")
+
+
+@test
+def agents_auto_approve(desk):
+    """Only the assigned worker directory gets the override. Preserve other permission prompts."""
+    repo = example_repository(desk)
+    with offline_agents(desk), patch.dict(desk.env, MT_TRUST_STARTUP="1"):
+        app = desk.app("--team", "codex", "--workers", "2", "--auto-approve", "--managed", "--worktrees", "-d", str(repo))
+        app.wait_main()
+        app.wait_file("startup-1")
+        for pane in (2, 3):
+            cwd = json.loads(app.wait_file(f"pty-{pane}"))[2]
+            check(cwd != str(repo), "Worker outside a checkout")
+            equal(codex_trust(app, pane), {cwd: {"trust_level": "trusted"}}, "Worker trust scope")
+            check("read-only" in json.loads(app.wait_file(f"options-{pane}")), "Worker lost its sandbox")
+        check(not app.file("pty-1"), "Manager trust was approved")
+        app.press("Return")
+        equal(codex_trust(app, 1), {}, "Manager override")
+        app.press("ctrl+shift+l", "End", "Return", "Escape")
+        cwd = json.loads(app.wait_file("pty-4"))[2]
+        equal(codex_trust(app, 4), {cwd: {"trust_level": "trusted"}}, "Added worker")
+        app.press("alt+2")
+        app.type("permission", enter=True)
+        desk.until("command permission", lambda: "Allow this?" in control(app, "read", "2"))
+        time.sleep(0.4)
+        check(not app.file("allowed-2"), "Command approval was automated")
+        app.press("Return")
+        app.wait_file("allowed-2")
+        desk.until("team checkpoint", lambda: (checkpoint(desk, app) or {}).get("teams"))
+        check(not checkpoint(desk, app)["teams"][0]["setup"]["auto_approve"], "Consent replayable after recovery")
+
+
+@test
+def agents_auto_approve_launcher(desk):
+    """A remote launcher grants Codex trust for one team and never for arbitrary directories."""
+    repo = example_repository(desk)
+    other = example_repository(desk)
+    with offline_agents(desk):
+        app = desk.app("--host", "local", "-d", str(repo))
+        app.launch()
+        app.press("ctrl+shift+l", "t", "a", "Return")
+        equal(codex_trust(app, 2), {}, "Manager")
+        for pane in (3, 4):
+            equal(codex_trust(app, pane), {str(repo): {"trust_level": "trusted"}}, "Remote worker")
+        control(app, "agent", "codex", "-d", str(other), pane=2)
+        equal(codex_trust(app, 5), {}, "Unrelated project")
+        app.press("alt+1", "ctrl+shift+l", "t", "Return")
+        equal(codex_trust(app, 7), {}, "Next team inherited approval")
 
 
 @test
@@ -1235,31 +1334,31 @@ def agents_map(desk):
             desk.until(f"the team to show {text!r}", lambda: text in control(app, "team", pane=1))
 
         app.press("ctrl+shift+l")
+        app.type("ignored")
+        app.press("Return")
         app.type("tell Worker 1: Fix the parser | hold", enter=True)
-        equal(json.loads(app.wait_file("typed-1")), "tell Worker 1: Fix the parser | hold", "Prompt from the map")
+        equal(json.loads(app.wait_file("typed-1")), "tell Worker 1: Fix the parser | hold", "Native manager received only terminal input")
         equal(json.loads(app.wait_file("got-2-1")), ["Manager", "hold"], "Task")
         standing('working, on "Fix the parser" for')
-        # The field keeps a draft while the user looks at something else.
-        app.type("say h")
-        app.press("Escape", "ctrl+shift+l", "Down")
-        app.type("ello", enter=True)
-        time.sleep(1)
-        check("say hello" not in app.file("typed-2"), "A prompt went into a turn")
+        # The map is only navigation. It never types into a busy CLI.
+        app.press("ctrl+shift+l", "Down", "Return")
         (app.dir / "release-2").touch()
-        desk.until("the prompt after the turn", lambda: json.loads(app.file("typed-2")) == "say hello")
         standing('ended "Fix the parser" without a report')
-        equal(json.loads(app.wait_file("got-1-1"))[0], "Multi Term", "Notice about the silent end")
+        equal(json.loads(app.wait_file("got-1-1"))[0], "Acid", "Notice about the silent end")
 
-        app.press("Down", "Right", "Return")
+        app.press("ctrl+shift+l", "End", "Right", "Return")
         equal(json.loads(app.wait_file("pty-3"))[:2], ["claude", True], "Worker added on the map")
-        check("Worker 2 (Claude Code)" in json.loads(app.wait_file("got-1-2"))[1], "News for the manager")
+        check("Worker 2 joined with Claude Code" in control(app, "team", "feed", pane=1), "New hire missing")
+        check(not app.file("got-1-2"), "Adding a worker triggered a paid turn")
         check("You work for Manager (Claude Code)" in json.loads(app.wait_file("brief-3")), "Brief of the new worker")
-        app.press("Up", "Up")
+        app.press("Up", "Up", "Return")
         app.type("tell all: Say hi | say hi", enter=True)
         desk.until("both reports", lambda: control(app, "team", pane=1).count('reported on "Say hi"') == 2)
-        reports = "\n".join(p.read_text() for p in app.dir.glob("got-1-*"))
-        check("Worker 1" in reports and "Worker 2" in reports, f"Reports: {reports}")
-        app.press("Return")
+        # Marking a task reported precedes delivery to the manager's idle PTY.
+        def reported():
+            reports = "\n".join(p.read_text() for p in app.dir.glob("got-1-*"))
+            return "Worker 1" in reports and "Worker 2" in reports
+        desk.until("both reports in the native manager", reported)
         app.type("here", enter=True)
         desk.until("the manager's terminal", lambda: json.loads(app.file("typed-1")) == "here")
 
@@ -1282,8 +1381,8 @@ def another_computer(desk):
     """A window shows a session over ssh, survives a lost connection, and leaves it running."""
     bin = desk.dirs["home"] / ".local/bin"
     bin.mkdir(parents=True, exist_ok=True)
-    (bin / "multi-term").unlink(missing_ok=True)
-    (bin / "multi-term").symlink_to(desk.binary)
+    (bin / "acid").unlink(missing_ok=True)
+    (bin / "acid").symlink_to(desk.binary)
     ssh = desk.root / "ssh"
     ssh.write_text(SSH)
     ssh.chmod(0o700)
@@ -1384,7 +1483,7 @@ def command_automations(desk):
         f'[[on]]\nevent = "{event}"\nsession = "{app.name}"\nrun = ["{script}"]\n'
         for event in ("command_succeeded", "command_failed")
     ))
-    integration = Path(__file__).resolve().parents[2] / "share/shell-integration/multi-term.bash"
+    integration = Path(__file__).resolve().parents[2] / "share/shell-integration/acid.bash"
     shutil.copyfile(integration, app.dir / "marks")
     app.run('source "$MT_DIR/marks"')
     time.sleep(1.4)
@@ -1478,14 +1577,14 @@ def recover_agent_project(desk):
     with offline_agents(desk):
         app = desk.app("--team", "codex", "--worker", "claude", "--managed", "--worktrees", "-d", str(repo))
         app.wait_main()
-        app.type("parallel review", enter=True)
+        batch(app, "parallel review")
         app.wait_file("done-1-2")
         first = agent_call(app, 2, 1)
         check(first["cwd"] != str(repo), "Managed worker ran in the original checkout")
 
         def saved():
             data = checkpoint(desk, app)
-            return data and data["teams"] and all(m["session"] for m in data["teams"][0]["members"])
+            return data and data["teams"] and not data["pending"] and all(m["session"] for m in data["teams"][0]["members"])
 
         desk.until("saved conversations", saved)
         check("parallel review" not in json.dumps(checkpoint(desk, app)), "Brief saved")
@@ -1495,7 +1594,7 @@ def recover_agent_project(desk):
         app.wait_main()
         check(not app.file("call-1-3"), "Recovery made a model call")
         app.press("alt+2")
-        app.type("Only this worker", enter=True)
+        batch(app, "Only this worker", 2)
         direct = agent_call(app, 2, 2)
         equal(direct["cwd"], first["cwd"], "Recovered checkout")
         check(first["session"] in direct["argv"], "Lost worker conversation")
@@ -1558,19 +1657,22 @@ def server_team(desk):
         app.press("ctrl+shift+l", "Tab", "ctrl+Return")
         for pane in (2, 3, 4):
             check(json.loads(app.wait_file(f"pty-{pane}"))[1], "Agent did not join")
-        app.press("ctrl+shift+l")
+        app.press("ctrl+shift+l", "Return")
         app.type("tell Worker 1: Review | ask Worker 2: say blue", enter=True)
         equal(json.loads(app.wait_file("got-2-1")), ["Worker 1", "It is blue"], "Peer reply")
-        app.press("Escape", "ctrl+shift+b")
+        app.press("ctrl+shift+b")
         equal(app.wait_exit(), 0, "Detached")
+        control(app, "team", "post", "Checking the parser", pane=3)
+        control(app, "team", "claim", "src/parser", pane=3)
         control(app, "team", "send", "Worker 2", "say green", pane=2)
         equal(json.loads(app.wait_file("got-2-2")), ["Worker 2", "green"], "Report while detached")
         app.process = desk.spawn(app.args, log=app.log, env=app.env)
         app.wait_main()
-        app.press("ctrl+shift+l")
+        check("Checking the parser" in control(app, "team", "feed", pane=4), "Lost the feed on reconnect")
+        app.press("ctrl+shift+l", "f", "Return")
         app.type("tell Worker 1: say back", enter=True)
         equal(json.loads(app.wait_file("got-2-3")), ["Worker 1", "back"], "Map after reconnect")
-        app.press("Escape", "ctrl+shift+q", "Return")
+        app.press("ctrl+shift+q", "Return")
         equal(app.wait_exit(), 0, "Ended")
         desk.until("the agents to exit", lambda: not app.shells())
 
@@ -1660,7 +1762,7 @@ def agents_wait_for_the_user(desk):
 
         # A worker that never reports back does not leave its manager waiting.
         notice = json.loads(app.wait_file("got-1-2"))
-        equal(notice[0], "Multi Term", "Sender of a notice")
+        equal(notice[0], "Acid", "Sender of a notice")
         check("Worker 1 ended its turn without" in notice[1], f"Notice about a silent worker: {notice[1]}")
         control(app, "team", "send", "Worker 2", "fail", pane=1)
         notice = json.loads(app.wait_file("got-1-3"))[1]
@@ -1684,10 +1786,85 @@ def agents_never_confirm_a_dialog(desk):
         equal(json.loads(app.wait_file("got-2-1")), ["Manager", "carry on"], "Message after the dialog")
 
 
+def inventory_source(app, query, path):
+    app.type(query)
+
+    def copied():
+        app.press("Return")
+        return app.desk.clipboard() == str(path)
+
+    app.desk.until(f"the source of {query}", copied)
+
+
+@test
+def agents_inventory(desk):
+    """The selected agent owns the list. Editing a user setting needs a fresh confirmation."""
+    with tempfile.TemporaryDirectory(dir=desk.root) as directory, offline_agents(desk):
+        root = Path(directory)
+        skill = root / "skills/demo/SKILL.md"
+        worker = root / "claude/skills/review/SKILL.md"
+        for path in (skill, worker):
+            path.parent.mkdir(parents=True)
+            path.write_text("A personal skill")
+        config = root / "config.toml"
+        original = '[mcp_servers.docs]\ncommand = "never-run"\n'
+        config.write_text(original)
+        with patch.dict(desk.env, CODEX_HOME=directory, CLAUDE_CONFIG_DIR=str(root / "claude")):
+            app = open_team(desk, "codex", "claude")
+        app.press("ctrl+alt+s")
+        inventory_source(app, "demo", skill)
+        app.press("ctrl+e", "Escape")
+        equal(config.read_text(), original, "Canceled change")
+        app.press("ctrl+e", "Return")
+        desk.until("the skill setting", lambda: "skills.config" in config.read_text())
+        equal(tomllib.loads(config.read_text())["skills"]["config"], [{"path": str(skill), "enabled": False}], "Disabled skill")
+        equal(skill.read_text(), "A personal skill", "Skill preserved")
+        app.press("Tab")
+        inventory_source(app, "docs", config)
+        app.press("ctrl+e")
+        newer = config.read_text() + "\n# edited outside the app\n"
+        config.write_text(newer)
+        app.press("Return")
+        time.sleep(0.3)
+        equal(config.read_text(), newer, "Stale edit discarded")
+        app.press("ctrl+r")
+        time.sleep(0.3)
+        app.press("ctrl+e", "Return")
+        desk.until("server disabled", lambda: tomllib.loads(config.read_text())["mcp_servers"]["docs"].get("enabled") is False)
+        check("edited outside the app" in config.read_text(), "Lost external edit")
+        app.press("Escape", "alt+2", "ctrl+alt+s")
+        inventory_source(app, "review", worker)
+        check(not app.file("typed-1") and not app.file("typed-2"), "Menu keys reached a CLI")
+
+
+@test
+def agents_inventory_remote(desk):
+    """A reattached window browses and changes the server's settings, even with a different home."""
+    with tempfile.TemporaryDirectory(dir=desk.root) as directory, offline_agents(desk):
+        root = Path(directory)
+        config = root / "config.toml"
+        config.write_text('[mcp_servers.manual]\ncommand = "never-run"\n')
+        with patch.dict(desk.env, CODEX_HOME=directory):
+            app = desk.app("--host", "local")
+            app.launch()
+        app.press("ctrl+shift+b")
+        equal(app.wait_exit(), 0, "Detached")
+        other = root / "other"
+        app.process = desk.spawn(app.args, log=app.log, env=app.env | {"CODEX_HOME": str(other)})
+        app.wait_main()
+        app.press("ctrl+shift+l", "m", "Tab")
+        inventory_source(app, "manual", config)
+        app.press("ctrl+e", "Return")
+        desk.until("server-side setting", lambda: tomllib.loads(config.read_text())["mcp_servers"]["manual"].get("enabled") is False)
+        check(not other.exists(), "Wrote to the client")
+        app.press("Escape", "ctrl+shift+q", "Return")
+        equal(app.wait_exit(), 0, "Ended")
+
+
 @test
 def agents_skill(desk):
     """The launcher and the command install the same skill, and neither replaces a foreign one."""
-    copies = [desk.dirs["home"] / d / "skills/multi-term/SKILL.md" for d in (".claude", ".agents")]
+    copies = [desk.dirs["home"] / d / "skills/acid/SKILL.md" for d in (".claude", ".agents")]
     with offline_agents(desk):
         app = desk.app()
         app.launch()
@@ -1731,9 +1908,7 @@ def agents_team(desk):
         app = desk.app("--team", "codex", "--worker", "claude", "--managed")
         app.wait_main()
         check(not list(app.dir.glob("call-*")), "Team creation made a model call")
-        app.type("parallel review")
-        app.press("shift+Return")
-        app.type("in read-only mode", enter=True)
+        batch(app, "parallel review\nin read-only mode")
         manager = agent_call(app, 1, 1)
         equal(manager["input"]["user"], "parallel review\nin read-only mode", "Manager message")
         check("read-only" in manager["argv"] and "parallel review" not in str(manager["argv"]), "Prompt or sandbox")
@@ -1749,11 +1924,13 @@ def agents_team(desk):
         summary = agent_call(app, 1, 2)
         equal(len(summary["input"]["reports"]), 3, "Reports including peer reply")
         check(manager["session"] in summary["argv"], "Manager context")
+        desk.until("batch result", lambda: "Complete" in control(app, "team", "result", "1"))
         desk.run(app.args)
         app.wait_main()
         app.press("ctrl+shift+l", "Down", "Return")
-        desk.until("the worker from the map", lambda: app.main()["name"].startswith("Cache policy "))
-        app.type("Only this worker", enter=True)
+        desk.until("the worker from the map", lambda: app.main()["name"].startswith("Worker 1 "))
+        check("Worker 1" in control(app, "team", pane=1), "Batch assignment renamed a live peer")
+        batch(app, "Only this worker", 2)
         direct = agent_call(app, 2, 2)
         equal(direct["step"], "direct", "Direct worker question")
         check(agent_call(app, 2, 1)["session"] in direct["argv"], "Direct reply lost worker context")
@@ -1766,7 +1943,7 @@ def agents_dependencies(desk):
     with offline_agents(desk):
         app = desk.app("--team", "codex", "--workers", "3", "--managed")
         app.wait_main()
-        app.type("dependencies fail once", enter=True)
+        batch(app, "dependencies fail once")
         app.wait_file("done-1-2")
         summary = agent_call(app, 1, 2)["input"]["reports"]
         equal({r["from"]: r["status"] for r in summary}, {1: "skipped", 2: "failed", 3: "complete"}, "Partial run")
@@ -1777,7 +1954,7 @@ def agents_dependencies(desk):
             return {i["id"]: i["label"] for i in session["items"]}
         desk.until("unfinished assignments", lambda: statuses().get(1) == "Incomplete")
         equal(statuses()[2], "Skipped", "Dependency status in inbox")
-        app.type("/retry verify the small case", enter=True)
+        batch(app, "/retry verify the small case")
         app.wait_file("done-1-3")
         check("verify the small case" in agent_call(app, 3, 2)["input"]["user"], "Lost retry clarification")
         inputs = agent_call(app, 2, 1)["input"]["prerequisites"]
@@ -1795,7 +1972,7 @@ def agents_blocked_report(desk):
     with offline_agents(desk):
         app = desk.app("--team", "codex", "--managed")
         app.wait_main()
-        app.type("dependencies user input", enter=True)
+        batch(app, "dependencies user input")
         app.wait_file("done-1-2")
         summary = agent_call(app, 1, 2)["input"]["reports"]
         equal({r["from"]: r["status"] for r in summary}, {1: "skipped", 2: "blocked"}, "Blocked report")
@@ -1812,13 +1989,269 @@ def agents_cycle(desk):
     with offline_agents(desk):
         app = desk.app("--team", "codex", "--workers", "3", "--managed")
         app.wait_main()
-        app.type("dependencies cycle", enter=True)
+        batch(app, "dependencies cycle")
         app.wait_file("done-1-1")
         desk.until("invalid plan", lambda: any(
             s["name"] == app.name and any(i["id"] == 1 and "Circular" in i["task"] for i in s["items"])
             for s in json.loads(desk.run([desk.binary, "activity", "--json"]))["here"]["sessions"]
         ))
         check(not any(app.file(f"call-{n}-1") for n in (2, 3, 4)), "Invalid plan launched work")
+
+
+@test
+def agents_persistent_tasks(desk):
+    """A blocked plan and queued work survive a restart without making a call."""
+    repo = example_repository(desk)
+    with offline_agents(desk):
+        app = desk.app("--team", "codex", "--workers", "3", "--managed", "-d", str(repo))
+        app.wait_main()
+        batch(app, "/remember Keep the parser streaming")
+        batch(app, "/queue hello next")
+        batch(app, "dependencies user input")
+        app.wait_file("done-1-2")
+        def paused():
+            data = checkpoint(desk, app)
+            return data and data["pending"] and data["teams"][0]["board"]["can_retry"]
+        desk.until("saved tasks and reports", paused)
+        equal(agent_call(app, 4, 1)["input"]["project_notes"], "Keep the parser streaming", "Shared context")
+        app.process.kill()
+        app.wait_exit()
+        app.process = desk.spawn(app.args, log=app.log, env=app.env)
+        app.wait_main()
+        time.sleep(0.4)
+        check(not app.file("call-1-3") and not app.file("call-3-2"), "Restored work started by itself")
+        batch(app, "/retry use staging")
+        app.wait_file("done-1-3")
+        check(not app.file("call-4-2"), "A finished task ran twice")
+        check("use staging" in agent_call(app, 3, 2)["input"]["user"], "Missing retry answer")
+        desk.until("successful retry to clear pending work", lambda: not checkpoint(desk, app)["pending"])
+        batch(app, "/next")
+        equal(agent_call(app, 1, 4)["input"]["user"], "hello next", "Queued brief")
+        app.wait_file("done-1-4")
+        desk.until("saved team history", lambda: checkpoint(desk, app)["teams"][0]["board"]["past"])
+        batch(app, "/history")
+        batch(app, "/forget all")
+        check(not app.file("call-1-5"), "A local command started a model")
+        batch(app, "hello after clearing")
+        equal(agent_call(app, 1, 5)["input"]["project_notes"], "", "Project notes still reaching the manager")
+
+
+@test
+def agents_code_handoff(desk):
+    """The dependent receives new and modified files. A peer reply is read-only."""
+    repo = example_repository(desk)
+    with offline_agents(desk):
+        app = desk.app("--host", "local", "-d", str(repo))
+        app.launch()
+        app.press("ctrl+shift+l", "Tab", "Down", "Down", "Down", "Down", "Right", "Down", "Right", "w", "ctrl+Return")
+        desk.until("remote task runner", lambda: app.main()["name"].startswith("Manager "))
+        batch(app, "dependencies handoff two rounds", 2)
+        app.wait_file("done-2-2")
+        downstream = agent_call(app, 3, 1)
+        check(downstream["input"]["received_code"], "Missing handoff")
+        check(Path(downstream["cwd"]) != Path(agent_call(app, 4, 1)["cwd"]), "Shared working tree")
+        equal((repo / "example").read_text(), "original\n", "Changed the main checkout")
+        check(not (repo / "upstream").exists(), "Unapproved new file")
+        equal(agent_call(app, 3, 2)["input"]["notes"][0][0], 2, "Reply went to the wrong worker")
+        check("read-only" in agent_call(app, 4, 2)["argv"], "Editable peer turn")
+        equal(len(agent_call(app, 2, 2)["input"]["reports"]), 4, "Missing report")
+        app.press("ctrl+shift+q", "Return")
+        app.wait_exit()
+
+
+@test
+def agents_call_limits(desk):
+    """A call budget reserves the summary. Retrying does not rerun successful tasks."""
+    with offline_agents(desk):
+        app = desk.app("--team", "codex", "--managed")
+        app.wait_main()
+        batch(app, "/limits turns=3 rounds=0")
+        batch(app, "dependencies")
+        app.wait_file("done-1-2")
+        check(not app.file("call-2-1"), "Overran user budget")
+        check(any("Call limit" in r.get("report", "") for r in agent_call(app, 1, 2)["input"]["reports"]), "Limit not reported")
+        time.sleep(0.3)
+        batch(app, "/retry")
+        app.wait_file("done-1-3")
+        check(not app.file("call-3-2"), "Replayed success")
+        check(not app.file("call-2-2"), "Used a disabled peer round")
+
+
+@test
+def agents_transient_retry(desk):
+    """Retry transient read-only errors once and never repeat an edit automatically."""
+    with offline_agents(desk):
+        for options in (["--managed"], ["--allow-edits"]):
+            app = desk.app("--team", "codex", *options)
+            app.wait_main()
+            batch(app, "transient")
+            app.wait_file("done-1-2")
+            if "--managed" in options:
+                equal(agent_call(app, 3, 2)["step"], "worker", "Read-only retry")
+            else:
+                check(not app.file("call-3-2"), "Replayed an edit")
+            app.press("ctrl+shift+q", "Return")
+            app.wait_exit()
+
+
+@test
+def agents_consultation(desk):
+    """An adviser reads the requester's checkout before the dependent can start."""
+    repo = example_repository(desk)
+    with offline_agents(desk):
+        app = desk.app("--team", "codex", "--worker", "claude", "--worker", "codex", "--allow-edits", "--worktrees", "-d", str(repo))
+        app.wait_main()
+        batch(app, "dependencies consultation")
+        app.wait_file("done-1-2")
+        original = agent_call(app, 3, 1)
+        consult = agent_call(app, 3, 2)
+        equal((consult["cmd"], consult["cwd"]), ("claude", original["cwd"]), "Advisor and checkout")
+        check("dontAsk" in consult["argv"] and "--resume" not in consult["argv"], "Advisor borrowed write permissions or context")
+        final = agent_call(app, 3, 3)
+        check(original["session"] in final["argv"], "Lost requesting worker context")
+        equal(final["input"]["consultation_answer"], "Use a second frame.", "Advisor answer")
+        equal(agent_call(app, 2, 1)["input"]["prerequisites"][0]["report"], "Checked two frames.", "Dependency started early")
+
+
+@test
+def agents_workspace_controls(desk):
+    """Open a native team from the launcher, hire a worker and toggle the panel."""
+    from pointer import Mouse
+    with offline_agents(desk):
+        mouse = Mouse(desk)
+        app = desk.app()
+        app.launch()
+        app.press("ctrl+shift+l", "t", "Return")
+        for pane in (2, 3, 4):
+            app.wait_file(f"pty-{pane}")
+        app.press("ctrl+shift+l", "End", "Right", "Return", "Escape")
+        equal(json.loads(app.wait_file("pty-5"))[:2], ["claude", True], "New native worker")
+        manager = next(shell for shell in app.shells() if shell.pane == 2)
+        cols = manager.size()[0]
+        app.type("draft")
+        mouse.click(1258, 18)
+        desk.until("full terminal", lambda: manager.size()[0] > cols)
+        mouse.click(1258, 18)
+        desk.until("team panel reopened", lambda: manager.size()[0] == cols)
+        app.type(" survives", enter=True)
+        desk.until("native draft after toggling panel", lambda: json.loads(app.file("typed-2")) == "draft survives")
+        check(not list(app.dir.glob("call-*")), "A UI action started a batch job")
+
+
+@test
+def agents_managed_pty(desk):
+    """Managed panes stay native, including input, approval keys, hires and restarts."""
+    with offline_agents(desk):
+        app = desk.app("--team", "codex", "--workers", "1", "--worker", "claude", "--managed")
+        app.wait_main()
+        for pane in (1, 2):
+            check(json.loads(app.wait_file(f"pty-{pane}"))[3], "No PTY")
+        check("read-only" in json.loads(app.wait_file("options-1")), "Missing Codex sandbox")
+        check("Read,Glob,Grep" in json.loads(app.wait_file("options-2")), "Missing Claude tool limits")
+        app.type("cancel this")
+        app.press("ctrl+c")
+        app.type("/help", enter=True)
+        equal(json.loads(app.wait_file("typed-1")), "/help", "Native slash command")
+        desk.copy("review the diff\ncheck the cases")
+        app.press("ctrl+shift+v", "Return")
+        desk.until("bracketed paste in the manager CLI", lambda: json.loads(app.file("typed-1")) == "review the diff\ncheck the cases")
+        app.press("alt+2")
+        app.type("permission", enter=True)
+        app.wait_file("typed-2")
+        app.press("Return")
+        app.wait_file("allowed-2")
+        app.press("ctrl+shift+l", "End", "Return", "Escape")
+        app.wait_file("pty-3")
+        check("read-only" in json.loads(app.wait_file("options-3")), "New worker lost policy")
+        check(not list(app.dir.glob("call-*")), "Native input invoked batch mode")
+
+
+@test
+def agents_collaboration(desk):
+    """Team-scoped updates are silent, advisory claims reject overlap and expire on CLI exit."""
+    with offline_agents(desk):
+        app = open_team(desk, "codex", "claude", "opencode")
+        control(app, "team", "post", "Release freeze")
+        check("Release freeze" in control(app, "team", "feed", pane=2), "Missing session update")
+        control(app, "team", "claim", "docs", ok=(1,))
+        app.type("post Use the streaming parser", enter=True)
+        check(not json.loads(app.wait_file("posted-1"))[1], "MCP post refused")
+        app.press("alt+2")
+        app.type("claim src/parser", enter=True)
+        check(not json.loads(app.wait_file("claim-2"))[1], "MCP claim refused")
+        check("Worker 1" in control(app, "team", "claim", "src/parser/a", pane=3, ok=(1,)), "No owner on conflict")
+        control(app, "team", "release", "src/parser", pane=3, ok=(1,))
+        control(app, "team", "post", "API is ready", pane=3)
+        desk.until("checkpoint", lambda: checkpoint(desk, app))
+        data = json.dumps(checkpoint(desk, app))
+        check("streaming parser" not in data and "src/parser" not in data, "Ephemeral team state persisted")
+        app.press("alt+3")
+        app.type("feed", enter=True)
+        feed, failed = json.loads(app.wait_file("feed-3"))
+        check(not failed and all(s in feed for s in ("Worker 1", "src/parser", "streaming", "API is ready")), "Feed lost an update")
+        app.press("ctrl+shift+l", "Tab", "Tab", "Return")
+        app.wait_file("pty-4")
+        check("streaming" not in control(app, "team", "feed", pane=4), "Cross-team leak")
+        control(app, "team", "feed", ok=(1,))
+        control(app, "team", "claim", "src/parser", pane=4)
+        app.press("alt+2")
+        app.type("quit", enter=True)
+        desk.until("released claim", lambda: "src/parser" not in control(app, "team", "feed", pane=1))
+        control(app, "team", "claim", "src/parser/a", pane=3)
+        control(app, "team", "release", "src/parser/a", pane=3)
+        check(not list(app.dir.glob("got-*")), "Feed generated a prompt")
+
+
+@test
+def agents_context_recovery(desk):
+    """A read-only worker can start with fresh context when its old session fills up."""
+    with offline_agents(desk):
+        app = desk.app("--team", "codex", "--managed")
+        app.wait_main()
+        batch(app, "first review")
+        app.wait_file("done-1-2")
+        time.sleep(0.3)
+        batch(app, "context full")
+        app.wait_file("done-1-4")
+        check("resume" in agent_call(app, 2, 2)["argv"], "Did not try the existing conversation")
+        check("resume" not in agent_call(app, 2, 3)["argv"], "Retried a full context")
+        equal(agent_call(app, 2, 2)["input"], agent_call(app, 2, 3)["input"], "Retry changed task inputs")
+
+
+@test
+def agents_peer_retry(desk):
+    """A failed peer turn remains resumable without repeating completed assignments."""
+    with offline_agents(desk):
+        app = desk.app("--team", "codex", "--managed")
+        app.wait_main()
+        batch(app, "peer outage")
+        app.wait_file("done-1-2")
+        def saved_peer():
+            data = checkpoint(desk, app)
+            return data and data["pending"] and data["pending"][0][1]["mail"] and data["teams"][0]["board"]["can_retry"]
+        desk.until("unfinished peer request", saved_peer)
+        batch(app, "/retry")
+        app.wait_file("done-1-3")
+        equal(agent_call(app, 3, 3)["step"], "peer", "Retried a completed assignment")
+        check(not app.file("call-2-2"), "Repeated the sender's work")
+        equal(agent_call(app, 1, 3)["input"]["unfinished"], 0, "Unresolved peer review")
+
+
+@test
+def agents_partial_handoff(desk):
+    """The second attempt keeps the dependent worker's partial edits."""
+    repo = example_repository(desk)
+    with offline_agents(desk):
+        app = desk.app("--team", "codex", "--allow-edits", "--worktrees", "-d", str(repo))
+        app.wait_main()
+        batch(app, "dependencies handoff partial")
+        app.wait_file("done-1-2")
+        check(agent_call(app, 1, 2)["input"]["unfinished"], "Expected an interrupted dependent")
+        time.sleep(.25)
+        batch(app, "/retry")
+        app.wait_file("done-1-3")
+        equal(agent_call(app, 1, 3)["input"]["unfinished"], 0, "Failed to preserve partial edits")
+        equal((repo / "example").read_text(), "original\n", "Modified main checkout")
 
 
 @test
@@ -1829,13 +2262,13 @@ def agents_cancel(desk):
         shell, = app.launch()
         app.press("ctrl+shift+l", "Tab", "Down", "Down", "Down", "Down", "Right", "ctrl+Return")
         desk.until("the manager", lambda: app.main()["name"].startswith("Manager "))
-        app.type("pause here", enter=True)
+        batch(app, "pause here", 2)
         tasks = [Process(pid) for pane in (3, 4) for pid in json.loads(app.wait_file(f"blocked-{pane}-1"))]
         check(all(t.alive() for t in tasks), "Worker did not start")
-        app.press("ctrl+c")
+        control(app, "team", "stop", "2")
         desk.until("worker process groups to stop", lambda: not any(t.alive() for t in tasks))
         check(not app.file("call-2-2"), "Cancelled reports reached the manager")
-        app.type("hello again", enter=True)
+        batch(app, "hello again", 2)
         equal(agent_call(app, 2, 2)["input"]["user"], "hello again", "Next brief after Stop")
         app.press("alt+1")
         app.expect_shell(shell, where="after cancelling an agent team")
@@ -2467,7 +2900,7 @@ def recover_after_interrupted_editor(desk):
     """A failed foreground application must not leave the shell speaking CSI-u."""
     app = desk.app("--tabs", "2")
     one, _ = app.launch()
-    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/multi-term.bash"
+    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/acid.bash"
     (desk.dirs["home"] / "prompt.bash").write_bytes(snippet.read_bytes())
     app.run("MARK=preserved; echo ready > $MT_DIR/ready")
     app.wait_file("ready")
@@ -2516,7 +2949,7 @@ def prompt_marks_and_output(desk):
     """Optional shell marks let the user copy output without prompt or command text."""
     app = desk.app()
     [shell] = app.launch()
-    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/multi-term.bash"
+    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/acid.bash"
     (desk.dirs["home"] / "prompt.bash").write_bytes(snippet.read_bytes())
     app.run("source ~/prompt.bash; echo ready > $MT_DIR/hooked")
     app.wait_file("hooked")
@@ -2540,7 +2973,7 @@ def live_status_filter(desk):
     """A command may fail after the filter has opened. The new result must be selected."""
     app = desk.app("--tabs", "2")
     job, other = app.launch()
-    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/multi-term.bash"
+    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/acid.bash"
     (desk.dirs["home"] / "prompt.bash").write_bytes(snippet.read_bytes())
     app.run("source ~/prompt.bash; echo ready > $MT_DIR/hooked")
     app.wait_file("hooked")
@@ -2575,7 +3008,7 @@ def jump_to_alerts(desk):
     keys.write_text('f6 = "next-alert"\n')
     app = desk.app("--tabs", "2")
     first, other = app.launch()
-    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/multi-term.bash"
+    snippet = Path(__file__).resolve().parents[2] / "share/shell-integration/acid.bash"
     (desk.dirs["home"] / "prompt.bash").write_bytes(snippet.read_bytes())
     app.run("source ~/prompt.bash; echo ready > $MT_DIR/hooked")
     app.wait_file("hooked")

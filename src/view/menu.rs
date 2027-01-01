@@ -98,7 +98,7 @@ pub(super) enum Step {
 }
 
 impl Step {
-    fn from_key(k: &Keystroke) -> Option<Self> {
+    pub(super) fn from_key(k: &Keystroke) -> Option<Self> {
         Some(match k.key.as_str() {
             "up" => Self::Up,
             "tab" if k.modifiers.shift => Self::Up,
@@ -127,48 +127,10 @@ pub(super) struct Editor {
     all: bool,
     paste: Option<paste::Pending>,
     paste_failed: bool,
-    message: bool,
 }
 
 impl Editor {
-    /// For text of several lines, as long as an agent takes.
-    pub(super) fn message() -> Self {
-        Self {
-            message: true,
-            ..Self::default()
-        }
-    }
-
-    fn limit(&self) -> usize {
-        if self.message {
-            crate::agents::MESSAGE_LIMIT
-        } else {
-            512
-        }
-    }
-
-    fn sanitized(text: &str, message: bool) -> String {
-        if !message {
-            return clean_label(text);
-        }
-        text.replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\t', "    ")
-            .chars()
-            .filter(|&c| !c.is_control() || c == '\n')
-            .collect()
-    }
-
-    pub(super) fn caret(&self) -> usize {
-        self.at
-    }
-    pub(super) fn selected_all(&self) -> bool {
-        self.all
-    }
-    pub(super) fn place(&mut self, at: usize) {
-        self.at = self.text.floor_char_boundary(at.min(self.text.len()));
-        self.all = false;
-    }
+    const LIMIT: usize = 512;
 
     pub(super) fn ready(&self) -> bool {
         self.paste.is_none() && !self.paste_failed
@@ -199,14 +161,12 @@ impl Editor {
             }
         };
         let insert = |edit: &mut Self, value: &str| {
-            let s = Self::sanitized(value, edit.message);
+            let s = clean_label(value);
             let len = if edit.all { 0 } else { edit.text.len() };
-            if len + s.len() <= edit.limit() {
+            if len + s.len() <= Self::LIMIT {
                 remove_all(edit);
                 edit.text.insert_str(edit.at, &s);
                 edit.at += s.len();
-            } else if edit.message {
-                edit.paste_failed = true;
             }
         };
         match key {
@@ -221,7 +181,6 @@ impl Editor {
                 }
                 return;
             }
-            "enter" if self.message && m.shift => insert(self, "\n"),
             "backspace" | "delete" if self.all => remove_all(self),
             "backspace" if m.control => {
                 self.text.drain(..self.at);
@@ -294,7 +253,7 @@ impl Editor {
 
 impl View {
     pub(super) fn show_menu(&mut self, menu: Menu, desk: &Workspace) {
-        self.save_draft();
+        self.cancel_field_paste();
         self.save_error = None;
         self.restoring = None;
         self.recorder = None;
@@ -315,14 +274,7 @@ impl View {
         self.history = history::Search::default();
         self.motion.remove(Key::Menu);
         self.motion.remove(Key::Choice);
-        self.edit = if let Menu::Message(id) = menu {
-            self.agents
-                .drafts
-                .remove(&id)
-                .unwrap_or_else(Editor::message)
-        } else {
-            Editor::default()
-        };
+        self.edit = Editor::default();
         if let Menu::Rename(id) = menu
             && let Some(i) = desk.layout.tab_for(id)
         {
@@ -348,26 +300,7 @@ impl View {
         self.hover = None;
     }
 
-    pub(super) fn save_draft(&mut self) {
-        let owner = match self.menu {
-            Some(Menu::Message(id)) => Some(id),
-            Some(Menu::Agents) => self.agents.writes(),
-            _ => None,
-        };
-        if let Some(id) = owner {
-            self.cancel_field_paste();
-            if self.edit.text.is_empty() {
-                self.agents.drafts.remove(&id);
-            } else {
-                self.agents
-                    .drafts
-                    .insert(id, std::mem::take(&mut self.edit));
-            }
-        }
-    }
-
     pub(super) fn hide_menu(&mut self, desk: &mut Workspace) {
-        self.save_draft();
         self.restoring = None;
         self.save_error = None;
         self.recorder = None;
@@ -583,11 +516,11 @@ impl View {
         if menu == Menu::Review {
             return self.review_key(k, desk);
         }
+        if menu == Menu::Inventory {
+            return self.inventory_key(k, desk, cx);
+        }
         if menu == Menu::Stats {
             return self.stats_key(k, desk);
-        }
-        if let Menu::Message(id) = menu {
-            return self.composer_key(id, k, desk, cx);
         }
         if menu == Menu::Record {
             self.recorder_key(k, desk, cx);
@@ -697,11 +630,11 @@ impl View {
         if menu == Menu::Agents {
             return self.draw_launcher(desk, p);
         }
-        if matches!(menu, Menu::Message(_)) {
-            return;
-        }
         if menu == Menu::Preferences {
             return self.draw_preferences(desk, p);
+        }
+        if menu == Menu::Inventory {
+            return self.draw_inventory(desk, p);
         }
         if menu == Menu::Stats {
             return self.draw_stats(desk, p);
@@ -754,9 +687,9 @@ impl View {
         let list = |rows: usize| head + rows as f32 * ROW + GUTTER;
         let rect = match menu {
             Menu::Agents
-            | Menu::Message(_)
             | Menu::Preferences
             | Menu::Stats
+            | Menu::Inventory
             | Menu::Hub
             | Menu::Review
             | Menu::Find(_)

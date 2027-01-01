@@ -14,7 +14,7 @@ build:
 	bin/build
 
 server:
-	bin/build -p multi-term-backend --bin multi-term-server
+	bin/build -p acid-backend --bin acid-server
 
 package-servers:
 	bin/package-servers
@@ -37,7 +37,7 @@ test-wayland:
 	bin/test --wayland
 
 test-tailnet: build
-	bin/test-tailnet "$(CARGO_TARGET_DIR)/release/multi-term"
+	bin/test-tailnet "$(CARGO_TARGET_DIR)/release/acid"
 
 test-files:
 	bin/test --files
@@ -62,15 +62,26 @@ install install-files:
 
 uninstall-server:
 	@: "$${BINDIR:?}"
+	@if [ "$$(readlink -- "$${DESTDIR}$${BINDIR}/acid")" = acid-server ]; then \
+	    $(RM) -- "$${DESTDIR}$${BINDIR}/acid"; \
+	fi
 	@if [ "$$(readlink -- "$${DESTDIR}$${BINDIR}/multi-term")" = multi-term-server ]; then \
 	    $(RM) -- "$${DESTDIR}$${BINDIR}/multi-term"; \
 	fi
-	$(RM) -- "$${DESTDIR}$${BINDIR}/multi-term-server"
+	@if [ "$$(readlink -- "$${DESTDIR}$${BINDIR}/multi-term-server")" = acid-server ]; then \
+	    $(RM) -- "$${DESTDIR}$${BINDIR}/multi-term-server"; \
+	fi
+	$(RM) -- "$${DESTDIR}$${BINDIR}/acid-server"
 
 uninstall: uninstall-server
 	@: "$${BINDIR:?}" "$${DATADIR:?}"
-	$(RM) -- "$${DESTDIR}$${BINDIR}/multi-term" \
+	@if [ "$$(readlink -- "$${DESTDIR}$${BINDIR}/multi-term")" = acid ]; then \
+	    $(RM) -- "$${DESTDIR}$${BINDIR}/multi-term"; \
+	fi
+	$(RM) -- "$${DESTDIR}$${BINDIR}/acid" \
 	         "$${DESTDIR}$${DATADIR}/multi-term/shell-integration/multi-term.bash" \
 	         "$${DESTDIR}$${DATADIR}/multi-term/shell-integration/multi-term.zsh" \
-	         "$${DESTDIR}$${DATADIR}/applications/multi-term.desktop" \
-	         "$${DESTDIR}$${DATADIR}/icons/hicolor/scalable/apps/multi-term.svg"
+	         "$${DESTDIR}$${DATADIR}/acid/shell-integration/acid.bash" \
+	         "$${DESTDIR}$${DATADIR}/acid/shell-integration/acid.zsh" \
+	         "$${DESTDIR}$${DATADIR}/applications/acid.desktop" \
+	         "$${DESTDIR}$${DATADIR}/icons/hicolor/scalable/apps/acid.svg"

@@ -21,8 +21,8 @@ Inspect both archives for the executable, offline installer and notices. Test ea
 Create an annotated `vX.Y.Z` tag on the release commit and push it. Run **Prepare server release** from the default branch with that tag. The workflow verifies both package versions, builds and tests both archives, and creates a draft with a separate job that has release permissions. For a manual draft, use the verified local outputs instead.
 
 ```sh
-gh release create "$tag" --verify-tag --draft --title "Multi Term $tag" \
-  target/dist/install-server.sh target/dist/multi-term-server-linux-*.tar.gz target/dist/SHA256SUMS
+gh release create "$tag" --verify-tag --draft --title "Acid $tag" \
+  target/dist/install-server.sh target/dist/acid-server-linux-*.tar.gz target/dist/SHA256SUMS
 ```
 
 Check repository visibility, review release notes and compare the draft assets to the tag. Publish the draft, then exercise the one-command install from a clean user account. Keep published versions immutable. Make a new patch release for fixes.

@@ -13,6 +13,7 @@ pub enum Action {
     NewTeam,
     Manager,
     Stats,
+    Inventory,
     Inbox,
     Machines,
     Review,
@@ -186,6 +187,12 @@ pub fn commands(
         add(Inbox, "Activity inbox", "Ctrl Shift N", Icon::Inbox);
         add(Machines, "Connect to a machine", "", Icon::Sessions);
         add(Review, "Review worker changes", "Ctrl Shift Z", Icon::Edit);
+        add(
+            Inventory,
+            "Skills and MCP servers",
+            "Ctrl Alt S",
+            Icon::Book,
+        );
         add(Stats, "Token usage", "Ctrl Shift U", Icon::Stats);
         for provider in Provider::ALL {
             add(
@@ -318,6 +325,7 @@ pub fn shortcut(k: &Keystroke) -> Option<Action> {
         }
         return Some(match key {
             "enter" => PopOut,
+            "s" => Inventory,
             "h" => Resize(Edge::Left),
             "l" => Resize(Edge::Right),
             "k" => Resize(Edge::Top),

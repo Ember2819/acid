@@ -1,5 +1,5 @@
 //! Replace a complete file in the same directory and leave dotfile symlinks intact.
-//! Separate Multi Term processes can save to the same configuration.
+//! Separate Acid processes can save to the same configuration.
 use std::{
     fs::{self, File, TryLockError},
     io::{ErrorKind, Write},
@@ -61,7 +61,7 @@ pub enum WriteOutcome {
     Confirm(Revision),
 }
 
-fn revision(path: &Path) -> Result<Option<Revision>> {
+pub(crate) fn revision(path: &Path) -> Result<Option<Revision>> {
     match fs::metadata(path) {
         Ok(info) => {
             ensure!(info.is_file(), "Cannot replace {}", path.display());

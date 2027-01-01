@@ -1,9 +1,9 @@
-//! Agent controls live in the same focus, input and motion system as the
-//! terminal. A draft belongs to a particular pane, never to the current tab.
-mod composer;
+//! Teams share the ordinary terminal input path. The map only navigates and inspects.
 mod graph;
 mod launcher;
 mod map;
+mod project;
+pub(super) use project::{MIN_HEIGHT, MIN_WIDTH};
 
 use super::parts::{BUTTON, FIELD, GUTTER, INSET, NOTE, ROW, TEXT, Tone};
 use super::*;
@@ -15,7 +15,7 @@ use crate::{
 };
 use alacritty_terminal::term::State;
 use gpui::FontWeight as W;
-use std::{collections::HashMap, path::PathBuf};
+use std::path::PathBuf;
 
 pub(super) use graph::{sign, tint};
 
@@ -33,8 +33,9 @@ pub(super) enum Hit {
     Open(Provider),
     /// A row in the builder for a new team. The manager is number 0.
     Member(usize),
-    /// Teach every agent on this computer the `multi-term` command.
+    /// Teach every agent on this computer the `acid` command.
     Skill,
+    Inventory,
     /// The CLI of the selected member.
     Assign(Provider),
     AddWorker,
@@ -42,16 +43,15 @@ pub(super) enum Hit {
     Automated(bool),
     Edits(bool),
     Worktrees(bool),
+    AutoApprove(bool),
     Create,
     Focus(Id),
-    Compose(Id),
-    Submit(Id),
     Stop(Id),
     Map(Id),
-    /// The field on the map, and what sends it.
-    Write,
-    Tell,
-    Retry(Id),
+    Feed(Id),
+    ChooseWorker(Id),
+    ToggleFeed,
+    ToggleWorkspace,
     /// One more worker for the team on the map.
     Hire(Provider),
 }
@@ -64,6 +64,7 @@ enum Spot {
     Mode,
     Access,
     Worktrees,
+    AutoApprove,
     Create,
 }
 
@@ -79,14 +80,15 @@ fn spots(setup: &Setup) -> Vec<Spot> {
         spots.push(Spot::Access);
     }
     spots.push(Spot::Worktrees);
+    if setup.has_codex_workers() {
+        spots.push(Spot::AutoApprove);
+    }
     spots.push(Spot::Create);
     spots
 }
 
 #[derive(Default)]
 pub(super) struct Ui {
-    pub drafts: HashMap<Id, menu::Editor>,
-    pub layouts: HashMap<Id, composer::Text>,
     page: Page,
     project: PathBuf,
     available: Vec<Provider>,
@@ -98,9 +100,10 @@ pub(super) struct Ui {
     team: Option<Id>,
     map: map::Map,
     skill: Skill,
+    pub(super) hide_workspace: bool,
 }
 
-/// Whether agents outside of a team know the `multi-term` command.
+/// Whether agents outside of a team know the `acid` command.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Skill {
     #[default]
@@ -117,12 +120,8 @@ impl Ui {
             .chain(self.team.map(Page::Map))
     }
 
-    /// The manager of the team on the map, which has a field for messages.
-    pub(super) fn writes(&self) -> Option<Id> {
-        match self.page {
-            Page::Map(manager) => Some(manager),
-            _ => None,
-        }
+    pub(super) fn on_map(&self) -> bool {
+        matches!(self.page, Page::Map(_))
     }
 
     fn missing(&self) -> Option<Provider> {
@@ -137,6 +136,8 @@ impl View {
         let manager = desk.team(selected).map(Team::manager);
         self.agents.team = manager.or_else(|| desk.teams.last().map(Team::manager));
         self.agents.project = desk.new_directory();
+        // Remember the roster, but never preselect trust for a new team.
+        self.agents.setup.auto_approve = false;
         self.agents.available = desk.providers();
         if !self.agents.created || self.agents.missing().is_some() {
             let first = self.agents.available.first().copied();
@@ -163,16 +164,14 @@ impl View {
     }
 
     fn agent_page(&mut self, page: Page, desk: &Workspace) {
-        self.save_draft();
         self.agents.page = page;
-        self.edit = match page {
-            Page::Map(manager) => {
-                self.reset_map();
-                let draft = self.agents.drafts.remove(&manager);
-                draft.unwrap_or_else(menu::Editor::message)
+        self.agents.available = desk.providers();
+        if let Page::Map(manager) = page {
+            if desk.managed_member(manager).is_some() {
+                self.agents.available.retain(|p| p.managed());
             }
-            _ => menu::Editor::default(),
-        };
+            self.reset_map();
+        }
         self.hover = None;
         self.menu_scroll = Default::default();
         self.choice = match page {
@@ -244,6 +243,21 @@ impl View {
         match hit {
             Hit::Page(page) => self.agent_page(page, desk),
             Hit::Open(p) => self.start_agent(Start::Interactive(p), w, desk),
+            Hit::Inventory => {
+                let mut id = self.selected(desk);
+                let provider = match self.agents.page {
+                    Page::Open => self.agents.available.get(self.choice).copied(),
+                    Page::Setup => Some(self.agents.setup.member(self.agents.member)),
+                    Page::Map(manager) => {
+                        if let Some(m) = desk.team(manager).and_then(|t| t.members.get(self.choice))
+                        {
+                            id = m.pane;
+                        }
+                        None
+                    }
+                };
+                self.open_inventory(id, provider, desk);
+            }
             Hit::Skill => match desk.install_skill() {
                 Ok(()) => self.agents.skill = Skill::Added,
                 Err(error) => {
@@ -281,6 +295,10 @@ impl View {
                 self.agents.setup.worktrees = value;
                 self.select_spot(Spot::Worktrees);
             }
+            Hit::AutoApprove(value) => {
+                self.agents.setup.auto_approve = value;
+                self.select_spot(Spot::AutoApprove);
+            }
             Hit::Create => {
                 if let Some(missing) = self.agents.missing() {
                     self.flash(format!("Install {} on PATH first", missing.command()), cx);
@@ -290,38 +308,11 @@ impl View {
                 }
             }
             Hit::Focus(id) => self.open_member(id, desk, cx),
-            Hit::Compose(id) | Hit::Submit(id) => {
-                if desk.managed_member(id).is_none() {
-                    return;
-                }
-                if self.single.is_none() && self.mode == Mode::Tabs {
-                    desk.focus(id);
-                }
-                if self.selected(desk) != id {
-                    return;
-                }
-                if let Some(t) = desk.terms.get_mut(&id)
-                    && t.copy_status().is_some()
-                {
-                    t.toggle_copy();
-                }
-                if self.menu != Some(Menu::Message(id)) {
-                    self.show_menu(Menu::Message(id), desk);
-                }
-                if let Hit::Submit(_) = hit {
-                    self.send_draft(id, desk, cx);
-                }
-            }
             Hit::Stop(id) => desk.stop_team(id, cx),
-            Hit::Write => {}
-            Hit::Retry(id) => {
-                if let Err(e) = desk.send_message(id, "/retry", cx) {
-                    self.flash(e.to_string(), cx);
-                }
-            }
-            Hit::Tell => self.tell_member(desk, cx),
+            Hit::ToggleWorkspace => self.agents.hide_workspace = !self.agents.hide_workspace,
             Hit::Hire(provider) => self.hire(provider, desk, cx),
-            Hit::Map(id) => {
+            Hit::ToggleFeed => self.toggle_feed(),
+            Hit::Map(id) | Hit::Feed(id) | Hit::ChooseWorker(id) => {
                 if self.single.is_some() {
                     return;
                 }
@@ -329,6 +320,13 @@ impl View {
                     self.open_launcher(false, desk);
                     self.agents.team = Some(manager);
                     self.agent_page(Page::Map(manager), desk);
+                    if matches!(hit, Hit::Feed(_)) {
+                        self.toggle_feed();
+                    } else if matches!(hit, Hit::ChooseWorker(_)) && desk.can_add_worker(manager) {
+                        self.choice = desk.team(id).unwrap().members.len();
+                    } else if let Some(team) = desk.team(id) {
+                        self.choice = team.members.iter().position(|m| m.pane == id).unwrap_or(0);
+                    }
                 }
             }
         }
@@ -372,6 +370,11 @@ impl View {
             ("w", _) | ("left" | "right" | "space", Spot::Worktrees) => {
                 Some(Hit::Worktrees(!setup.worktrees))
             }
+            ("a", _) | ("left" | "right" | "space", Spot::AutoApprove)
+                if setup.has_codex_workers() =>
+            {
+                Some(Hit::AutoApprove(!setup.auto_approve))
+            }
             ("space", Spot::Create) => Some(Hit::Create),
             ("backspace" | "delete", Spot::Member(number)) if number > 0 => {
                 Some(Hit::RemoveWorker(number))
@@ -389,7 +392,10 @@ impl View {
         cx: &mut Context<Workspace>,
     ) {
         let key = k.key.as_str();
-        if self.agents.writes().is_some() && self.map_key(k, w, desk, cx) {
+        if key == "m" && k.modifiers == gpui::Modifiers::default() {
+            return self.agent_click(Hit::Inventory, w, desk, cx);
+        }
+        if self.agents.on_map() && self.map_key(k, w, desk, cx) {
             return;
         }
         if key == "escape" || (key == "g" && k.modifiers.control) {
@@ -415,14 +421,14 @@ impl View {
             Page::Open => self.agents.available.len(),
             Page::Setup => spots(&self.agents.setup).len(),
             Page::Map(manager) => team.map_or(0, |t| {
-                t.members.len() + usize::from(desk.hiring(manager).is_some())
+                t.members.len() + usize::from(desk.can_add_worker(manager))
             }),
         };
         if count == 0 {
             return;
         }
         match key {
-            "up" | "down" if self.agents.writes().is_some() => {
+            "up" | "down" if self.agents.on_map() => {
                 let step = if key == "up" { count - 1 } else { 1 };
                 self.choice = (self.choice + step) % count;
                 self.scroll_talk(f32::MIN);
@@ -435,6 +441,7 @@ impl View {
                 let open = matches!(key, "enter" | "space");
                 let action = match self.agents.page {
                     Page::Setup => self.setup_key(k),
+                    Page::Open if key == "t" => Some(Hit::Page(Page::Setup)),
                     Page::Open if key == "s" && self.agents.skill == Skill::Offered => {
                         Some(Hit::Skill)
                     }
@@ -470,7 +477,7 @@ pub(super) enum Doing {
 }
 
 fn doing(desk: &Workspace, id: Id) -> Doing {
-    if let Some(member) = desk.managed_member(id) {
+    if let Some(member) = desk.batch_status(id) {
         return match member.phase {
             Phase::Done => Doing::Done,
             Phase::Blocked => Doing::Waiting,
@@ -497,7 +504,7 @@ fn doing(desk: &Workspace, id: Id) -> Doing {
 /// The same with words.
 fn activity(desk: &Workspace, member: &Member) -> (Doing, String) {
     let doing = doing(desk, member.pane);
-    let text = if desk.managed_member(member.pane).is_some() {
+    let text = if desk.batch_status(member.pane).is_some() {
         if member.detail.is_empty() || !member.phase.active() {
             member.phase.label().into()
         } else {

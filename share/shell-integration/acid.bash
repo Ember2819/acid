@@ -1,13 +1,13 @@
-# Multi Term prompt marks (OSC 133) for Bash. Opt in from the END of ~/.bashrc:
-#   source /path/to/multi-term.bash
+# Acid prompt marks (OSC 133) for Bash. Opt in from the END of ~/.bashrc:
+#   source /path/to/acid.bash
 # It sends where prompts, input and output start, and the exit status. Never the command itself.
 
-[[ $- == *i* && ${TERM_PROGRAM-} == multi-term && ${TERM-} != dumb && -z ${TMUX-}${STY-} ]] ||
+[[ $- == *i* && ( ${TERM_PROGRAM-} == acid || ${TERM_PROGRAM-} == multi-term ) && ${TERM-} != dumb && -z ${TMUX-}${STY-} ]] ||
     return 0
 
 # Runs before the other prompt commands, to end the output before they print anything, and again
 # with "last" after them, to mark the prompt they may have set. Either one alone works too.
-# Without a DEBUG trap, the end is also sent after an empty line or Ctrl C. Multi Term ignores an
+# Without a DEBUG trap, the end is also sent after an empty line or Ctrl C. Acid ignores an
 # end without a start.
 __multi_term_prompt() {
     local code=$? a='\[\e]133;A\a\]' b='\[\e]133;B\a\]' c='\e]133;C\a'

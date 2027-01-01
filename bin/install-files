@@ -4,13 +4,13 @@ set -eu
 umask 022
 : "${BINDIR:?run make install-files}" "${DATADIR:?run make install-files}"
 DESTDIR=${DESTDIR:-}
-binary=${CARGO_TARGET_DIR:-target}/release/multi-term
+binary=${CARGO_TARGET_DIR:-target}/release/acid
 
 # Exec must name the actual executable even when the graphical session has
 # a different PATH. The package staging directory is never part of this path.
 case "$BINDIR" in
-    /*) program=$BINDIR/multi-term ;;
-    *) program=$PWD/$BINDIR/multi-term ;;
+    /*) program=$BINDIR/acid ;;
+    *) program=$PWD/$BINDIR/acid ;;
 esac
 case "$program" in
     *[[:cntrl:]=]*) echo "The desktop entry needs a binary path without control characters or '='" >&2; exit 2 ;;
@@ -20,8 +20,8 @@ program=$(printf '%s\n' "$program" | sed 's/\\/\\\\\\\\/g; s/["`$]/\\\\&/g; s/%/
 # GLib checks argv[0] for existence before decoding %% field codes.
 # Let env find this one exceptional path after field expansion.
 case "$program" in
-    *%*) program="env \"$program\"" ;;
-    *[![:alnum:]_./+-]*) program="\"$program\"" ;;
+    *%*) program=$(printf 'env "%s"' "$program") ;;
+    *[![:alnum:]_./+-]*) program=$(printf '"%s"' "$program") ;;
 esac
 export program
 
@@ -31,8 +31,8 @@ copy_file() (
     mkdir -p -- "$(dirname -- "$destination")"
     tmp=$(mktemp -- "$destination.XXXXXX")
     trap 'rm -f -- "$tmp"' EXIT
-    if [ "$1" = share/multi-term.desktop ]; then
-        awk 'sub(/^Exec=multi-term/, "") {print "Exec=" ENVIRON["program"] $0; next}
+    if [ "$1" = share/acid.desktop ]; then
+        awk 'sub(/^Exec=acid/, "") {print "Exec=" ENVIRON["program"] $0; next}
              {print}' "$1" > "$tmp"
         chmod "$3" "$tmp"
     else
@@ -42,20 +42,35 @@ copy_file() (
     trap - EXIT
 )
 
-copy_file "${binary}-server" "$BINDIR/multi-term-server" 755
+copy_file "${binary}-server" "$BINDIR/acid-server" 755
+# Existing services and scripts may still use the previous executable names.
+ln -sfT acid-server "$DESTDIR$BINDIR/multi-term-server"
 if [ "${1:-}" = --server ]; then
-    # The agent skill and user scripts call multi-term. Keep any existing UI.
-    alias_path=$DESTDIR$BINDIR/multi-term
+    # The agent skill and user scripts call acid. Keep any existing UI.
+    alias_path=$DESTDIR$BINDIR/acid
     if [ ! -e "$alias_path" ] && [ ! -L "$alias_path" ]; then
-        ln -s multi-term-server "$alias_path"
+        ln -s acid-server "$alias_path"
     fi
-    printf '%s\n' "Installed $DESTDIR$BINDIR/multi-term-server"
+    if [ ! -e "$DESTDIR$BINDIR/multi-term" ] && [ ! -L "$DESTDIR$BINDIR/multi-term" ]; then
+        ln -s multi-term-server "$DESTDIR$BINDIR/multi-term"
+    fi
+    printf '%s\n' "Installed $DESTDIR$BINDIR/acid-server"
     exit 0
 fi
-copy_file "$binary" "$BINDIR/multi-term" 755
-copy_file assets/icon.svg "$DATADIR/icons/hicolor/scalable/apps/multi-term.svg" 644
-copy_file share/multi-term.desktop "$DATADIR/applications/multi-term.desktop" 644
+copy_file "$binary" "$BINDIR/acid" 755
+ln -sfT acid "$DESTDIR$BINDIR/multi-term"
+copy_file assets/icon.svg "$DATADIR/icons/hicolor/scalable/apps/acid.svg" 644
+copy_file share/acid.desktop "$DATADIR/applications/acid.desktop" 644
+# Retire the former launcher only when it belongs to this installation.
+old=$DESTDIR$DATADIR/applications/multi-term.desktop
+old_program=$(printf '%s\n' "$program" | sed 's|/acid\("*\)$|/multi-term\1|')
+if [ -f "$old" ] && [ ! -L "$old" ] && grep -Fxq 'Name=Multi Term' "$old" &&
+    grep -Fxq 'StartupWMClass=multi-term' "$old" && grep -Fxq "Exec=$old_program" "$old"; then
+    rm -f -- "$old"
+fi
+mkdir -p -- "$DESTDIR$DATADIR/multi-term/shell-integration"
 for ext in bash zsh; do
-    copy_file "share/shell-integration/multi-term.$ext" "$DATADIR/multi-term/shell-integration/multi-term.$ext" 644
+    copy_file "share/shell-integration/acid.$ext" "$DATADIR/acid/shell-integration/acid.$ext" 644
+    ln -sfT "../../acid/shell-integration/acid.$ext" "$DESTDIR$DATADIR/multi-term/shell-integration/multi-term.$ext"
 done
-printf '%s\n' "Installed $DESTDIR$BINDIR/multi-term"
+printf '%s\n' "Installed $DESTDIR$BINDIR/acid"

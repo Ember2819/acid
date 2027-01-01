@@ -34,21 +34,21 @@ class Tools:
     def __init__(self):
         if provider == "claude":
             config = next(a for a in args if a.startswith("--mcp-config=")).split("=", 1)[1]
-            entry = json.loads(config)["mcpServers"]["multi-term"]
+            entry = json.loads(config)["mcpServers"]["acid"]
             command, env = [entry["command"], *entry["args"]], entry["env"]
         elif provider == "codex":
-            pairs = [a.removeprefix("mcp_servers.multi-term.") for a in args if a != "-c"]
+            pairs = [a.removeprefix("mcp_servers.acid.") for a in args if a.startswith("mcp_servers.acid.")]
             entry = tomllib.loads("\n".join(pairs))
             command, env = [entry["command"], *entry["args"]], entry["env"]
         elif provider == "copilot":
             config = next(a for a in args if a.startswith("--additional-mcp-config=")).split("=", 1)[1]
-            entry = json.loads(config)["mcpServers"]["multi-term"]
+            entry = json.loads(config)["mcpServers"]["acid"]
             command, env = [entry["command"], *entry["args"]], entry["env"]
         elif provider == "agy":
-            assert args[0] == "--no-server" and "mcp(multi-term/*)" in args[2]
+            assert args[0] == "--no-server" and "mcp(acid/*)" in args[2]
             folder = Path(args[1].removeprefix("--add-dir="))
             assert "Never work in it" in (folder / "AGENTS.md").read_text()
-            entry = json.loads((folder / ".agents/mcp_config.json").read_text())["mcpServers"]["multi-term"]
+            entry = json.loads((folder / ".agents/mcp_config.json").read_text())["mcpServers"]["acid"]
             assert entry["tools"]["team_send"] == {"eager": True}
             command, env = [entry["command"], *entry["args"]], dict(os.environ)
         elif provider == "pi":
@@ -58,7 +58,7 @@ class Tools:
         else:
             assert provider == "opencode" and args == ["--standalone"]
             config = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
-            entry = config["mcp"]["servers"]["multi-term"]
+            entry = config["mcp"]["servers"]["acid"]
             command, env = entry["command"], entry["environment"]
         # Agents pass on no other variables.
         self.server = subprocess.Popen(command, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -102,7 +102,13 @@ def interactive():
             text = text.strip()
         verb, _, rest = text.partition(" ")
         to, _, body = rest.partition(": ")
-        if verb == "tell":
+        if verb == "post":
+            record(f"posted-{pane}", tools("team_post", text=rest))
+        elif verb == "claim":
+            record(f"claim-{pane}", tools("team_claim", path=rest))
+        elif verb == "feed":
+            record(f"feed-{pane}", tools("team_feed"))
+        elif verb == "tell":
             title, _, rest = body.rpartition(" | ")
             named = {"title": title} if title else {}
             record(f"told-{pane}", tools("team_send", to=to, text=rest, **named))
@@ -139,10 +145,20 @@ def interactive():
     try:
         tty.setraw(0)
         show("\033]2;Foreground agent\007\033[?2004hInteractive test agent\n> ")
+        if "MT_TRUST_STARTUP" in os.environ:
+            record(f"startup-{pane}", True)
+            trusted = root / f"trust-{provider}"
+            if not trusted.exists() and not any(a.startswith("projects=") for a in args):
+                state("blocked:kind=permission")
+                show("Trust this folder? ")
+                while b"\r" not in read_key():
+                    pass
+                trusted.touch()
         if "MULTI_TERM_PROGRAM" in os.environ:
             tools = Tools()
             record(f"brief-{pane}", tools.brief)
         state("idle")
+        record(f"options-{pane}", args)
         record(f"pty-{pane}", [provider, tools is not None, str(Path.cwd()), sys.stdout.isatty()])
         draft, pasting = "", False
         while True:
@@ -212,6 +228,12 @@ if "pause here" in brief and step in ("worker", "direct"):
 if "oversize" in brief:
     print("!" * 4200000, flush=True)
     time.sleep(60)
+if "context full" in brief and member == 1 and index == 2:
+    sys.exit("context_length_exceeded")
+if "peer outage" in brief and step == "peer" and index == 2:
+    sys.exit("Peer unavailable")
+if "transient" in brief and member == 2 and index == 1:
+    sys.exit("Connection reset by peer")
 if "fail once" in brief and member == 2 and index == 1:
     sys.exit("Temporary worker outage")
 if "bad login" in brief and member == 2:
@@ -245,6 +267,17 @@ elif step == "worker":
             time.sleep(0.01)
         else:
             sys.exit("Second worker never started")
+    if "handoff" in brief:
+        if member == 2:
+            Path("example").write_text("changed\n")
+            Path("upstream").write_text("passed on\n")
+        if member == 1:
+            if "partial" in brief and index == 1:
+                Path("example").write_text("partial edit\n")
+                sys.exit("Work interrupted")
+            expected = "partial edit\n" if "partial" in brief else "changed\n"
+            assert Path("example").read_text() == expected
+            assert Path("upstream").read_text() == "passed on\n"
     findings = [
         "Unchanged previews stay cached. A resize invalidates the old image.",
         "Only the terminals producing output need a new frame.",
@@ -257,8 +290,17 @@ elif step == "worker":
     answer = {"status": "complete", "report": findings[member - 1], "messages": notes}
     if "user input" in brief and member == 2 and index == 1:
         answer.update(status="blocked", report="Choose a deployment target.")
+    if "consultation" in brief and member == 2:
+        answer.update(status="consult", messages=[{"to": 1, "text": "Check my changes please."}])
+elif "consultation" in data:
+    answer = "Use a second frame."
+elif "consultation_answer" in data:
+    answer = {"status": "complete", "report": "Checked two frames.", "messages": []}
 elif step == "peer":
-    answer = "The resize cancels the pending preview before the next frame."
+    notes = []
+    if "two rounds" in brief and member == 2:
+        notes.append({"to": 1, "text": "The pending preview was cancelled."})
+    answer = {"status": "complete", "report": "The resize cancels the pending preview before the next frame.", "messages": notes}
 elif step == "summary":
     answer = "The cache is reused while idle. Resizing cancels pending previews and only changed terminals redraw."
 else:

@@ -198,8 +198,16 @@ impl Workspace {
     }
 
     pub fn start(&mut self, startup: Startup, viewport: Viewport) -> Result<()> {
-        if !self.ephemeral && self.far().is_none() && self.backend.track(false, self.resume)? {
-            return Ok(());
+        if !self.ephemeral && self.far().is_none() {
+            let resume = match &startup {
+                Startup::Agent(Start::Team(setup)) if setup.automated => {
+                    self.backend.resume_runner(*setup)?
+                }
+                _ => self.resume,
+            };
+            if self.backend.track(false, resume)? {
+                return Ok(());
+            }
         }
         match startup {
             Startup::Attached => {
@@ -388,16 +396,8 @@ impl Workspace {
         result
     }
 
-    pub fn send_message(&mut self, id: Id, text: &str, cx: &mut Context<Self>) -> Result<()> {
-        self.then(cx, |session| session.send_message(id, text))
-    }
-
     pub fn stop_team(&mut self, id: Id, cx: &mut Context<Self>) {
         self.then(cx, |session| session.stop_team(id));
-    }
-
-    pub fn tell(&mut self, id: Id, text: &str, cx: &mut Context<Self>) -> Result<()> {
-        self.then(cx, |session| session.tell(id, text))
     }
 
     pub fn interrupt_agent(&mut self, id: Id, cx: &mut Context<Self>) -> bool {

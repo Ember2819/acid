@@ -30,7 +30,7 @@ jobs:
           rustup default 1.100.0
       - name: Check formatting and installer scripts
         run: |
-          cargo fmt --check -p multi-term -p multi-term-backend
+          cargo fmt --check -p acid -p acid-backend
           shellcheck bin/install-server-bundles bin/zig-cc packaging/* tests/server-install.sh
           bin/test --install
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

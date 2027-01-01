@@ -19,7 +19,7 @@ if version != tomllib.loads(Path("crates/backend/Cargo.toml").read_text())["pack
 
 cpus = ("x86_64", "aarch64")
 cargo = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
-remaps = {cargo: "/cargo", Path.cwd(): "/multi-term"}
+remaps = {cargo: "/cargo", Path.cwd(): "/acid"}
 
 
 def build():
@@ -28,7 +28,7 @@ def build():
     # Remap source names in panic messages as well as debug information.
     flags = [f"--remap-path-prefix={src}={dst}" for src, dst in remaps.items()]
     args = ["bin/build", "--config", "build.rustflags=" + json.dumps(flags),
-            "-p", "multi-term-backend", "--bin", "multi-term-server"]
+            "-p", "acid-backend", "--bin", "acid-server"]
     env = os.environ.copy()
     for cpu in cpus:
         triple = f"{cpu}-unknown-linux-musl"
@@ -49,14 +49,14 @@ def notices(triple, output):
         "cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", triple,
     ]))
     tree = subprocess.check_output([
-        "cargo", "tree", "--locked", "-p", "multi-term-backend", "--target", triple,
+        "cargo", "tree", "--locked", "-p", "acid-backend", "--target", triple,
         "--edges", "normal", "--prefix", "none", "--no-dedupe", "--format", "{p}",
     ], text=True)
     deps = {tuple(line.split()[:2]) for line in tree.splitlines()}
-    deps.remove(("multi-term-backend", "v" + version))
+    deps.remove(("acid-backend", "v" + version))
     with output.open("w", encoding="utf8") as out:
-        print("Multi Term server", version, triple, file=out)
-        print("The Alacritty terminal and VTE sources include Multi Term changes.", file=out)
+        print("Acid server", version, triple, file=out)
+        print("The Alacritty terminal and VTE sources include Acid changes.", file=out)
         print("SQLite is bundled by libsqlite3-sys. See https://sqlite.org/copyright.html", file=out)
         print("See RUST-LICENSES.html for the Rust runtime and musl notices.", file=out)
         for pkg in sorted(metadata["packages"], key=lambda p: p["id"]):
@@ -83,10 +83,10 @@ outfiles = []
 sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
 for cpu in cpus:
     triple = f"{cpu}-unknown-linux-musl"
-    archive = dist / f"multi-term-server-linux-{cpu}.tar.gz"
+    archive = dist / f"acid-server-linux-{cpu}.tar.gz"
     with tempfile.TemporaryDirectory(dir=dist) as tmp:
         folder = Path(tmp)
-        binary = target / triple / "release/multi-term-server"
+        binary = target / triple / "release/acid-server"
         if "NEEDED" in subprocess.check_output(["readelf", "-d", binary], text=True):
             raise SystemExit(f"Expected a self-contained binary: {binary}")
         contents = binary.read_bytes()
@@ -107,4 +107,4 @@ script.write_text(installer)
 script.chmod(0o755)
 outfiles.append(script)
 (dist / "SHA256SUMS").write_text("".join(f"{digest(p)}  {p.name}\n" for p in outfiles))
-print(f"Multi Term v{version} release files in {dist}")
+print(f"Acid v{version} release files in {dist}")

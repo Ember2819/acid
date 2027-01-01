@@ -29,14 +29,18 @@ fn teammates(desk: &Workspace) -> Vec<std::ops::Range<usize>> {
     runs.filter(|run| run.len() > 1).collect()
 }
 
-/// The terminal reaches into the bar at its own tab, so the line between the
-/// two has a gap there.
-fn selected_tab(p: &mut Paint, slot: Rect, side: bool) {
-    p.round(slot, 0., p.theme.background);
-    let (w, h) = if side { (slot.w, 1.) } else { (1., slot.h) };
-    p.tint(Rect::new(slot.x, slot.y, w, h), 0., parts::EDGE);
-    let end = Rect::new(slot.right() - w, slot.bottom() - h, w, h);
-    p.tint(end, 0., parts::EDGE);
+/// Leave breathing room around the active tab, including next to the
+/// session menu and action buttons. The entire slot remains clickable.
+fn tab_face(r: Rect) -> Rect {
+    Rect::new(r.x + 3., r.y + 4., r.w - 6., r.h - 8.)
+}
+
+fn selected_tab(p: &mut Paint, slot: Rect) {
+    p.round(
+        tab_face(slot),
+        radius::ITEM,
+        crate::theme::mix(p.theme.base(), p.theme.foreground, 0.10),
+    );
 }
 
 /// Keep layout and hit testing on the same moving rail. Previews paint after
@@ -306,7 +310,16 @@ impl View {
         } else {
             p.measure(&desk.name, 13., W::MEDIUM)
         };
-        let layout = Track::fit(bar.w, name_width, count);
+        let team = desk.team(desk.layout.focused());
+        let panel = team.is_some()
+            && bar.w >= agents::MIN_WIDTH
+            && self.size.h >= agents::MIN_HEIGHT + draw::BAR
+            && matches!(desk.layout.current().tree, crate::layout::Tree::Leaf(_));
+        let reserved = if panel { 36. } else { 0. };
+        let mut layout = Track::fit(bar.w - reserved, name_width, count);
+        if !desk.teams.is_empty() {
+            layout.width = layout.width.min(148.);
+        }
         let start = layout.session;
         let right = bar.right() - layout.tools;
         p.round(bar, 0., p.theme.base());
@@ -329,6 +342,18 @@ impl View {
             }
             let offset = if tiny { 0. } else { 37. + index as f32 * 36. };
             self.icon_button(p, slot(right + offset), icon, Target::Action(action));
+        }
+        if panel {
+            let b = slot(right - reserved);
+            if !self.agents.hide_workspace {
+                p.selected(b);
+            }
+            self.icon_button(
+                p,
+                b,
+                Icon::Panel,
+                Target::Agent(agents::Hit::ToggleWorkspace),
+            );
         }
         let w = layout.width;
         let shift = if layout.arrows { ARROW } else { 0. };
@@ -381,7 +406,7 @@ impl View {
         }
         let end = track.right() + shift;
         self.icon_button(p, slot(end + 5.), Icon::Plus, Target::Action(Action::New));
-        if right - end >= 78. {
+        if right - reserved - end >= 78. {
             let agents = Target::Action(Action::Agents);
             self.icon_button(p, slot(end + 37.), Icon::Agents, agents);
         }
@@ -401,17 +426,7 @@ impl View {
             .rounded();
         p.clip(track, |p| {
             let teams = teammates(desk);
-            for run in &teams {
-                let slot = Rect::new(
-                    run.start as f32 * w,
-                    6.,
-                    run.len() as f32 * w,
-                    track.h - 12.,
-                );
-                let slot = slot.offset(left, track.y).inset(1.).rounded();
-                p.tint(slot, radius::ITEM, TOGETHER);
-            }
-            selected_tab(p, hi, false);
+            selected_tab(p, hi);
             for (i, tab) in desk.layout.tabs.iter().enumerate() {
                 let dest = Rect::new(i as f32 * w, 0., w, track.h);
                 // Reorder by logical slots, not by last frame's moving labels.
@@ -536,10 +551,27 @@ impl View {
         if !find {
             let top = line(r.y);
             let new = Rect::new(top.right() - BUTTON, top.y, BUTTON, BUTTON);
+            let panel = self.agents.hide_workspace
+                && desk.team(desk.layout.focused()).is_some()
+                && self.size.w - r.w >= agents::MIN_WIDTH
+                && r.h >= agents::MIN_HEIGHT
+                && matches!(desk.layout.current().tree, crate::layout::Tree::Leaf(_));
+            let end = if panel {
+                let slot = new.offset(-BUTTON, 0.);
+                self.icon_button(
+                    p,
+                    slot,
+                    Icon::Panel,
+                    Target::Agent(agents::Hit::ToggleWorkspace),
+                );
+                slot.x
+            } else {
+                new.x
+            };
             self.session(
                 desk,
                 p,
-                Rect::new(top.x, top.y, new.x - top.x - 4., top.h),
+                Rect::new(top.x, top.y, end - top.x - 4., top.h),
                 true,
             );
             self.icon_button(p, new, Icon::Plus, Target::Action(Action::New));
@@ -607,7 +639,7 @@ impl View {
                 .motion
                 .rect(Key::SideHighlight, hi, hi, 192.)
                 .offset(items.x, items.y - off);
-            selected_tab(p, hi.rounded(), true);
+            selected_tab(p, hi.rounded());
             let (mut above, mut below) = (0_f32, 0_f32);
             for (i, tab) in desk.layout.tabs.iter().enumerate() {
                 let slot = Rect::new(0., SIDE_ROW * i as f32, items.w, SIDE_ROW);
@@ -668,7 +700,7 @@ impl View {
             .motion
             .value(Key::Hover(tab.id), over as u8 as f32, 114.);
         if !active && hover > 0.01 {
-            p.tint(r, 0., 0.055 * hover);
+            p.tint(tab_face(r), radius::ITEM, 0.055 * hover);
         }
         let info = desk.tab_caption(tab.active);
         let ids = tab.tree.ids();
@@ -682,12 +714,29 @@ impl View {
         };
         let inset = if r.w < 125. { 8. } else { 12. };
         let number = parts::address(&info.number);
-        let index = Rect::new(r.x + inset, r.y, p.number_width(number.len()), r.h);
-        if desk.settings.tab_numbers {
-            p.number(index, &number, p.theme.dim(active));
-        }
-        p.activity(index, mark);
+        let team_tab = desk.member(tab.active);
+        let trailing = team_tab.is_some() && r.w >= 122.;
+        let width = p.number_width(number.len());
+        let x = if trailing {
+            r.right() - width - 9.
+        } else {
+            r.x + inset
+        };
+        let index = Rect::new(x, r.y, width, r.h);
         let mut end = r.right() - inset;
+        let numbers = desk.settings.tab_numbers && (team_tab.is_none() || trailing);
+        if !trailing || (!over && !desk.detached.contains_key(&tab.active)) {
+            if numbers {
+                if trailing {
+                    p.tint(index.center(width, 17.).rounded(), 4., 0.055);
+                }
+                p.number(index, &number, p.theme.dim(active));
+                if trailing {
+                    end = index.x - 5.;
+                }
+            }
+            p.activity(index, mark);
+        }
         if over && r.w >= 68. && self.drag.is_none() {
             let b = Rect::new(r.right() - 29., r.cy() - 11., 22., 22.).rounded();
             let close = Target::TabClose(tab.id);
@@ -721,13 +770,17 @@ impl View {
             }
             end -= 5.;
         }
-        let left = if desk.settings.tab_numbers {
+        let left = if numbers && !trailing {
             index.right() + 6.
         } else {
-            index.x + 3.
+            r.x + inset + 2.
         };
         let mut title = Rect::new(left, r.y, end - left, r.h);
-        if let Some(provider) = desk.terms[&tab.active].cli.filter(|_| title.w > 60.) {
+        if let Some(provider) = desk.terms[&tab.active]
+            .cli
+            .or_else(|| team_tab.map(|m| m.provider))
+            .filter(|_| title.w > 60.)
+        {
             let color = agents::tint(provider, p.theme);
             let alpha = p.alpha;
             p.alpha *= if active || over { 1. } else { 0.75 };

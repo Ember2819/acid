@@ -34,7 +34,7 @@ use std::{
 
 /// Add one for every change of the types in here, or of any type they contain.
 /// Both sides have to agree, and an older one can only say so.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 8;
 /// Sent first by both, so that anything else on the line is noticed at once.
 const MAGIC: &[u8; 8] = b"mt-link\n";
 /// A snapshot with a very long history is the largest.
@@ -206,8 +206,6 @@ pub enum Ask {
     Add(Option<Axis>, Size),
     Start(Start, Option<Id>, #[serde(with = "path")] PathBuf, Size),
     AddWorker(Id, Provider),
-    /// To the task runner of a team.
-    Message(Id, String),
     /// To any agent.
     Tell(Id, String),
     Interrupt(Id),
@@ -224,6 +222,7 @@ pub enum Ask {
     SaveLayout(String, Option<Revision>),
     Review(Id, Option<String>),
     Usage,
+    Inventory(Id, Provider, crate::inventory::Change),
     InstallSkill,
     End,
 }
@@ -242,6 +241,7 @@ pub enum Answer {
     Saved(WriteOutcome),
     Diff(String),
     Usage(Box<crate::usage::Report>),
+    Inventory(Box<crate::inventory::Report>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -336,7 +336,7 @@ fn meet(from: &mut impl Read) -> Result<()> {
     let version = u32::from_le_bytes(hello[8..].try_into().unwrap());
     ensure!(
         version == PROTOCOL,
-        "Install the same version of Multi Term on both computers. This one speaks protocol {PROTOCOL}, the other one {version}"
+        "Install the same version of Acid on both computers. This one speaks protocol {PROTOCOL}, the other one {version}"
     );
     Ok(())
 }

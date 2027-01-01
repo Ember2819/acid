@@ -139,7 +139,6 @@ impl View {
         {
             return;
         }
-        self.save_draft();
         self.cancel_field_paste();
         self.dismiss_hover();
         self.drag = None;
@@ -167,6 +166,7 @@ impl View {
             Inbox | Machines => self.open_hub(action == Machines, desk),
             Review => self.open_review(id, desk),
             Stats => self.show_menu(Menu::Stats, desk),
+            Inventory => self.open_inventory(id, None, desk),
             StartAgent(provider) => {
                 self.start_agent(crate::agents::Start::Interactive(provider), w, desk)
             }
@@ -360,22 +360,6 @@ impl View {
             Paste if desk.terms[&id].copy_status().is_some() => {
                 self.flash("Leave copy mode to paste", cx);
             }
-            Paste if desk.managed_member(id).is_some() => {
-                if matches!(self.mode, Mode::Grid(_)) {
-                    self.lift(id, desk, cx);
-                }
-                self.show_menu(Menu::Message(id), desk);
-                self.menu_key(
-                    &Keystroke {
-                        modifiers: gpui::Modifiers::control(),
-                        key: "v".into(),
-                        key_char: None,
-                    },
-                    w,
-                    desk,
-                    cx,
-                );
-            }
             Paste => {
                 if desk.paste(id, Selection::Clipboard, cx) && matches!(self.mode, Mode::Grid(_)) {
                     self.lift(id, desk, cx);
@@ -503,38 +487,6 @@ impl View {
                 }
                 self.repeats.mute();
                 return;
-            }
-            if let Some(Menu::Message(owner)) = self.menu {
-                // Drafts follow their own pane. An ordinary workspace shortcut
-                // can still switch tabs, pop out, search, or stop a session.
-                if owner != id || desk.managed_member(id).is_none() {
-                    self.hide_menu(desk);
-                    self.repeats.mute();
-                    return;
-                }
-                let shortcut = match desk.bindings.resolve(k) {
-                    Binding::Default => shortcut(k),
-                    Binding::Action(a) => Some(a),
-                    Binding::Tab(n) => Some(Action::TabAt(n)),
-                    Binding::Pass => None,
-                };
-                if shortcut.is_some_and(|action| action != Action::Paste)
-                    || matches!(key, "pageup" | "pagedown")
-                {
-                    self.hide_menu(desk);
-                } else if shortcut == Some(Action::Paste) {
-                    self.menu_key(
-                        &Keystroke {
-                            modifiers: gpui::Modifiers::control(),
-                            key: "v".into(),
-                            key_char: None,
-                        },
-                        w,
-                        desk,
-                        cx,
-                    );
-                    return;
-                }
             }
             if let Some(before) = self.menu {
                 self.menu_key(k, w, desk, cx);
@@ -697,27 +649,6 @@ impl View {
                 // brings a pane back. Keep the mirror visibly read-only.
                 self.repeats.mute();
                 self.flash("Click the pane to bring it here", cx);
-                return;
-            }
-            if desk.managed_member(id).is_some() && desk.terms[&id].copy_status().is_none() {
-                let scroll = match key {
-                    "pageup" => Some(Scroll::PageUp),
-                    "pagedown" => Some(Scroll::PageDown),
-                    "home" if m.shift => Some(Scroll::Top),
-                    "end" if m.shift => Some(Scroll::Bottom),
-                    _ => None,
-                };
-                if let Some(scroll) = scroll {
-                    desk.terms.get_mut(&id).unwrap().scroll(scroll);
-                } else if key == "c" && m == gpui::Modifiers::control() {
-                    desk.stop_team(id, cx);
-                } else if key != "escape" {
-                    self.show_menu(Menu::Message(id), desk);
-                    self.menu_key(k, w, desk, cx);
-                    if self.menu.is_none() {
-                        self.repeats.mute();
-                    }
-                }
                 return;
             }
             let t = desk.terms.get_mut(&id).unwrap();
@@ -891,19 +822,9 @@ impl View {
         if self.restoring.is_some() && !matches!(target, Target::Dismiss | Target::Cancel) {
             return;
         }
-        if !matches!(target, Target::Agent(agents::Hit::Submit(_))) {
-            self.cancel_field_paste();
-        }
+        self.cancel_field_paste();
         let workspace = self.workspace.clone();
         workspace.update(cx, |desk, cx| {
-            if matches!(self.menu, Some(Menu::Message(_)))
-                && !matches!(
-                    target,
-                    Target::Agent(agents::Hit::Submit(_) | agents::Hit::Compose(_))
-                )
-            {
-                self.hide_menu(desk);
-            }
             if desk.terms.is_empty() {
                 return;
             }
@@ -1062,11 +983,6 @@ impl View {
             match target {
                 Target::Agent(hit) => {
                     self.agent_click(hit, w, desk, cx);
-                    if let agents::Hit::Compose(id) = hit {
-                        self.place_agent_caret(id, x, y);
-                    } else if hit == agents::Hit::Write {
-                        self.place_map_caret(x, y);
-                    }
                 }
                 Target::ScrollTabs(forward) => {
                     let step = if forward {
@@ -1193,6 +1109,7 @@ impl View {
                 Target::Hub(hit) => self.hub_click(hit, desk, cx),
                 Target::Review(hit) => self.review_click(hit, desk),
                 Target::Stats(hit) => self.stats_click(hit),
+                Target::Inventory(hit) => self.inventory_click(hit, desk, cx),
                 Target::Option(i) => self.select_option(i, desk, cx),
                 Target::CloseOptions | Target::OptionsBack => self.close_options(),
                 Target::LayoutTab(forward) => self.browse_diagram(forward),
@@ -1543,7 +1460,7 @@ impl View {
             cx.notify();
             return;
         }
-        if self.menu == Some(Menu::Agents) && self.agents.writes().is_some() {
+        if self.menu == Some(Menu::Agents) && self.agents.on_map() {
             self.scroll_talk(dominant);
             cx.notify();
             return;
@@ -1558,7 +1475,10 @@ impl View {
             cx.notify();
             return;
         }
-        if self.menu.is_some() && !matches!(self.menu, Some(Menu::Message(_))) {
+        if self.menu == Some(Menu::Inventory) && self.inventory.locked() {
+            return;
+        }
+        if self.menu.is_some() {
             self.menu_scroll.scroll(&mut self.choice, -dominant);
             cx.notify();
             return;

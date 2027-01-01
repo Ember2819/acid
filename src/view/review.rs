@@ -262,6 +262,21 @@ impl View {
             );
             y += 24.;
         }
+        if let Some(team) = desk.team(id)
+            && team.setup.edits
+            && team
+                .board
+                .tasks
+                .iter()
+                .any(|a| member.is_some_and(|m| m.number == a.worker) && !a.needs.is_empty())
+        {
+            p.note(
+                line(y, 22.),
+                "Combined diff · includes any changes received from prerequisite workers",
+                t.dim(false),
+            );
+            y += 24.;
+        }
         let foot = line(r.bottom() - FIELD, FIELD);
         p.rule(r.x + 1., y, r.w - 2.);
         let body = Rect::new(r.x + 1., y + 4., r.w - 2., foot.y - y - 8.);

@@ -7,7 +7,7 @@ files=${CARGO_TARGET_DIR:-target}/dist
 dest=${XDG_DATA_HOME:-$HOME/.local/share}/multi-term/servers/$version
 (cd "$files" && sha256sum -c SHA256SUMS)
 mkdir -p "$dest"
-for asset in multi-term-server-linux-x86_64.tar.gz multi-term-server-linux-aarch64.tar.gz install-server.sh; do
+for asset in acid-server-linux-x86_64.tar.gz acid-server-linux-aarch64.tar.gz install-server.sh; do
     tmp=$(mktemp "$dest/.release.XXXXXXXX")
     trap 'rm -f -- "$tmp"' EXIT
     install -m 600 "$files/$asset" "$tmp"

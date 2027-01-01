@@ -289,6 +289,7 @@ pub(super) async fn ask(
     node: &Member,
     root: &Path,
     edits: bool,
+    minutes: u32,
     prompt: &str,
     schema: Option<&Value>,
     progress: impl FnMut(&'static str),
@@ -326,8 +327,8 @@ pub(super) async fn ask(
         Ok(reply)
     };
     or(turn, async {
-        smol::Timer::after(Duration::from_secs(30 * 60)).await;
-        bail!("This turn exceeded 30 minutes. Send a follow-up to continue.")
+        smol::Timer::after(Duration::from_secs(u64::from(minutes) * 60)).await;
+        bail!("This turn exceeded {minutes} minutes. Send a follow-up to continue.")
     })
     .await
 }

@@ -20,12 +20,12 @@ case "${1:-}" in
         ;;
     --files)
         bin/build
-        exec bin/test-files "${CARGO_TARGET_DIR:-target}/release/multi-term"
+        exec bin/test-files "${CARGO_TARGET_DIR:-target}/release/acid"
         ;;
     --wayland)
         cargo test --locked --workspace --all-targets
         bin/build
-        app=${CARGO_TARGET_DIR:-target}/release/multi-term
+        app=${CARGO_TARGET_DIR:-target}/release/acid
         bin/test-wayland "$app"
         bin/test-pointer "$app"
         bin/test-ime "$app"

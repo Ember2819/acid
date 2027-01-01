@@ -57,7 +57,31 @@ pub enum Request {
     List,
     /// What an agent needs to know about its team. Also says that it has the messaging tools.
     Brief,
+    /// Consume the one-time folder grant at Codex startup.
+    WorkerFolder,
+    /// Let a peer finish native onboarding before launching the same CLI.
+    AwaitAgent {
+        id: Id,
+    },
     Team,
+    Feed,
+    Post {
+        text: String,
+    },
+    Claim {
+        path: String,
+        release: bool,
+    },
+    Batch {
+        id: Id,
+        text: String,
+    },
+    Result {
+        id: Id,
+    },
+    Stop {
+        id: Id,
+    },
     Send {
         to: String,
         text: String,
@@ -257,15 +281,15 @@ pub fn call(address: &str, call: &Call, started: impl FnOnce(&UnixStream)) -> Re
         Ok(stream) => stream,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied || sandboxed(&error) => {
             anyhow::bail!(
-                "This command runs in a sandbox that cannot reach Multi Term. Run it again outside the sandbox, as a plain command without pipes or redirections."
+                "This command runs in a sandbox that cannot reach Acid. Run it again outside the sandbox, as a plain command without pipes or redirections."
             )
         }
         Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
             anyhow::bail!(
-                "Multi Term is not reachable. The session has ended, or this command runs in a sandbox."
+                "Acid is not reachable. The session has ended, or this command runs in a sandbox."
             )
         }
-        Err(error) => return Err(error).context("Multi Term is not reachable"),
+        Err(error) => return Err(error).context("Acid is not reachable"),
     };
     anyhow::ensure!(
         launch::same_user(&stream),
@@ -278,7 +302,7 @@ pub fn call(address: &str, call: &Call, started: impl FnOnce(&UnixStream)) -> Re
     let mut answer = String::new();
     BufReader::new(stream.take(MAX_ANSWER)).read_line(&mut answer)?;
     anyhow::ensure!(!answer.is_empty(), "The session ended");
-    serde_json::from_str(&answer).context("This session runs another version of Multi Term")
+    serde_json::from_str(&answer).context("This session runs another version of Acid")
 }
 
 fn sandboxed(error: &io::Error) -> bool {

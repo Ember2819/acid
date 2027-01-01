@@ -55,6 +55,68 @@ dependencies = [
 ]
 
 [[package]]
+name = "acid"
+version = "0.2.0"
+dependencies = [
+ "acid-backend",
+ "alacritty_terminal",
+ "anyhow",
+ "async-channel",
+ "fontdb 0.24.0",
+ "futures-util",
+ "gpui",
+ "gpui_platform_linux",
+ "icu_normalizer",
+ "icu_properties",
+ "image",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "smol",
+ "swash",
+ "tempfile",
+ "toml",
+ "toml_edit",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "url",
+]
+
+[[package]]
+name = "acid-backend"
+version = "0.2.0"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "async-channel",
+ "futures-util",
+ "icu_normalizer",
+ "icu_properties",
+ "jsonc-parser",
+ "libc",
+ "memchr",
+ "postcard",
+ "regex",
+ "rusqlite",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "smol",
+ "snow",
+ "socket2",
+ "tempfile",
+ "toml",
+ "toml_edit",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "url",
+ "xkeysym",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2624,6 +2686,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonc-parser"
+version = "0.35.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6acd8814253b75f9e4bf41ce7d0900a1c44fd34407fe13db33949cfb8366480"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2911,65 +2982,6 @@ checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
 dependencies = [
  "num-traits",
  "pxfm",
-]
-
-[[package]]
-name = "multi-term"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "anyhow",
- "async-channel",
- "fontdb 0.24.0",
- "futures-util",
- "gpui",
- "gpui_platform_linux",
- "icu_normalizer",
- "icu_properties",
- "image",
- "libc",
- "multi-term-backend",
- "regex",
- "serde",
- "serde_json",
- "smol",
- "swash",
- "tempfile",
- "toml",
- "toml_edit",
- "unicode-normalization",
- "unicode-segmentation",
- "url",
-]
-
-[[package]]
-name = "multi-term-backend"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "anyhow",
- "async-channel",
- "futures-util",
- "icu_normalizer",
- "icu_properties",
- "libc",
- "memchr",
- "postcard",
- "regex",
- "rusqlite",
- "rustix",
- "serde",
- "serde_json",
- "smol",
- "snow",
- "socket2",
- "tempfile",
- "toml",
- "toml_edit",
- "unicode-normalization",
- "unicode-segmentation",
- "url",
- "xkeysym",
 ]
 
 [[package]]
@@ -4408,6 +4420,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_yaml_ng"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "ryu",
+ "serde",
+ "unsafe-libyaml",
+]
+
+[[package]]
 name = "serdect"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5138,6 +5163,12 @@ dependencies = [
  "crypto-common",
  "ctutils",
 ]
+
+[[package]]
+name = "unsafe-libyaml"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "untrusted"

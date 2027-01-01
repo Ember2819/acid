@@ -124,12 +124,12 @@ impl Tapped {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Facts {
     pub live: bool,
-    pub transcript: bool,
     pub title: String,
     pub process: String,
     #[serde(with = "crate::remote::path")]
     pub cwd: PathBuf,
     pub cli: Option<Provider>,
+    pub starting_after: Option<Id>,
     pub program: Program,
     pub activity: Activity,
     pub foreground_job: bool,
@@ -245,11 +245,11 @@ impl Terminal {
     pub fn facts(&self) -> Facts {
         Facts {
             live: self.master.is_some(),
-            transcript: self.is_transcript(),
             title: self.title.clone(),
             process: self.process.clone(),
             cwd: self.cwd.clone(),
             cli: self.cli,
+            starting_after: self.starting_after,
             program: self.program.clone(),
             activity: self.activity.clone(),
             foreground_job: self.foreground_job,
@@ -313,6 +313,7 @@ impl Terminal {
         self.process = facts.process;
         self.cwd = facts.cwd;
         self.cli = facts.cli;
+        self.starting_after = facts.starting_after;
         self.program = facts.program;
         self.activity = facts.activity;
         self.foreground_job = facts.foreground_job;

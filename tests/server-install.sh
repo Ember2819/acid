@@ -15,18 +15,20 @@ cat > "$tmp/bin/gh" <<'GH'
 set -eu
 if [ "$1" = auth ]; then exit 0; fi
 test "$1" = release && test "$2" = download
-test "$5" = Ember2819/multi-term && test "$6" = -p && test "$8" = -O
+test "$5" = Ember2819/acid && test "$6" = -p && test "$8" = -O
 if [ "${BAD:-}" = 1 ]; then printf 'corrupt' >"$9"; else cp "$DIST/$7" "$9"; fi
 GH
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/systemctl"
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/curl"
 chmod 755 "$tmp"/bin/*
 script=$DIST/install-server.sh
-server=$HOME/.local/bin/multi-term-server
-alias_path=$HOME/.local/bin/multi-term
+server=$HOME/.local/bin/acid-server
+alias_path=$HOME/.local/bin/acid
 sh "$script" --no-enable
-test "$(readlink "$alias_path")" = multi-term-server
-"$alias_path" --version | grep '^multi-term-server '
+test "$(readlink "$alias_path")" = acid-server
+test "$HOME/.local/bin/multi-term" -ef "$server"
+test "$HOME/.local/bin/multi-term-server" -ef "$server"
+"$alias_path" --version | grep '^acid-server '
 test -s "$XDG_DATA_HOME/multi-term/licenses/THIRD_PARTY_LICENSES.txt"
 rm "$alias_path"
 echo desktop > "$alias_path"

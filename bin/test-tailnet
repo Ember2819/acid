@@ -11,4 +11,4 @@ exec unshare --user --map-current-user --net --keep-caps sh -ec '
     # Both IPs are local. Make curl use the client source address when it contacts the host.
     ip route replace local 100.64.0.3/32 dev tailscale0 src 100.64.0.2 table local
     exec python3 -B "$1" "$2"
-' sh "$root/tests/wayland/tailnet.py" "${1:-$root/target/release/multi-term}"
+' sh "$root/tests/wayland/tailnet.py" "${1:-$root/target/release/acid}"

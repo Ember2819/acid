@@ -11,19 +11,24 @@ src=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 bin=$HOME/.local/bin
 docs=${XDG_DATA_HOME:-$HOME/.local/share}/multi-term/licenses
 mkdir -p -- "$bin" "$docs"
-stage=$(mktemp -d "$bin/.multi-term.XXXXXXXX")
+stage=$(mktemp -d "$bin/.acid.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-install -m 755 "$src/multi-term-server" "$stage/multi-term-server"
-"$stage/multi-term-server" --version
+install -m 755 "$src/acid-server" "$stage/acid-server"
+"$stage/acid-server" --version
 for file in LICENSE RUST-LICENSES.html THIRD_PARTY_LICENSES.txt; do
     install -m 644 "$src/$file" "$docs/$file"
 done
-server=$bin/multi-term-server
-if ! cmp -s "$stage/multi-term-server" "$server"; then
-    mv -fT -- "$stage/multi-term-server" "$server"
+server=$bin/acid-server
+if ! cmp -s "$stage/acid-server" "$server"; then
+    mv -fT -- "$stage/acid-server" "$server"
 fi
+# Preserve the old listener path and leave desktop commands in place.
+ln -sfT acid-server "$bin/multi-term-server"
 if [ ! -e "$bin/multi-term" ] && [ ! -L "$bin/multi-term" ]; then
     ln -s multi-term-server "$bin/multi-term"
+fi
+if [ ! -e "$bin/acid" ] && [ ! -L "$bin/acid" ]; then
+    ln -s acid-server "$bin/acid"
 fi
 printf 'Installed %s\n' "$server"
 [ "$enable" = yes ] || exit 0

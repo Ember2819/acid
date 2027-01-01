@@ -10,13 +10,13 @@ PREEXEC = "/usr/share/ghostty/shell-integration/bash/bash-preexec.sh"
 
 class Shell:
     def __init__(self, argv, rc, rcname, env):
-        self.home = tempfile.mkdtemp(prefix="multi-term-shell-")
+        self.home = tempfile.mkdtemp(prefix="acid-shell-")
         with open(os.path.join(self.home, rcname), "w") as f:
             f.write(rc)
         xdg = {f"XDG_{name}_HOME": os.path.join(self.home, "." + name.lower())
                for name in ("CONFIG", "CACHE", "DATA", "STATE")}
         base = {**xdg, "HOME": self.home, "ZDOTDIR": self.home, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
-                "TERM": "xterm-256color", "TERM_PROGRAM": "multi-term"}
+                "TERM": "xterm-256color", "TERM_PROGRAM": "acid"}
         base.update(env)
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -129,7 +129,7 @@ class Common:
 
 @unittest.skipUnless(os.path.exists("/usr/bin/bash"), "no bash")
 class Bash(Common, unittest.TestCase):
-    snippet = f"{HERE}/multi-term.bash"
+    snippet = f"{HERE}/acid.bash"
     idle = r"D;\d+ A B"
     argv = ["/usr/bin/bash", "--noprofile", "--rcfile", ".rc", "-i"]
     rcname = ".rc"
@@ -232,7 +232,7 @@ FZF = "/usr/share/fzf/key-bindings.zsh"
 @unittest.skipUnless(ZSH, "no zsh")
 class Zsh(Common, unittest.TestCase):
     """Runs zsh -f, which reads no startup files, and types a line that sources a test one."""
-    snippet = f"{HERE}/multi-term.zsh"
+    snippet = f"{HERE}/acid.zsh"
     argv = [ZSH, "-f", "-i"]
     rcname = "rc"
     start = "source ./rc"

@@ -1,4 +1,4 @@
-//! Tailscale authenticates machines. Noise authenticates the Multi Term
+//! Tailscale authenticates machines. Noise authenticates the Acid
 //! installation on each machine, including on multi-user Linux hosts.
 use anyhow::{Context, Result, ensure};
 use snow::{Builder, TransportState};
@@ -61,7 +61,7 @@ impl Stream {
         } else {
             let mut magic = [0; MAGIC.len()];
             socket.read_exact(&mut magic)?;
-            ensure!(magic == MAGIC, "Expected Multi Term");
+            ensure!(magic == MAGIC, "Expected Acid");
         }
         let secret = identity(dir)?;
         let builder = Builder::new(NOISE.parse()?)
@@ -84,7 +84,7 @@ impl Stream {
         }
         let key = session
             .get_remote_static()
-            .context("Missing Multi Term identity")?
+            .context("Missing Acid identity")?
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();

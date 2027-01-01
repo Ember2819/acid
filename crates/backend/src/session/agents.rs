@@ -4,7 +4,7 @@ use crate::{
     agents::{self, Event, Member, Phase, Run, Start, Team, Tone, Transfer},
     layout::Id,
     remote::{Answer, Ask},
-    terminal::{Size, Terminal},
+    terminal::Size,
 };
 use anyhow::{Context as _, Result, ensure};
 use std::{path::PathBuf, time::Instant};
@@ -40,12 +40,24 @@ impl Session {
         self.team(id)?.member(id)
     }
 
-    /// Only the explicit task runner has a composer. CLI team members
-    /// use the same PTY, key handling and clipboard as every other shell.
+    /// Members with an optional, independent batch workflow. All user input
+    /// goes to the interactive CLI, including while a batch is running.
     pub fn managed_member(&self, id: Id) -> Option<&Member> {
         self.team(id)
             .filter(|team| team.setup.automated)?
             .member(id)
+    }
+
+    /// A native question or active turn takes precedence over an old batch result.
+    pub fn batch_status(&self, id: Id) -> Option<&Member> {
+        let member = self.managed_member(id)?;
+        let term = self.terms.get(&id)?;
+        (member.phase != Phase::Idle
+            && !term.refuses()
+            && !term.program.working()
+            && !term.program.blocked()
+            && !self.task(id).is_some_and(|task| task.stage.open()))
+        .then_some(member)
     }
 
     pub fn busy(&mut self, id: Id) -> bool {
@@ -61,7 +73,7 @@ impl Session {
         &mut self,
         providers: impl ExactSizeIterator<Item = agents::Provider>,
         linked: bool,
-        checkouts: &[crate::worktree::Checkout],
+        team: Option<&Team>,
         dir: PathBuf,
         size: Size,
     ) -> Result<()> {
@@ -72,16 +84,16 @@ impl Session {
         let mut staged = Vec::with_capacity(providers.len());
         for (index, provider) in providers.enumerate() {
             let pane = first + index as Id;
-            let cwd = index
-                .checked_sub(1)
-                .and_then(|i| checkouts.get(i))
+            let cwd = team
+                .and_then(|t| t.member(pane))
+                .and_then(|member| member.checkout.as_ref())
                 .map_or_else(|| dir.clone(), |c| c.directory(&dir));
             let shell = self.spawn(pane, cwd, &[], size)?;
             staged.push((pane, provider, shell));
         }
         for (pane, provider, mut shell) in staged {
             let command = if linked {
-                self.join_command(provider)
+                self.join_command(pane, provider, team, &mut shell)
             } else {
                 provider.command().into()
             };
@@ -112,13 +124,16 @@ impl Session {
             Start::Interactive(provider) => {
                 provider.require()?;
                 let one = std::iter::once(provider);
-                self.open_clis(one, parent.is_some(), &[], dir, size)?;
+                self.open_clis(one, parent.is_some(), None, dir, size)?;
                 if let Some(parent) = parent {
                     self.agent_parents.insert(first, parent);
                 }
             }
             Start::Team(setup) => {
                 let mut team = Team::new(setup, &dir, first)?;
+                if setup.automated {
+                    team.load_notes();
+                }
                 let trees = if setup.worktrees {
                     crate::worktree::create(&dir, team.members.len() - 1)?
                 } else {
@@ -127,67 +142,17 @@ impl Session {
                 for (node, checkout) in team.members.iter_mut().skip(1).zip(&trees) {
                     node.checkout = Some(checkout.clone());
                 }
-                if !setup.automated {
-                    if let Err(e) = self.open_clis(setup.members(), true, &trees, dir, size) {
-                        crate::worktree::discard(&trees);
-                        return Err(e);
-                    }
-                    self.teams.push(team);
-                    return Ok(first);
+                if let Err(e) = self.open_clis(setup.members(), true, Some(&team), dir, size) {
+                    crate::worktree::discard(&trees);
+                    return Err(e);
                 }
-                for member in &team.members {
-                    let mut buffer = Terminal::transcript(
-                        member.pane,
-                        member
-                            .checkout
-                            .as_ref()
-                            .map_or_else(|| dir.clone(), |c| c.directory(&dir)),
-                        size,
-                        self.theme,
-                        self.sender.clone(),
-                    );
-                    buffer.configure(self.settings.terminal_options());
-                    buffer.title = member.title.clone();
-                    buffer.process = member.provider.label().into();
-                    let name = if member.number == 0 {
-                        format!("Manager   ·   {}", member.provider.label())
-                    } else {
-                        format!("Worker {}   ·   {}", member.number, member.provider.label())
-                    };
-                    buffer.append_message(Tone::Heading, &name);
-                    if member.number == 0 {
-                        let access = if setup.edits {
-                            "Workers can edit this project"
-                        } else {
-                            "Read only"
-                        };
-                        buffer
-                            .append_message(Tone::Note, &format!("{}  ·  {access}", buffer.path()));
-                        buffer.append_message(
-                            Tone::Message,
-                            "Send a task to the manager to get started.",
-                        );
-                    } else {
-                        buffer.append_message(
-                            Tone::Note,
-                            "Waiting for an assignment from the manager.",
-                        );
-                    }
-                    self.terms.insert(member.pane, buffer);
-                    self.layout.new_tab(member.pane);
-                    self.next_id += 1;
-                }
-                self.layout.focus(first);
                 self.teams.push(team);
             }
         }
         Ok(first)
     }
 
-    pub fn send_message(&mut self, id: Id, text: &str) -> Result<()> {
-        if self.far.is_some() {
-            return self.request(Ask::Message(id, text.into())).map(|_| ());
-        }
+    pub(super) fn run_batch(&mut self, id: Id, text: &str) -> Result<String> {
         let team = self
             .teams
             .iter_mut()
@@ -197,7 +162,40 @@ impl Session {
             text.len() <= agents::MESSAGE_LIMIT,
             "Keep the message under 16 KiB"
         );
+        if team.setup.automated
+            && id == team.manager()
+            && let Some(answer) = team.command(text.trim())?
+        {
+            self.save_progress();
+            self.changed();
+            return Ok(answer);
+        }
+        let next = team.setup.automated && id == team.manager() && text.trim() == "/next";
+        let queued;
+        let text = if next {
+            ensure!(
+                team.retry.is_none(),
+                "Resume the unfinished plan first or send a new brief"
+            );
+            queued = team
+                .board
+                .queue
+                .first()
+                .context("The queue is empty")?
+                .clone();
+            queued.as_str()
+        } else {
+            text
+        };
         let job = team.job(id, text)?;
+        if next {
+            team.board.queue.remove(0);
+        }
+        for m in &team.members {
+            if id == team.manager() || m.pane == id {
+                self.control.results.remove(&m.pane);
+            }
+        }
         let generation = team.generation;
         let manager = team.manager();
         let node = team.members.iter_mut().find(|n| n.pane == id).unwrap();
@@ -209,12 +207,7 @@ impl Session {
         node.detail.clear();
         let (tx, rx) = async_channel::bounded(64);
         team.running = Some(Run::here(smol::spawn(agents::run(job, tx))));
-        self.terms
-            .get_mut(&id)
-            .unwrap()
-            .scroll(alacritty_terminal::grid::Scroll::Bottom);
         self.control.mail.record(None, id, text.trim().into());
-        self.append(id, Tone::You, text.trim());
         let wakes = self.wakes.clone();
         smol::spawn(async move {
             while let Ok(event) = rx.recv().await {
@@ -230,14 +223,9 @@ impl Session {
         })
         .detach();
         self.changed();
-        Ok(())
-    }
-
-    fn append(&mut self, id: Id, tone: Tone, text: &str) {
-        if let Some(term) = self.terms.get_mut(&id).filter(|term| term.is_transcript()) {
-            term.append_message(tone, text);
-            self.emit(super::Event::Output(id));
-        }
+        Ok(format!(
+            "Started batch job. Read it with acid team result {id}"
+        ))
     }
 
     pub(super) fn team_event(&mut self, manager: Id, generation: u64, event: Event) {
@@ -246,15 +234,27 @@ impl Session {
             return;
         };
         self.events.push(super::Event::Changed);
+        let checkpoint = matches!(
+            event,
+            Event::Finished | Event::Checkpoint(_) | Event::Plan(..)
+        );
         match event {
             Event::Line(id, tone, text) => {
                 if matches!(tone, Tone::Message | Tone::Error)
                     && let Some(node) = t.members.iter_mut().find(|m| m.pane == id)
                 {
-                    node.report = text.chars().take(4096).collect();
+                    if node.phase == Phase::Reading && !node.report.is_empty() {
+                        let original = node.report.chars().take(2048).collect::<String>();
+                        node.report = format!(
+                            "{original}\n\nPeer review\n{}",
+                            text.chars().take(2000).collect::<String>()
+                        );
+                    } else {
+                        node.report = text.chars().take(4096).collect();
+                    }
                 }
                 // Reports already have their own worker → manager entry.
-                // Keep the copy printed in the manager transcript out of the map.
+                // Keep the duplicate in the manager result out of the map.
                 let phase = t.members[0].phase;
                 if matches!(tone, Tone::Message | Tone::Error)
                     && ((id == manager && phase != Phase::Waiting) || !phase.active())
@@ -265,7 +265,9 @@ impl Session {
                         text[..text.floor_char_boundary(4096.min(text.len()))].into(),
                     );
                 }
-                self.append(id, tone, &text);
+                if matches!(tone, Tone::Message | Tone::Error) {
+                    self.control.results.insert(id, text);
+                }
             }
             Event::Transfer(to) => {
                 let at = Instant::now();
@@ -294,17 +296,26 @@ impl Session {
                     node.session = Some(session);
                 }
             }
-            Event::Rename(id, title) => {
-                if let Some(node) = t.members.iter_mut().find(|n| n.pane == id) {
-                    node.title.clone_from(&title);
-                    if let Some(term) = self.terms.get_mut(&id) {
-                        term.title = title;
-                    }
-                }
+            Event::Checkpoint(retry) => t.retry = Some(*retry),
+            Event::Complete => {
+                t.retry = None;
+                t.board.can_retry = false;
             }
-            Event::Retry(retry) => t.retry = Some(retry),
+            Event::Turn(count) => t.board.turns = t.board.turns.max(count),
+            Event::Plan(plan, tasks) => {
+                t.board.tasks = tasks;
+                t.board.plan = plan;
+                t.board.round = 0;
+            }
+            Event::Round(round) => t.board.round = round,
             Event::History(from, to, text) => self.control.mail.record(Some(from), to, text),
-            Event::Finished => t.running = None,
+            Event::Finished => {
+                t.running = None;
+                t.board.can_retry = t.retry.is_some();
+            }
+        }
+        if checkpoint {
+            self.save_progress();
         }
     }
 
@@ -323,18 +334,15 @@ impl Session {
         // UI queue. A stopped plan cannot launch another wave of work.
         team.generation += 1;
         drop(task);
-        let mut interrupted = vec![];
         for member in &mut team.members {
             if member.phase.active() {
                 member.phase = Phase::Stopped;
                 member.detail.clear();
-                interrupted.push(member.pane);
             }
         }
         team.transfers.clear();
-        for pane in interrupted {
-            self.append(pane, Tone::Note, "Stopped by user.");
-        }
+        team.board.can_retry = team.retry.is_some();
+        self.save_progress();
         self.changed();
     }
 
@@ -344,25 +352,19 @@ impl Session {
         let Some(i) = self.teams.iter().position(|t| t.member(id).is_some()) else {
             return;
         };
-        if !self.teams[i].setup.automated {
-            if self.teams[i].manager() == id {
-                // The other real terminals remain intact and independent.
-                self.teams.remove(i);
-            } else {
-                self.teams[i].members.retain(|m| m.pane != id);
-            }
-            return;
-        }
         self.stop_team(id);
         if self.teams[i].manager() == id {
-            let team = self.teams.remove(i);
-            for worker in team.members.iter().skip(1) {
-                self.append(worker.pane, Tone::Note, "Manager closed · transcript only");
-            }
+            self.teams.remove(i);
         } else {
             self.teams[i].members.retain(|m| m.pane != id);
-            let manager = self.teams[i].manager();
-            self.append(manager, Tone::Note, "A worker left the team.");
+            if self.teams[i]
+                .retry
+                .as_ref()
+                .is_some_and(|r| r.check(&self.teams[i].members).is_err())
+            {
+                self.teams[i].retry = None;
+                self.teams[i].board.can_retry = false;
+            }
         }
     }
 }

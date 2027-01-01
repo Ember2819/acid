@@ -38,19 +38,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HELP: &str = "Multi Term — terminal multiplexer
+const HELP: &str = "Acid — terminal multiplexer
 
-Usage: multi-term [OPTIONS] [-- COMMAND [ARGS...]]
-       multi-term ls | read | run | wait | type | key | close | agent | team | skill | stats
-       multi-term serve | attach | sessions | machines | activity | recovery | automations
+Usage: acid [OPTIONS] [-- COMMAND [ARGS...]]
+       acid ls | read | run | wait | type | key | close | agent | team | skill | stats
+       acid serve | attach | sessions | machines | activity | recovery | automations
 
-       multi-term machines              Discover servers on your tailnet
-       multi-term machines install-command   Print one command for another Linux machine
-       multi-term machines enable       Share this machine with approved clients
-       multi-term --host ts:DEVICE      Open a paired server directly
-       multi-term machines setup HOST   Install a matching server over SSH
-       multi-term activity [--json]     All saved hosts and local sessions
-       multi-term automations check     Check automation rules
+       acid machines               Discover servers on your tailnet
+       acid machines install-command  Print one command for another Linux machine
+       acid machines enable        Share this machine with approved clients
+       acid --host ts:DEVICE       Open a paired server directly
+       acid machines setup HOST    Install a matching server over SSH
+       acid activity [--json]      All saved hosts and local sessions
+       acid automations check      Check automation rules
 
   -s, --session NAME   Start or reconnect to a named session (default main)
       --host HOST      Use ts:DEVICE, an SSH host or local for a separate server.
@@ -67,9 +67,11 @@ Usage: multi-term [OPTIONS] [-- COMMAND [ARGS...]]
       --workers N      Use 1 to 4 workers (default 2)
       --worker NAME    Worker CLI for --team, once for each worker that differs
                        from the one before (defaults to the manager CLI)
-      --worktrees     Give each worker its own Git branch and checkout
-      --managed        Use the automated task runner instead of interactive CLIs
-      --allow-edits    Enable the managed runner with worker edits allowed
+      --worktrees      Give each worker its own Git branch and checkout
+      --auto-approve   Trust this team's folders for Codex workers only.
+                       Does not approve commands or edits.
+      --managed        Use read-only CLIs and enable separate batch jobs
+      --allow-edits    Enable batch jobs and let workers edit (manager reads only)
       --ephemeral      Start independently, exit when the last window closes
       --hold           Keep a command's output open after the program exits
   -e, -- COMMAND ...   Run a program independently and return its exit status
@@ -82,11 +84,12 @@ Use -s NAME for another session. Ctrl+Shift+L opens agents in a running window.
 A layout opens fresh shells in its saved folders. If the session is running,
 the same command reconnects to it and leaves its terminals alone.
 
-Inside a session, multi-term ls lists its terminals and multi-term team its agents.
-Ctrl+Shift+U shows token usage. Run multi-term stats for the same data in a shell.
-multi-term skill install teaches coding agents these commands. See ls --help.
+Inside a session, acid ls lists its terminals and acid team its agents.
+Ctrl+Alt+S opens skills and MCP servers for the selected terminal.
+Ctrl+Shift+U shows token usage. Run acid stats for the same data in a shell.
+acid skill install teaches coding agents these commands. See ls --help.
 
-Close the main window to detach. Reopen Multi Term to resume the same session.
+Close the main window to detach. Reopen Acid to resume the same session.
 F1 shows commands. Ctrl+Shift+Q ends a session after confirmation.";
 
 /// How long a launch waits for an owner, which may itself still be starting.
@@ -137,7 +140,7 @@ impl Options {
                 .map(|name| format!("{name}\n"))
                 .collect(),
             Action::Help => format!("{HELP}\n"),
-            Action::Version => format!("multi-term {}\n", env!("CARGO_PKG_VERSION")),
+            Action::Version => format!("acid {}\n", env!("CARGO_PKG_VERSION")),
         };
         match io::stdout().write_all(text.as_bytes()) {
             // The reader, such as head, has seen enough.
@@ -168,6 +171,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
     let mut managed = false;
     let mut edits = false;
     let mut worktrees = false;
+    let mut auto_approve = false;
     let mut host = None;
     let mut focus = None;
     while let Some(arg) = args.next() {
@@ -227,6 +231,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
                 )
             }
             b"--worktrees" => worktrees = true,
+            b"--auto-approve" => auto_approve = true,
             b"--managed" => managed = true,
             b"--allow-edits" => edits = true,
             b"-o" | b"--overview" => overview = true,
@@ -278,11 +283,21 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Action> {
         setup.automated = managed || edits;
         setup.edits = edits;
         setup.worktrees = worktrees;
+        ensure!(
+            !auto_approve || setup.has_codex_workers(),
+            "--auto-approve requires a Codex worker. Claude Code shares its own trust decision."
+        );
+        setup.auto_approve = auto_approve;
         setup.validate()?;
     } else {
         ensure!(
-            crew.is_empty() && workers.is_none() && !managed && !edits && !worktrees,
-            "Use --workers, --worker, --worktrees, --managed and --allow-edits with --team"
+            crew.is_empty()
+                && workers.is_none()
+                && !managed
+                && !edits
+                && !worktrees
+                && !auto_approve,
+            "Use --workers, --worker, --worktrees, --auto-approve, --managed and --allow-edits with --team"
         );
     }
     if agent.is_some() {
@@ -839,7 +854,7 @@ mod tests {
     fn display() -> String {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        format!("multi-term-test-{}-{n}", std::process::id())
+        format!("acid-test-{}-{n}", std::process::id())
     }
 
     fn options(name: &str) -> Options {
@@ -1340,7 +1355,7 @@ line
         }
         assert!(validate_name(&"n".repeat(49)).is_err());
         assert!(validate_name(&"é".repeat(25)).is_err());
-        assert!(acquire_in("multi-term-test.", &options("a\0b"), SHORT).is_err());
+        assert!(acquire_in("acid-test.", &options("a\0b"), SHORT).is_err());
     }
 
     fn parse(args: &[&str]) -> Result<Action> {
@@ -1393,6 +1408,26 @@ line
             }))
         ));
         assert!(parse(&["--agent", "claude", "--managed"]).is_err());
+        assert!(matches!(
+            run(&[
+                "--team",
+                "claude",
+                "--worker",
+                "codex",
+                "--auto-approve",
+                "--worktrees"
+            ])
+            .agent,
+            Some(Start::Team(Setup {
+                auto_approve: true,
+                worktrees: true,
+                edits: false,
+                automated: false,
+                ..
+            }))
+        ));
+        assert!(parse(&["--team", "claude", "--auto-approve"]).is_err());
+        assert!(parse(&["--agent", "codex", "--auto-approve"]).is_err());
         for args in [
             &["--agent", "bad program"][..],
             &["--team", "pi", "--managed"],

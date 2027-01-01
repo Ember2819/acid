@@ -1,11 +1,11 @@
-// Loaded by `multi-term join opencode` for one session. OpenCode does not tell
-// its terminal what it is doing, so this passes that on to Multi Term.
+// Loaded by `acid join opencode` for one session. OpenCode does not tell
+// its terminal what it is doing, so this passes that on to Acid.
 import { spawn } from "node:child_process"
 
 const program = process.env.MULTI_TERM_PROGRAM
 
 export default {
-  id: "multi-term",
+  id: "acid",
   async setup(ctx) {
     if (!program) return
     let last = Promise.resolve()

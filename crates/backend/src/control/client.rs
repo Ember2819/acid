@@ -1,4 +1,4 @@
-//! `multi-term VERB ...` for scripts and agents. Results go to standard output,
+//! `acid VERB ...` for scripts and agents. Results go to standard output,
 //! explanations to standard error, and the exit status says what went wrong.
 use super::{Answer, Call, Code, MemberInfo, Reply, Request, Split, TerminalInfo, skill, stats};
 use crate::{agents::MESSAGE_LIMIT, launch, terminal::short_path};
@@ -14,33 +14,40 @@ use std::{
 
 pub const HELP: &str = "Terminals and agents in a session
 
-  multi-term ls                          List the terminals, their programs and states
-  multi-term read TERMINAL [-n LINES]    Print the screen, or the last LINES with history
-  multi-term run [--name NAME] [--split right|down] [-d DIR] -- COMMAND...
-                                         Run a command in a new tab, print its number
-  multi-term wait TERMINAL [--text TEXT] [--timeout 10m]
-                                         Wait until it exits, an agent pauses or TEXT appears
-  multi-term type TERMINAL TEXT [--enter]
-  multi-term key TERMINAL KEY...         Press keys such as enter, ctrl+c or up
-  multi-term close TERMINAL              Close a terminal that you opened
-  multi-term agent CLI [--name NAME] [-d DIR] [TASK]
-                                         Open another agent and give it a task
+  acid ls                          List the terminals, their programs and states
+  acid read TERMINAL [-n LINES]    Print the screen, or the last LINES with history
+  acid run [--name NAME] [--split right|down] [-d DIR] -- COMMAND...
+                                   Run a command in a new tab, print its number
+  acid wait TERMINAL [--text TEXT] [--timeout 10m]
+                                   Wait until it exits, an agent pauses or TEXT appears
+  acid type TERMINAL TEXT [--enter]
+  acid key TERMINAL KEY...         Press keys such as enter, ctrl+c or up
+  acid close TERMINAL              Close a terminal that you opened
+  acid agent CLI [--name NAME] [-d DIR] [TASK]
+                                   Open another agent and give it a task
 
-  multi-term team                        List the agents you can talk to
-  multi-term team send NAME TEXT [--title TASK] [--interrupt]
-                                         Leave a message. NAME can be all
-  multi-term team ask NAME TEXT [--timeout 10m]
-                                         Send a message and wait for the reply
-  multi-term team inbox [--wait] [--timeout 10m]
-                                         Print unread messages
+  acid team                        List the agents you can talk to
+  acid team send NAME TEXT [--title TASK] [--interrupt]
+                                   Leave a message. NAME can be all
+  acid team ask NAME TEXT [--timeout 10m]
+                                   Send a message and wait for the reply
+  acid team inbox [--wait] [--timeout 10m]
+                                   Print unread messages
+  acid team post TEXT              Share an update without prompting anyone
+  acid team feed                   Read team updates and file claims
+  acid team claim PATH             Reserve a project-relative file or folder
+  acid team release PATH           Release your claim
+  acid team run ID TEXT            Start a separate batch job on a managed team
+  acid team result ID              Read the latest batch report
+  acid team stop ID                Stop the current batch job
 
-  multi-term stats [--period today|week|month|all] [--by agent|model|project]
-                                         Tokens used by all agents on this computer
+  acid stats [--period today|week|month|all] [--by agent|model|project]
+                                   Tokens used by all agents on this computer
 
-  multi-term skill install|status|show|remove
-                                         Teach the agents on this computer these commands
+  acid skill install|status|show|remove
+                                   Teach the agents on this computer these commands
 
-Sessions of multi-term --host and multi-term-server have the same commands.
+Sessions of acid --host and acid-server have the same commands.
 Name a TERMINAL by its number from ls or by its name. A TEXT of - reads standard
 input. Add --json for structured output and -s NAME to reach another session.
 
@@ -66,7 +73,7 @@ pub fn run() -> Option<ExitCode> {
     let first = args.next()?.into_string().ok()?;
     let result = match first.as_str() {
         "mcp" => super::mcp::run().map(|()| ExitCode::SUCCESS),
-        "join" => super::join::run(args.next()),
+        "join" => super::join::run(args.next(), args),
         "report" => Ok(report(args)),
         verb if VERBS.contains(&verb) => {
             let parsed = args
@@ -85,7 +92,7 @@ pub fn run() -> Option<ExitCode> {
                 Ok(Parsed::Call(options, request)) => send(options, request),
                 Err(error) => {
                     complain(&format!(
-                        "{error:#}\nRun multi-term {verb} --help for the options."
+                        "{error:#}\nRun acid {verb} --help for the options."
                     ));
                     return Some(USAGE.into());
                 }
@@ -176,7 +183,10 @@ fn parse(verb: &str, args: Vec<String>) -> Result<Parsed> {
         let literal = match verb {
             "type" => words.len() == 1,
             "key" => !words.is_empty(),
-            "team" => words.len() == 2 && matches!(words[0].as_str(), "send" | "ask"),
+            "team" => {
+                (words.len() == 2 && matches!(words[0].as_str(), "send" | "ask" | "run"))
+                    || (words.len() == 1 && words[0] == "post")
+            }
             _ => false,
         } && !matches!(
             flag.as_str(),
@@ -288,6 +298,28 @@ fn parse(verb: &str, args: Vec<String>) -> Result<Parsed> {
         },
         "team" => match words.next().as_deref() {
             None => Request::Team,
+            Some("feed") => Request::Feed,
+            Some("post") => Request::Post {
+                text: content(words.next().context("Expected an update")?)?,
+            },
+            Some(action @ ("claim" | "release")) => Request::Claim {
+                path: words.next().context("Expected a project-relative path")?,
+                release: action == "release",
+            },
+            Some(action @ ("run" | "result" | "stop")) => {
+                let id = words
+                    .next()
+                    .context("Expected a pane number from acid ls")?
+                    .parse()?;
+                match action {
+                    "run" => Request::Batch {
+                        id,
+                        text: content(words.next().context("Expected a brief")?)?,
+                    },
+                    "result" => Request::Result { id },
+                    _ => Request::Stop { id },
+                }
+            }
             Some("send") => Request::Send {
                 to: words.next().context("Expected the name of an agent")?,
                 text: content(words.next().context("Expected a message")?)?,
@@ -379,7 +411,7 @@ fn target(options: &Options) -> Result<(String, Option<super::Id>)> {
     match own {
         Some(address) => Ok((address, super::own_pane())),
         None => {
-            bail!("This is not a Multi Term terminal. Use -s NAME to reach a session from outside")
+            bail!("This is not an Acid terminal. Use -s NAME to reach a session from outside")
         }
     }
 }

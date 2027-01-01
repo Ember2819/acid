@@ -41,7 +41,7 @@ impl Workspace {
         let executable = self.executable.clone();
         let token = cx
             .global::<gpui_platform_linux::Desktop>()
-            .activation_token("multi-term");
+            .activation_token("acid");
         cx.spawn(async move |weak, cx| {
             let token = token.await;
             let request = cx

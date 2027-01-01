@@ -18,12 +18,13 @@ impl View {
         let count = self.agents.available.len();
         let top = BAR + 1. + GUTTER;
         let offered = page == Page::Open && self.agents.skill != Skill::Known;
-        let foot = if offered { BAR } else { 0. };
+        let runner = page == Page::Open && !self.agents.available.is_empty() && area.h >= 200.;
+        let foot = (usize::from(offered) + usize::from(runner)) as f32 * BAR;
         let (width, height) = match page {
             Page::Open => (440., count.max(2) as f32 * ROW + GUTTER + foot),
             Page::Setup => (
                 560.,
-                HEAD + self.builder_rows() as f32 * ROW + 10. + 2. * BAR,
+                HEAD + self.builder_rows() as f32 * ROW + 10. + 2. * BAR + self.trust_height(),
             ),
             Page::Map(_) => (680., team.map_or(80., |team| self.map_height(team, desk))),
         };
@@ -56,6 +57,32 @@ impl View {
                     (body.h - GUTTER - foot).max(0.),
                 );
                 self.draw_agent_list(list, p);
+                if runner {
+                    let y = r.bottom() - foot;
+                    let t = p.theme;
+                    p.rule(r.x + 1., y, r.w - 2.);
+                    let row = Rect::new(
+                        r.x + GUTTER,
+                        y + GUTTER,
+                        r.w - 2. * GUTTER,
+                        BAR - 2. * GUTTER,
+                    );
+                    let hit = Target::Agent(Hit::Page(Page::Setup));
+                    self.hit(hit, row);
+                    if self.hover == Some(hit) {
+                        p.hovered(row);
+                    }
+                    let icon = Rect::new(r.x + INSET, row.y, SIGN, row.h);
+                    p.icon(Icon::Agents, icon, SIGN, t.accent);
+                    let label = Rect::new(
+                        icon.right() + 9.,
+                        row.y,
+                        r.w - 2. * INSET - SIGN - 9.,
+                        row.h,
+                    );
+                    let w = p.note_end(label, "T", t.dim(false));
+                    p.title(Rect { w, ..label }, "Set up a team", t.text());
+                }
                 if offered {
                     let line = Rect::new(r.x, r.bottom() - BAR, r.w, BAR);
                     self.draw_skill(line, p);
@@ -134,6 +161,27 @@ impl View {
             let color = if lit { t.text() } else { t.dim(false) };
             p.centered(slot, label(page), TEXT, W::NORMAL, color);
         }
+        let width = p.measure("Skills & MCP", TEXT, W::NORMAL).ceil() + 36.;
+        if r.right() - x > width + 5. {
+            let slot = Rect::new(x + 4., r.y + 7., width, r.h - 14.);
+            let hit = Target::Agent(Hit::Inventory);
+            self.hit(hit, slot);
+            if self.hover == Some(hit) {
+                p.hovered(slot);
+            }
+            p.icon(
+                Icon::Book,
+                Rect::new(slot.x + 6., slot.y, 16., slot.h),
+                15.,
+                t.dim(false),
+            );
+            p.body(
+                Rect::new(slot.x + 27., slot.y, slot.w - 32., slot.h),
+                "Skills & MCP",
+                t.text(),
+            );
+            x = slot.right();
+        }
         let space = r.right() - INSET - x - 16.;
         if space > 60. {
             let width = (p.measure(folder, NOTE, W::NORMAL).ceil() + 1.).min(space);
@@ -183,6 +231,14 @@ impl View {
         (MAX_WORKERS + 1).max(self.agents.available.len())
     }
 
+    fn trust_height(&self) -> f32 {
+        if self.agents.setup.has_codex_workers() {
+            BAR
+        } else {
+            0.
+        }
+    }
+
     /// The new team looks the way its map will, next to the CLIs for whoever
     /// is selected in it.
     fn draw_builder(&mut self, r: Rect, p: &mut Paint) {
@@ -192,11 +248,12 @@ impl View {
         self.choice = self.choice.min(spots.len() - 1);
         let spot = spots[self.choice];
         let foot = Rect::new(r.x, r.bottom() - BAR, r.w, BAR);
+        let workspace = foot.offset(0., -BAR - self.trust_height());
         let lists = Rect::new(
             r.x + GUTTER,
             r.y + HEAD,
             r.w - 2. * GUTTER,
-            (foot.y - BAR - r.y - HEAD - 4.).max(0.),
+            (workspace.y - r.y - HEAD - 4.).max(0.),
         );
         let middle = (lists.x + lists.w * 0.56).round();
         let left = Rect {
@@ -217,7 +274,7 @@ impl View {
         p.note(head(left), "Team", t.dim(false));
         let whose = format!("{} runs", role(self.agents.member));
         p.note(head(right), &whose, t.dim(false));
-        let rule = Rect::new(middle, r.y - GUTTER, 1., foot.y - r.y + GUTTER);
+        let rule = Rect::new(middle, r.y - GUTTER, 1., workspace.y - r.y + GUTTER);
         p.tint(rule, 0., parts::EDGE);
 
         let workers = setup.workers().len();
@@ -278,7 +335,7 @@ impl View {
         }
         self.draw_providers(right, p);
         p.rule(r.x + 1., foot.y, r.w - 2.);
-        let row = foot.offset(0., -BAR);
+        let row = workspace;
         p.rule(r.x + 1., row.y, r.w - 2.);
         let items = [
             ("Shared folder", Target::Agent(Hit::Worktrees(false))),
@@ -311,6 +368,42 @@ impl View {
             },
             t.dim(false),
         );
+        if setup.has_codex_workers() {
+            let row = foot.offset(0., -BAR);
+            p.rule(r.x + 1., row.y, r.w - 2.);
+            let items = [
+                ("Ask first", Target::Agent(Hit::AutoApprove(false))),
+                ("Auto-approve", Target::Agent(Hit::AutoApprove(true))),
+            ];
+            let width = p.values_width(&items).min(row.w - 12.);
+            let slot = Rect::new(row.x + 6., row.y + 7., width, 26.);
+            if spot == Spot::AutoApprove {
+                p.hovered(slot.inset(-2.));
+            }
+            self.values(
+                p,
+                slot,
+                &items,
+                usize::from(setup.auto_approve),
+                Key::Segment(105),
+                row,
+            );
+            let note = if setup.auto_approve {
+                "Codex worker folders · settings can run code"
+            } else {
+                "Folder trust for Codex workers"
+            };
+            p.note_end(
+                Rect::new(
+                    slot.right() + 8.,
+                    row.y,
+                    row.right() - slot.right() - 22.,
+                    row.h,
+                ),
+                note,
+                t.dim(false),
+            );
+        }
         self.draw_create(foot, spot, p);
     }
 
@@ -382,8 +475,8 @@ impl View {
             };
         if setup.can_automate() {
             let items = [
-                ("Live terminals", Hit::Automated(false)),
-                ("Task runner", Hit::Automated(true)),
+                ("Native CLI", Hit::Automated(false)),
+                ("CLI + batch", Hit::Automated(true)),
             ];
             let at = usize::from(setup.automated);
             choice(self, p, Key::Segment(101), spot == Spot::Mode, items, at);
@@ -391,7 +484,7 @@ impl View {
         if setup.automated {
             let items = [
                 ("Read only", Hit::Edits(false)),
-                ("Edit files", Hit::Edits(true)),
+                ("Worker edits", Hit::Edits(true)),
             ];
             let at = usize::from(setup.edits);
             choice(self, p, Key::Segment(102), spot == Spot::Access, items, at);

@@ -1,6 +1,6 @@
-//! Multi Term for a computer without a display. It keeps sessions, connects
+//! Acid for a computer without a display. It keeps sessions, connects
 //! windows on other computers to them, and has every command that programs in
-//! a session use. `multi-term` does all of that too, and can open a window.
+//! a session use. `acid` does all of that too, and can open a window.
 use std::{io::Write, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -10,7 +10,7 @@ fn main() -> ExitCode {
             .nth(1)
             .is_some_and(|a| a == "--version" || a == "-V");
         let text = match version {
-            true => format!("multi-term-server {}", env!("CARGO_PKG_VERSION")),
+            true => format!("acid-server {}", env!("CARGO_PKG_VERSION")),
             false => format!(
                 "{}\n\n{}",
                 backend::remote::command::HELP,

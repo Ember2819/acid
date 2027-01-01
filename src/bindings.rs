@@ -33,7 +33,7 @@
 //!   (ctrl-shift-tab, ctrl-pageup), `move-tab-left` (ctrl-shift-pageup), `move-tab-right`
 //!   (ctrl-shift-pagedown), `rename-tab` (ctrl-shift-r), `tab-1` to `tab-9` (alt-1 to alt-9),
 //!   `toggle-sidebar` (ctrl-shift-s)
-//! - Agents: `agents` (ctrl-shift-l), `token-usage` (ctrl-shift-u), `new-team`, `manager`,
+//! - Agents: `agents` (ctrl-shift-l), `skills` (ctrl-alt-s), `token-usage` (ctrl-shift-u), `new-team`, `manager`,
 //!   `codex`, `claude`, `opencode`, `copilot`, `pi`, `antigravity`
 //! - Panes: `split-right` (ctrl-shift-d), `split-down` (ctrl-shift-e), `zoom-pane`
 //!   (ctrl-shift-enter), `balance-splits` (ctrl-shift-i), `move-to-new-tab` (ctrl-shift-y),
@@ -91,6 +91,7 @@ const ACTIONS: &[(&str, Action)] = &[
     ("machines", Action::Machines),
     ("review", Action::Review),
     ("token-usage", Action::Stats),
+    ("skills", Action::Inventory),
     ("codex", Action::StartAgent(Provider::Codex)),
     ("claude", Action::StartAgent(Provider::Claude)),
     ("opencode", Action::StartAgent(Provider::OpenCode)),
@@ -154,6 +155,7 @@ const STANDARD: &[(&str, Action)] = &[
     ("ctrl-shift-n", Action::Inbox),
     ("ctrl-shift-z", Action::Review),
     ("ctrl-shift-u", Action::Stats),
+    ("ctrl-alt-s", Action::Inventory),
     ("ctrl-tab", Action::Next),
     ("ctrl-pagedown", Action::Next),
     ("ctrl-shift-tab", Action::Previous),

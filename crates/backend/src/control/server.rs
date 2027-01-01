@@ -111,7 +111,7 @@ async fn serve(stream: Async<UnixStream>, tx: Sender<Incoming>) -> io::Result<()
             }
         }
         Err(_) => Err(Fault::failed(
-            "The request is too long or comes from another version of Multi Term",
+            "The request is too long or comes from another version of Acid",
         )),
     };
     let mut line = serde_json::to_vec(&answer)?;

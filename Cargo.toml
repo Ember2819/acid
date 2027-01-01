@@ -1,11 +1,11 @@
 [package]
-name = "multi-term"
-version = "0.1.0"
+name = "acid"
+version = "0.2.0"
 edition = "2024"
-description = "A native, keyboard-first terminal multiplexer for Linux"
+description = "Acid, a native Linux terminal multiplexer for coding agents"
 publish = false
 license = "MIT"
-repository = "https://github.com/Ember2819/multi-term"
+repository = "https://github.com/Ember2819/acid"
 
 [workspace]
 members = ["crates/backend"]
@@ -15,7 +15,7 @@ exclude = ["vendor"]
 # Includes fixes for Kitty keyboard modes and wrapped wide characters. See the vendored README.
 alacritty_terminal = { path = "vendor/alacritty_terminal", default-features = false, features = ["serde"] }
 anyhow = "1"
-backend = { package = "multi-term-backend", path = "crates/backend" }
+backend = { package = "acid-backend", path = "crates/backend" }
 async-channel = "2"
 fontdb = "0.24"
 futures-util = "0.3"

@@ -80,7 +80,7 @@ fn create_in(project: &Path, n: usize, store: &Path) -> Result<Vec<Checkout>> {
     let group = dir.path().file_name().unwrap().to_string_lossy();
     let mut result = vec![];
     for number in 1..=n {
-        let branch = format!("multi-term/{group}/worker-{number}");
+        let branch = format!("acid/{group}/worker-{number}");
         let path = dir.path().join(format!("worker-{number}"));
         if let Err(e) = output(
             git(&root)
@@ -126,6 +126,112 @@ impl Checkout {
             .ok()
             .filter(|p| p.is_dir())
             .unwrap_or_else(|| self.path.clone())
+    }
+
+    /// Snapshot the files a worker actually sees, including uncommitted and new files.
+    /// The object's name is recorded with the report. Never touch the user's index.
+    pub(crate) fn snapshot(&self) -> Result<String> {
+        ensure!(
+            self.base.len() >= 40 && self.base.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid checkout base"
+        );
+        ensure!(
+            Path::new(&output(
+                git(&self.path).args(["rev-parse", "--show-toplevel"])
+            )?) == self.path
+                && self.path != self.root,
+            "Worker checkout moved"
+        );
+        let tmp = tempfile::tempdir()?;
+        let index = tmp.path().join("snapshot");
+        let run = |args: &[&str]| output(git(&self.path).env("GIT_INDEX_FILE", &index).args(args));
+        run(&["read-tree", "HEAD"])?;
+        run(&["add", "--all", "--", "."])?;
+        run(&["write-tree"])
+    }
+
+    /// Assemble every input in a temporary index before touching any files.
+    /// A file changed differently on both sides needs a human decision. Git
+    /// applies the combined delta without staging, committing, or using --reject.
+    pub(crate) fn receive(&self, inputs: &[(Checkout, String)]) -> Result<bool> {
+        let before = self.snapshot()?;
+        let mut merged = before.clone();
+        let tmp = tempfile::tempdir()?;
+        let index = tmp.path().join("merged");
+        for (source, expected) in inputs {
+            ensure!(
+                source.root == self.root && source.base == self.base && source.path != self.path,
+                "Incompatible worker checkouts"
+            );
+            let actual = source.snapshot()?;
+            ensure!(
+                actual == *expected,
+                "An upstream worker's files changed after its report. Start a new plan."
+            );
+            output(git(&self.path).env("GIT_INDEX_FILE", &index).args([
+                "read-tree",
+                "-i",
+                "-m",
+                &self.base,
+                &merged,
+                &actual,
+            ]))?;
+            merged = output(
+                git(&self.path)
+                    .env("GIT_INDEX_FILE", &index)
+                    .arg("write-tree"),
+            )
+            .context("Overlapping worker edits. Resolve the conflicting files before retrying")?;
+        }
+        if merged == before {
+            return Ok(false);
+        }
+        let mut diff = git(&self.path)
+            .args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-renames",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                &before,
+                &merged,
+                "--",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut bytes = Vec::new();
+        diff.stdout
+            .take()
+            .unwrap()
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        let status = diff.wait()?;
+        ensure!(
+            status.success() && bytes.len() as u64 <= LIMIT,
+            "Cannot transfer this diff (limit 2 MiB)"
+        );
+        let patch = String::from_utf8(bytes).context("Review non-text changes with Git")?;
+        ensure!(
+            !patch.is_empty()
+                && !patch
+                    .lines()
+                    .any(|l| l.starts_with("Binary files ") || l.contains("Subproject commit ")),
+            "Review binary or submodule changes with Git"
+        );
+        ensure!(
+            before == self.snapshot()?,
+            "Worker files changed during handoff"
+        );
+        // Protect ignored and untracked files too. Rechecking with git apply
+        // rejects a new path that appeared since the snapshots were taken.
+        apply(&self.path, &patch)?;
+        ensure!(
+            self.snapshot()? == merged,
+            "Check transferred files before retrying"
+        );
+        Ok(true)
     }
 
     /// Compare the actual files with the original commit, so commits, staged
@@ -189,32 +295,37 @@ impl Checkout {
                     .any(|s| s.starts_with("Binary files ") || s.contains("Subproject commit ")),
                 "Review binary files and submodules with Git"
             );
-            for check in [true, false] {
-                let mut cmd = git(&self.root);
-                cmd.args(["apply", "--whitespace=nowarn"]);
-                if check {
-                    cmd.arg("--check");
-                }
-                let mut child = cmd.stdin(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-                let mut input = child.stdin.take().unwrap();
-                let data = old.clone();
-                let sent = std::thread::spawn(move || input.write_all(data.as_bytes()));
-                let out = child.wait_with_output()?;
-                let result = sent.join().unwrap();
-                if !out.status.success() {
-                    bail!(
-                        "Cannot apply · {}",
-                        String::from_utf8_lossy(&out.stderr)
-                            .lines()
-                            .next()
-                            .unwrap_or("Git conflict")
-                    );
-                }
-                result?;
-            }
+            apply(&self.root, &old)?;
         }
         Ok(patch)
     }
+}
+
+fn apply(dir: &Path, patch: &str) -> Result<()> {
+    for check in [true, false] {
+        let mut cmd = git(dir);
+        cmd.args(["apply", "--whitespace=nowarn"]);
+        if check {
+            cmd.arg("--check");
+        }
+        let mut child = cmd.stdin(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut input = child.stdin.take().unwrap();
+        let data = patch.to_owned();
+        let sent = std::thread::spawn(move || input.write_all(data.as_bytes()));
+        let out = child.wait_with_output()?;
+        let result = sent.join().unwrap();
+        if !out.status.success() {
+            bail!(
+                "Cannot apply · {}",
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .next()
+                    .unwrap_or("Git conflict")
+            );
+        }
+        result?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -246,6 +357,45 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn handoffs_include_real_files_and_are_idempotent() {
+        let (_tmp, trees) = fixture();
+        let (a, b) = (&trees[0], &trees[1]);
+        fs::write(a.path.join("tracked"), "new\n").unwrap();
+        fs::write(a.path.join("extra"), "new file\n").unwrap();
+        fs::write(b.path.join("local"), "keep").unwrap();
+        let inputs = [(a.clone(), a.snapshot().unwrap())];
+        assert!(b.receive(&inputs).unwrap());
+        assert!(!b.receive(&inputs).unwrap());
+        assert_eq!(fs::read_to_string(b.path.join("tracked")).unwrap(), "new\n");
+        assert_eq!(
+            fs::read_to_string(b.path.join("extra")).unwrap(),
+            "new file\n"
+        );
+        assert_eq!(fs::read_to_string(b.path.join("local")).unwrap(), "keep");
+        assert_eq!(
+            fs::read_to_string(b.root.join("tracked")).unwrap(),
+            "original\n"
+        );
+        assert!(
+            output(git(&b.path).args(["diff", "--cached", "--name-only"]))
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[test]
+    fn stale_or_conflicting_handoffs_leave_the_target_untouched() {
+        let (_tmp, trees) = fixture();
+        let (a, b) = (&trees[0], &trees[1]);
+        let old = a.snapshot().unwrap();
+        fs::write(a.path.join("tracked"), "source").unwrap();
+        fs::write(a.path.join("extra"), "source").unwrap();
+        assert!(b.receive(&[(a.clone(), old)]).is_err());
+        fs::write(b.path.join("tracked"), "local").unwrap();
+        assert!(b.receive(&[(a.clone(), a.snapshot().unwrap())]).is_err());
+        assert!(!b.path.join("extra").exists());
+        assert_eq!(fs::read_to_string(b.path.join("tracked")).unwrap(), "local");
+    }
     #[test]
     fn includes_commits_and_new_files_and_leaves_both_indexes_alone() {
         let (_tmp, trees) = fixture();

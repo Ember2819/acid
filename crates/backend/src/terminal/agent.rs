@@ -279,6 +279,8 @@ impl Terminal {
     pub(super) fn end_program(&mut self) {
         self.left |= self.cli.take().is_some();
         self.launched_cli = None;
+        self.worker_folder = None;
+        self.starting_after = None;
         self.typed = None;
         self.draft = Draft::default();
         self.term.lock().end_program();
@@ -341,6 +343,7 @@ impl Terminal {
         }
         let program = self.master.is_some()
             && self.pending_cli.is_none()
+            && self.starting_after.is_none()
             && self.cli.is_some()
             && (self.program.resting() || self.program.state.is_none() && self.quiet())
             && !self.refuses()

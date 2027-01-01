@@ -1,4 +1,4 @@
-# Contributing to Multi Term
+# Contributing to Acid
 
 A small reproduction, documentation fix or test is a good first contribution. For a larger change, describe the workflow in an issue so other contributors can check assumptions before implementation. Please follow the [code of conduct](CODE_OF_CONDUCT.md) and use the [private reporting process](SECURITY.md) for security problems.
 
@@ -9,7 +9,7 @@ Use Linux with current stable Rust, a C toolchain, pkg-config and Make. The desk
 ```sh
 git switch -c my-change
 make build
-target/release/multi-term --ephemeral -t 3 -o
+target/release/acid --ephemeral -t 3 -o
 ```
 
 Use a unique session name with `-s` when testing detach and resume. A pre-existing session can still be using the previous executable.
@@ -31,7 +31,7 @@ Keep desktop dependencies out of the backend. Changes to serialized messages, in
 ## Check your change
 
 ```sh
-cargo fmt --check -p multi-term -p multi-term-backend
+cargo fmt --check -p acid -p acid-backend
 cargo clippy --workspace --all-targets --locked -- -D warnings
 bin/test
 bin/test --install
@@ -39,7 +39,7 @@ bin/test --install
 
 Choose the additional checks that cover the change.
 
-- **Desktop** — run `bin/test --wayland` for the keyboard, pointer and IME suites. Use `bin/test --files` for file drops. The [test harness](tests/wayland/harness.py) creates a private Sway desktop with isolated home and state directories. Agent fixtures run offline. To narrow a case, try `bin/test-wayland target/release/multi-term -k agents_dependencies`.
+- **Desktop** — run `bin/test --wayland` for the keyboard, pointer and IME suites. Use `bin/test --files` for file drops. The [test harness](tests/wayland/harness.py) creates a private Sway desktop with isolated home and state directories. Agent fixtures run offline. To narrow a case, try `bin/test-wayland target/release/acid -k agents_dependencies`.
 - **Tailnet** — run `make test-tailnet` with iproute2, unprivileged user namespaces and the desktop test dependencies. To test **Copy install command** from the clipboard through installation, build the packages first and run `MT_TEST_BUNDLES="$PWD/target/dist" make test-tailnet`. This check uses curl, GCC, pkg-config and wayland-scanner. The fixture uses a private network namespace and simulated Tailscale identities.
 - **Terminal, shell or platform** — use `bin/test --terminal`, `bin/test --shell` or `bin/test --platform` respectively. See `bin/test-endurance --help` for long-running checks.
 - **Server releases** — use `make package-servers` and `make test-server-install`. These exercise the actual archives under a temporary home directory.

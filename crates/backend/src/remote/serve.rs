@@ -588,7 +588,6 @@ impl Server {
             Ask::AddWorker(manager, provider) => {
                 session.add_worker(manager, provider).map(Answer::Id)
             }
-            Ask::Message(id, text) => session.send_message(id, &text).map(|()| Answer::Done),
             Ask::Tell(id, text) => session.tell(id, &text).map(|()| Answer::Done),
             Ask::Interrupt(id) => Ok(Answer::Flag(session.interrupt_agent(id))),
             Ask::StopTeam(id) => {
@@ -636,6 +635,12 @@ impl Server {
                 return self.work(number, ask, || {
                     let report = crate::usage::scan(&Default::default())?;
                     Ok(Answer::Usage(Box::new(report)))
+                });
+            }
+            Ask::Inventory(id, provider, change) => {
+                let scan = session.inventory_task(id, provider, change);
+                return self.work(number, ask, move || {
+                    scan().map(|report| Answer::Inventory(Box::new(report)))
                 });
             }
             Ask::InstallSkill => {

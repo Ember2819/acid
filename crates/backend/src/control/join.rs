@@ -16,7 +16,7 @@ use std::{
 };
 
 /// The name of the server, which is also part of the names of its tools.
-pub const NAME: &str = "multi-term";
+pub const NAME: &str = "acid";
 /// How long a tool may take. A question waits up to this long for its answer.
 pub const TOOL_SECONDS: u64 = 60 * 60;
 /// The path of this program, for the files that run inside an agent.
@@ -40,12 +40,37 @@ struct Seat<'a> {
 
 /// Replaces this process with the CLI. It starts without the tools if they
 /// cannot be set up, since the user asked for the agent in the first place.
-pub fn run(provider: Option<OsString>) -> Result<ExitCode> {
+pub fn run(
+    provider: Option<OsString>,
+    options: impl Iterator<Item = OsString>,
+) -> Result<ExitCode> {
     let provider: Provider = provider
         .and_then(|p| p.into_string().ok())
         .context("Expected an agent CLI")?
         .parse()?;
     let mut command = Command::new(provider.require()?);
+    for option in options {
+        match option.to_str() {
+            Some("--read-only") => {
+                command.args(read_only_args(provider)?);
+            }
+            Some("--worker-folder") if provider == Provider::Codex => {
+                if let Some(setting) = worker_folder() {
+                    command.args(["-c", &setting]);
+                }
+            }
+            Some(value) if value.starts_with("--after=") => {
+                let id = value["--after=".len()..].parse()?;
+                eprintln!(
+                    "Waiting for {} in pane {id} to finish setup…",
+                    provider.label()
+                );
+                // A closed pane, lost socket or timeout falls back to native setup.
+                let _ = startup(Request::AwaitAgent { id });
+            }
+            _ => anyhow::bail!("Unknown agent startup option"),
+        }
+    }
     match prepare(provider) {
         Ok(launch) => {
             command.args(launch.args).envs(launch.env);
@@ -61,11 +86,56 @@ pub fn run(provider: Option<OsString>) -> Result<ExitCode> {
     Err(command.exec()).with_context(|| format!("Could not start {}", provider.label()))
 }
 
+fn startup(request: Request) -> Option<Reply> {
+    let call = Call {
+        pane: Some(super::own_pane()?),
+        request,
+    };
+    super::call(&env::var(SOCKET).ok()?, &call, |_| ())
+        .ok()?
+        .ok()
+}
+
+/// Use a per-process override. A shell startup script can change directories,
+/// so never infer consent from the join process's current directory alone.
+fn worker_folder() -> Option<String> {
+    let Reply::Text { text } = startup(Request::WorkerFolder)? else {
+        return None;
+    };
+    trust_setting(Path::new(&text), &env::current_dir().ok()?)
+}
+
+fn trust_setting(folder: &Path, cwd: &Path) -> Option<String> {
+    if !folder.is_absolute() || folder != cwd {
+        return None;
+    }
+    // Pass the whole table as one value. Codex splits dotted key overrides
+    // on periods, including periods inside a quoted project path.
+    let folder = json!(folder.to_str()?);
+    Some(format!(
+        r#"projects={{{folder}={{trust_level="trusted"}}}}"#
+    ))
+}
+
+pub(crate) fn read_only_args(provider: Provider) -> Result<&'static [&'static str]> {
+    match provider {
+        Provider::Codex => Ok(&["--sandbox", "read-only", "--ask-for-approval", "never"]),
+        Provider::Claude => Ok(&[
+            "--strict-mcp-config",
+            "--permission-mode",
+            "dontAsk",
+            "--tools",
+            "Read,Glob,Grep",
+        ]),
+        _ => anyhow::bail!("This CLI has no managed read-only mode"),
+    }
+}
+
 fn prepare(provider: Provider) -> Result<Launch> {
     let socket = env::var(SOCKET).ok().filter(|s| !s.is_empty());
-    let socket = socket.context("This is not a Multi Term terminal")?;
+    let socket = socket.context("This is not an Acid terminal")?;
     let pane = env::var(PANE)?;
-    let program = env::current_exe().context("Cannot find the Multi Term program")?;
+    let program = env::current_exe().context("Cannot find the Acid program")?;
     let program = program.to_str().context("The program path is not UTF-8")?;
     let seat = Seat {
         program,
@@ -253,11 +323,14 @@ fn antigravity(program: &str, folder: String, settings: Option<&str>) -> Launch 
 /// the second one on. Until then it can say the same in its shell.
 fn commands(program: &str) -> String {
     format!(
-        "The tools of multi-term may be missing in your first turn. Then run these commands, each on its own. They do the same:
+        "The tools of acid may be missing in your first turn. Then run these commands, each on its own. They do the same:
 - {program} team send \"NAME\" --title \"TITLE\" - <<'END'
   your message on as many lines as you need
   END
 - {program} team ask \"NAME\" - <<'END' (waits for the reply)
+- {program} team feed
+- {program} team post FINDING
+- {program} team claim PATH or {program} team release PATH
 - {program} team inbox
 - {program} team (lists everyone)"
     )
@@ -314,7 +387,7 @@ mod tests {
     use super::*;
 
     const SEAT: Seat = Seat {
-        program: "/opt/a \"b\" \\c/multi-term",
+        program: "/opt/a \"b\" \\c/acid",
         socket: "control-1",
         pane: "4",
     };
@@ -332,6 +405,20 @@ mod tests {
             assert_eq!(server["env"], json!({SOCKET: "control-1", PANE: "4"}));
             assert!(launch.env.is_empty());
         }
+    }
+
+    #[test]
+    fn folder_trust_is_exact_and_toml_escaped() {
+        let folder = Path::new("/tmp/a.b/with spaces/宇宙 \" \\ ' }");
+        let config: toml::Table = trust_setting(folder, folder).unwrap().parse().unwrap();
+        let projects = config["projects"].as_table().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(
+            projects[folder.to_str().unwrap()]["trust_level"].as_str(),
+            Some("trusted")
+        );
+        assert!(trust_setting(folder, Path::new("/tmp/a.b")).is_none());
+        assert!(trust_setting(Path::new("."), Path::new(".")).is_none());
     }
 
     #[test]
@@ -376,16 +463,13 @@ mod tests {
             let settings: Value = serde_json::from_str(settings).unwrap();
             settings["permissions"]["allow"].clone()
         };
-        let ours = ["mcp(multi-term/*)", "command(/bin/mt team)"];
+        let ours = ["mcp(acid/*)", "command(/bin/mt team)"];
         assert_eq!(allow(None), json!(ours));
         let own = r#"{"permissions":{"allow":["command(ls)"],"deny":["command(rm)"]}}"#;
         assert_eq!(allow(Some(own)), json!(["command(ls)", ours[0], ours[1]]));
-        let server = &antigravity_server("/bin/multi-term")["mcpServers"][NAME];
+        let server = &antigravity_server("/bin/acid")["mcpServers"][NAME];
         assert_eq!(server["tools"]["team_send"]["eager"], true);
-        assert_eq!(
-            folder_name("multi-term/control-main"),
-            "multi-term-control-main"
-        );
+        assert_eq!(folder_name("acid/control-main"), "acid-control-main");
     }
 
     #[test]

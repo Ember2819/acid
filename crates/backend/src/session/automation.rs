@@ -219,7 +219,7 @@ impl Session {
     fn status(&self, id: Id) -> Status {
         use crate::activity::Mark;
         let term = &self.terms[&id];
-        let phase = self.managed_member(id).map(|m| m.phase);
+        let phase = self.batch_status(id).map(|m| m.phase);
         let stage = self.task(id).map(|t| t.stage);
         let mark = term.activity.mark();
         if phase == Some(Phase::Blocked) || term.program.blocked() || term.refuses() {
@@ -312,14 +312,14 @@ impl Session {
                 let task = self
                     .task(id)
                     .map(|t| t.title.clone())
-                    .or_else(|| self.managed_member(id).map(|m| m.detail.clone()))
+                    .or_else(|| self.batch_status(id).map(|m| m.detail.clone()))
                     .unwrap_or_else(|| term.program.message.clone());
                 let project = self
                     .team(id)
                     .map_or(&term.cwd, |team| &team.directory)
                     .to_string_lossy()
                     .into_owned();
-                let label = if let Some(m) = self.managed_member(id)
+                let label = if let Some(m) = self.batch_status(id)
                     && m.phase != Phase::Idle
                 {
                     m.phase.label()

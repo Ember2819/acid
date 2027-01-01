@@ -29,7 +29,7 @@ impl Frames {
         {
             let _ = writeln!(
                 log,
-                "multi-term gpu={} driver={} software={}",
+                "acid gpu={} driver={} software={}",
                 gpu.device_name, gpu.driver_name, gpu.is_software_emulated
             );
         }

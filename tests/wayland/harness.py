@@ -1,10 +1,10 @@
-"""A private headless Wayland session for driving one Multi Term binary.
+"""A private headless Wayland session for driving one Acid binary.
 
 Safety rules, in order of importance:
 
 * Children never inherit the caller's environment. `Desktop.env` is built from
   nothing, so no DISPLAY, WAYLAND_DISPLAY, SWAYSOCK or bus address can leak in.
-* Multi Term's single-instance socket is *abstract*: a private runtime directory
+* Acid's single-instance socket is *abstract*: a private runtime directory
   does not isolate it. Its name depends on the user, WAYLAND_DISPLAY and session
   name, so WAYLAND_DISPLAY is always an absolute path in our own directory (no
   other session can have it) and every session name is random.
@@ -203,7 +203,7 @@ class Desktop:
             "XDG_DATA_HOME": str(self.dirs["data"]),
             "XDG_CACHE_HOME": str(self.dirs["cache"]),
         }
-        self.binary = self.root / "multi-term"
+        self.binary = self.root / "acid"
         self.digest = self._copy_binary(Path(binary))
 
     def _copy_binary(self, source):
@@ -339,11 +339,11 @@ class Desktop:
         return json.loads(self.run([self.tools["swaymsg"], "-s", self.ipc, "-r", *args]))
 
     def windows(self):
-        """Every Multi Term window known to the compositor."""
+        """Every Acid window known to the compositor."""
         found, todo = [], [self.swaymsg("-t", "get_tree")]
         while todo:
             node = todo.pop()
-            if node.get("app_id") == "multi-term":
+            if node.get("app_id") == "acid":
                 node["is_floating"] = node["type"] == "floating_con"
                 found.append(node)
             todo += node["nodes"] + node["floating_nodes"]
@@ -437,7 +437,7 @@ MODIFIERS = ("ctrl", "shift", "alt")
 
 
 class App:
-    """One Multi Term session with a name no other session has."""
+    """One Acid session with a name no other session has."""
 
     def __init__(self, desktop, *args, command=None, attach_keyboard=True, trace=False, layout_session=None):
         self.desk = desktop

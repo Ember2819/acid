@@ -229,17 +229,6 @@ impl View {
         let old = self.ime.placed.take().map(|old| (old.cell, old.x));
         let theme = p.theme;
         let (cell, area, font, size, bg, fg) = match owner {
-            Some(Owner::Terminal(id)) if desk.managed_member(id).is_some() => {
-                let Some(field) = field else { return };
-                (
-                    field.caret,
-                    field.area,
-                    p.fonts.ui.clone(),
-                    parts::TEXT,
-                    parts::field_face(theme.background, theme),
-                    theme.text(),
-                )
-            }
             Some(Owner::Terminal(id)) => {
                 let Some(surface) = self.surfaces.iter().find(|s| s.id == id) else {
                     return;
@@ -271,7 +260,6 @@ impl View {
             Some(Owner::Menu(menu)) => {
                 let Some(field) = field else { return };
                 let bg = match menu {
-                    Menu::Message(_) => parts::field_face(theme.background, theme),
                     Menu::Find(_)
                         if self.single.is_some() || matches!(self.mode, Mode::Lift(..)) =>
                     {
@@ -406,15 +394,12 @@ impl EntityInputHandler for View {
             self.dismiss_hover();
             let workspace = self.workspace.clone();
             workspace.update(cx, |desk, cx| match owner {
-                Owner::Terminal(id) if desk.managed_member(id).is_none() => {
+                Owner::Terminal(id) => {
                     if let Some(t) = desk.terms.get_mut(&id) {
                         t.input(text_event(&text, t.mode()));
                     }
                 }
-                Owner::Menu(_) | Owner::Terminal(_) => {
-                    if let Owner::Terminal(id) = owner {
-                        self.show_menu(Menu::Message(id), desk);
-                    }
+                Owner::Menu(_) => {
                     // The text may spell the name of a key, so it cannot be the key as well.
                     let k = Keystroke {
                         modifiers: Default::default(),

@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Acid
+GenericName=Terminal
+Comment=Run coding agents and terminals in one workspace
+Exec=acid
+Icon=acid
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=Shell;Console;Multiplexer;Command line;Workspace;Agents;Multi Term;
+StartupWMClass=acid
+Actions=Independent;
+
+[Desktop Action Independent]
+Name=New independent window
+Exec=acid --ephemeral

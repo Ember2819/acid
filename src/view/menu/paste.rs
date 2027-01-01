@@ -44,15 +44,15 @@ impl View {
         }
         match self.menu? {
             Menu::Preferences => self.option_filter(),
-            Menu::Agents if self.agents.writes().is_some() => Some(&mut self.edit),
-            Menu::Message(_)
-            | Menu::Commands
+            Menu::Inventory if self.inventory.locked() => None,
+            Menu::Commands
             | Menu::Shortcuts
             | Menu::Switch
             | Menu::Rename(_)
             | Menu::Layouts
             | Menu::Sessions
             | Menu::Hub
+            | Menu::Inventory
             | Menu::SaveLayout
             | Menu::Find(_)
             | Menu::History => Some(&mut self.edit),
@@ -131,15 +131,10 @@ impl View {
         let menu = self.menu;
         let Some(field) = self.field() else { return };
         field.paste_failed = false;
-        let message = field.message;
         let task = cx.spawn(async move |_, cx| {
             let text = paste::receive(
                 read,
-                if message {
-                    |s| Editor::sanitized(&s, true)
-                } else {
-                    |s| clean_label(&s)
-                },
+                |s| clean_label(&s),
                 cx,
                 |cx| {
                     let _ = window.update(cx, |view, _, cx| {
@@ -162,7 +157,7 @@ impl View {
                     return;
                 };
                 let len = if field.all { 0 } else { field.text.len() };
-                if text.is_empty() || len + text.len() > field.limit() {
+                if text.is_empty() || len + text.len() > Editor::LIMIT {
                     field.paste_failed = true;
                     return;
                 }

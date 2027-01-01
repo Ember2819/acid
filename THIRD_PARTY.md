@@ -1,6 +1,6 @@
 # Third-party components
 
-The [MIT license](LICENSE) covers Multi Term’s original code. Included dependencies and assets retain their own terms.
+The [MIT license](LICENSE) covers Acid’s original code. Included dependencies and assets retain their own terms.
 
 | Component | Source and local changes | License |
 | --- | --- | --- |

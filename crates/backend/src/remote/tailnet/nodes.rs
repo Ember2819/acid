@@ -151,7 +151,7 @@ impl Network {
             &addr.into(),
             Duration::from_millis(if probe { 1100 } else { 5000 }),
         )
-        .context("Start Multi Term sharing on the other machine")?;
+        .context("Start Acid sharing on the other machine")?;
         self.verify(addr, peer)?;
         Ok(sock.into())
     }

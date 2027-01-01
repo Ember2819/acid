@@ -54,7 +54,7 @@ fn main() -> Result<ExitCode> {
 fn needs_display() -> Result<()> {
     ensure!(
         std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some(),
-        "Multi Term needs a Wayland or X11 display"
+        "Acid needs a Wayland or X11 display"
     );
     ensure!(
         resources::window(),
