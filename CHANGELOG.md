@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0](https://github.com/Ember2819/acid/releases/tag/v0.6.0) · 2027-01-01
+
+This release combines the 0.4, 0.5 and 0.6 milestones.
+
+- **Teams** — Describe a goal, approve the plan, track dependencies and retry unfinished assignments. Save presets, share project notes, allow one new worker and inspect reported usage.
+- **Review** — Compare changes side by side, spot overlapping files, comment on a line and apply selected hunks. Local worktrees also support test runs, new review branches and draft GitHub PRs.
+- **Projects** — Pin a session, switch from the command palette and reopen closed terminals. Restore Claude Code by ID or select a Codex conversation. Enable background alerts and a tray or menu bar indicator, or opt in to cleanup of clean, merged worker worktrees.
+- **Upgrade** — Protocol 10 requires matching desktop and server versions. Existing live hosts keep their current version until restarted. The Apple silicon build remains ad hoc signed and unnotarized.
+
 ## [0.3.0](https://github.com/Ember2819/acid/releases/tag/v0.3.0) · 2027-01-01
 
 - Acid now runs on Apple silicon Macs with macOS 14 or later. The app includes the CLI and session server, native menus, Command shortcuts and Dock support. This first Mac build is ad hoc signed and unnotarized.

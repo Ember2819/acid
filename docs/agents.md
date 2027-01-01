@@ -38,6 +38,18 @@ Every tab runs the provider’s interactive CLI. Click a tab or a member in the 
 
 Press **Ctrl+Shift+L** in a team to open the [team map](team-map.png). Select a worker to read its messages, or the manager to see all exchanges. **Enter** opens the selected terminal. **F** switches between messages and the shared feed. **Page Up** and **Page Down** scroll. **Ctrl+C** interrupts the selected agent. **Add a worker** expands the team to four workers and posts a quiet update. In a wide window the **+** beside the project name opens the worker picker.
 
+### Tasks
+
+Click **Tasks** in the team panel, press **T** in the team map or use **F1 → Team tasks and project notes**. Ask for an outcome, such as “Fix the empty search state, add a regression test and have another worker review the patch.”
+
+- **Native team** sends your brief to the interactive manager. **Allow one hire** lets that manager use `team_hire` once to start another worker, up to four. You can revoke permission before use. It expires on recovery.
+- **CLI + batch** uses Codex or Claude Code to propose a [plan](batch.md). Read each assignment and its prerequisites, then choose **Approve plan** or press **Ctrl+Enter**. Planning uses a manager call. Workers wait for approval. **Discard plan** clears the proposal.
+- Follow the owner, dependencies and blockers in the sidebar. Check the map for delivery status, unanswered questions and long waits. To resume a blocked batch, type an answer and choose **Retry unfinished**. Check partially edited files before retrying.
+
+Enter `/remember Run pnpm test before handoff` to share a project convention across sessions. Read notes with `/memory` or clear them with `/forget all`. The host includes notes in managed work and the interactive team feed. Keep secrets out of them.
+
+Use **P** in **New team** to save a named preset or load a roster. Check the CLI, worktree and editing options before launching. Presets omit folder trust. The builder saves them in `teams.json` in the Acid config directory.
+
 ### Team updates and file claims
 
 A direct message can start another model turn. Use the shared feed for context that needs no reply. A teammate can use `team_post`, `team_feed`, `team_claim` and `team_release` through the bundled MCP server. Their shell equivalents are
@@ -65,9 +77,30 @@ In a project with at least one Git commit, open **New team** and choose **Git wo
 acid --team codex --worker claude --worker codex --worktrees -s review
 ```
 
-Press **Ctrl+Shift+Z** or select **Review** on the team map. The [review view](worker-review.png) pairs the worker's latest report with its changes. Test results in a report come from the worker. **Tab** switches workers, arrow keys scroll, and **R** refreshes. **Apply changes** asks for confirmation and then checks that the patch still matches the worker's files. A successful apply leaves unstaged edits in the original checkout. It never commits, pushes or merges branches.
+Press **Ctrl+Shift+Z** or select **Review** in the team map. A **!** marks a path another worker also changed. Review both patches before applying either. A dependent worker’s changes can include its prerequisites.
 
-The comparison includes commits, staged edits, working files and new non-ignored files relative to the starting commit. Review binary files, submodules, non-UTF-8 content and diffs over 2 MiB with Git. Worker branches and directories survive session end. Use `git worktree list` to find them. Worktrees share Git metadata and the same OS account. Use them for coordinating changes in trusted repositories.
+![Side-by-side review of a search function in an example project](worker-review.png)
+
+| Action | Shortcut |
+| --- | --- |
+| Switch worker · Reload | **Tab** · **R** |
+| Previous or next file · Move through code | **[** or **]** · Arrow keys |
+| Switch between split and unified diff | **D** |
+| Include or exclude the file · Toggle a hunk | **F** · **Space** |
+| Comment on a line and send it to the worker | **C**, then **Enter** |
+| Apply selected changes to the original checkout | **Ctrl+Enter**, then confirm |
+
+Changes start selected. New, deleted and mode-changing files stay together. Acid checks the worker’s patch again before applying it and leaves the result unstaged. A comment includes the path and line and can start a paid turn.
+
+**Local worktrees** also offer these actions.
+
+- **T · Run tests** checks out the starting commit plus your selection in a temporary folder. Confirm the detected Cargo, npm, Go, pytest or Make command. It runs under your account with a five-minute timeout. Only test trusted code. The copy excludes Git metadata and ignored dependencies. Acid does no dependency installation.
+- **B · Commit** takes a title and creates an `acid/review-…` branch from the worker’s starting commit. Both live checkouts and indexes stay in place.
+- **P · Draft PR** asks separately before pushing that branch to `origin` and using the signed-in GitHub CLI to open a draft. A failed PR request can leave the branch on GitHub.
+
+The comparison includes commits, staged changes, working files and new non-ignored files. Use Git directly for binary files, submodules, non-UTF-8 content and diffs over 2 MiB. Worktrees share Git metadata and the same OS account.
+
+Worker directories and branches normally survive closing. Use `git worktree list` to find them. **F1 → Toggle cleanup of merged worktrees on worker close** enables cleanup for the current local session. Acid checks the registered path and branch, requires the worker’s tip to be merged into the source checkout and keeps trees containing edits, untracked or ignored files.
 
 Use [dispatch](cli.md#dispatch-and-replies) to send different assignments in one call. [Desktop commands](cli.md#desktop-controls) can open the team map or move focus.
 
@@ -93,6 +126,8 @@ acid activity --json
 ```
 
 ## Token usage
+
+**Tasks** shows usage for each batch assignment when successful provider calls report it. Dollar values come directly from the provider. Failed calls, interactive work and unreported usage can affect your bill. Configure call, retry and time limits with [`/limits`](batch.md#batch-manager-commands).
 
 Press **Ctrl+Shift+U** to open the [token dashboard](token-usage.png) (shown with sample data). **Left** and **Right** switch between today, the last 7 or 30 days and all recorded history. **Tab** groups usage by agent, model or project. **Up** and **Down** highlight the selected row’s share of the chart. The footer shows the last plan usage and reset times reported by Claude Code and Codex.
 

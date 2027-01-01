@@ -2,7 +2,7 @@
 
 # Acid
 
-A native terminal for coding agents on Linux and macOS. Give each worker a Git worktree, follow the conversation across terminals, and review each patch before applying it.
+A native terminal for coding agents on Linux and macOS. Approve a plan, run workers in separate Git worktrees and test the changes you want to keep.
 
 [Website](https://olenthompson.me/acid/) · [Guide](docs/guide.md) · [Agent teams](docs/agents.md) · [CLI](docs/cli.md) · [Servers](docs/server.md) · [Releases](https://github.com/Ember2819/acid/releases)
 
@@ -26,8 +26,10 @@ First launch lets you pick a theme, check detected agents and install the Acid s
 In a Git repository with at least one commit, try
 
 ```sh
-acid --team codex --worker claude --worker opencode --worktrees -s review
+acid --team codex --worker claude --worker codex --worktrees --allow-edits -s review
 ```
+
+Open **Tasks**, describe a goal and approve the proposed plan. Press **Ctrl+Shift+Z** to [review the patch](docs/agents.md#isolate-and-review-worker-changes). This example lets workers edit their own checkouts. Use `--managed` in place of `--allow-edits` for read-only work.
 
 Acid uses your installed CLIs and their existing sign-ins. [Supported agents](docs/agents.md) include Codex, Claude Code, OpenCode, Copilot, Pi, Antigravity, Grok Build and Factory Droid.
 
@@ -36,6 +38,7 @@ Acid uses your installed CLIs and their existing sign-ins. [Supported agents](do
 | Commands | **F1** |
 | Agents or team map | **Ctrl+Shift+L** |
 | Activity inbox | **Ctrl+Shift+N** |
-| Review worker changes | **Ctrl+Shift+Z** |
+| [Projects](docs/sessions.md#projects) | **Ctrl+Alt+P** |
+| Reopen terminal | **Ctrl+Alt+U** |
 
 [Contributing](CONTRIBUTING.md) · [Design](docs/design.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Third-party notices](THIRD_PARTY.md)

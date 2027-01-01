@@ -2,6 +2,20 @@
 
 [Guide](guide.md) · [Teams](agents.md) · [CLI](cli.md) · [Servers](server.md) · [Settings](settings.md)
 
+## Projects
+
+Open **Ctrl+Alt+P** in a local named session. Choose **Pin this session** to keep the layout, agent roster and worktrees across quits. Type a full folder path or `~/project` to open another folder in a named session. Filter saved projects here or by name in **F1**. **Esc** closes the sidebar.
+
+![Pinned projects in an example workspace](projects.png)
+
+After onboarding, launching Acid without arguments opens the most recently active pinned project with an available folder. Use `acid -s main` to go straight to the default session. **Ctrl+Alt+U** reopens a recently closed terminal as a new tab in its old directory. The session remembers up to 16 closed terminals. Each opens a fresh shell and leaves previous commands alone.
+
+### Background work
+
+Press **Ctrl+Shift+B** to detach and let the agents keep running. Use **F1 → Toggle background notifications and tray indicator** before detaching to receive team decisions, failures and manager completions. Click the Linux tray item or macOS menu bar item to return. Linux needs a StatusNotifier host for the indicator and `notify-send` for alerts. macOS uses AppleScript notifications. Availability depends on your desktop settings.
+
+**Ctrl+Shift+N** opens the activity inbox across sessions and machines. Open an item to jump to its terminal.
+
 ## Sessions and layouts
 
 ```sh
@@ -46,9 +60,9 @@ acid-server machines disable          # Stop the user service
 
 Named sessions checkpoint the layout, directories, team membership, worktree locations and managed conversation IDs under `$XDG_STATE_HOME/multi-term/recovery` (default `~/.local/state/multi-term/recovery`). Managed checkpoints also contain unfinished briefs, plan details, queued tasks, pending peer notes, limited reports and recent run summaries. The host writes them as private files. A checkpoint can lag by about a second. After an interruption, choose **Restore** in the activity inbox or reopen with `acid -s NAME` or `acid --host HOST -s NAME`. You can also repeat a managed launch with the same team, folder and session name. Desktop checkpoints are scoped to the display. Server checkpoints are independent of the display.
 
-Recovered panes start fresh shells. Interactive CLIs launched by Acid start fresh when installed. The batch runner passes each saved batch conversation ID on your next explicit job. Recovery never replays shell commands or pending prompts. Running processes, raw terminal output and full message histories are not saved. Read the saved reports with `acid team result ID`. Restoring a team does not automatically submit new work.
+Recovered panes start fresh shells. Acid asks Claude Code to resume its saved session ID when available. Interactive Codex opens its session picker so you can choose the correct conversation. This depends on the provider retaining local history. Other interactive agents start fresh. The batch runner passes each saved batch conversation ID on your next explicit job. Recovery never replays shell commands or pending prompts. Running processes, raw terminal output and full message histories are not saved. Read the saved reports with `acid team result ID`. Restoring a team does not automatically submit new work.
 
-**Ctrl+Shift+Q** or closing the last terminal ends the session and removes its checkpoint. Ephemeral sessions do not checkpoint. Run `acid recovery` on the host to list checkpoints. If a saved directory is gone, restore the folder or use `acid recovery forget NAME` for a stopped desktop session or `acid recovery forget --server NAME` for a stopped server session.
+**Ctrl+Shift+Q** stops live programs and keeps the checkpoint for a pinned local session. Unpin before quitting to remove it. Closing the last terminal also removes the checkpoint. Ephemeral sessions do not checkpoint. Run `acid recovery` on the host to list checkpoints. If a saved directory is gone, restore the folder or use `acid recovery forget NAME` for a stopped desktop session or `acid recovery forget --server NAME` for a stopped server session.
 
 ## Separate server and SSH
 

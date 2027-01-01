@@ -2,7 +2,7 @@
 
 [Guide](guide.md) · [Teams](agents.md) · [CLI](cli.md) · [Servers](server.md) · [Settings](settings.md)
 
-For a scripted plan with dependencies, use a Codex or Claude Code team with **CLI + batch** in the builder. The interactive terminals still belong to the native CLIs. The host starts a separate workflow only when a shell explicitly requests it.
+For a scripted plan with dependencies, use a Codex or Claude Code team with **CLI + batch** in the builder. The interactive terminals still belong to the native CLIs. Open [Tasks](agents.md#tasks) to propose and approve a plan, or use the commands below from a separate shell.
 
 ```sh
 acid --team codex --workers 3 --managed --worktrees -s review
@@ -12,10 +12,12 @@ In another shell on the host, use the pane number from `ls`. In a fresh team the
 
 ```sh
 acid ls -s review
-acid team run -s review 1 "Review the parser and renderer in parallel"
+acid team run -s review 1 "/plan Review the parser and renderer in parallel"
 acid team result -s review 1
 acid team run -s review 1 "/history"
 ```
+
+Read the proposed assignments in `team result` and run `acid team run -s review 1 "/approve NUMBER"` with the displayed plan number. A stale approval fails. A plain brief without `/plan` starts work immediately for scripts.
 
 The command returns once the job starts. Read reports with `team result ID`. To cancel, use **Stop batch** in the panel or `acid team stop -s review 1`. **Ctrl+C** in a terminal goes to its live program. A worker ID targets a separate direct job on that worker. Native prompts and batch jobs use independent conversation histories. Avoid simultaneous edits in the same checkout.
 
@@ -34,6 +36,8 @@ Pass these as the text argument to `acid team run -s review 1 "/help"`. A slash 
 
 | Command | Effect |
 | --- | --- |
+| `/plan TEXT` · `/approve NUMBER` | Propose a plan and start only the reviewed version. |
+| `/discard` | Drop a paused plan and leave the files alone. |
 | `/queue Add regression tests` | Save a brief without starting it. Use `/queue` to list up to eight entries and `/unqueue 2` to remove one. |
 | `/next` | Start the first queued brief when the team is idle and the current plan is complete. |
 | `/retry use staging` | Supply an optional answer, reuse completed reports and resume unfinished work. |
@@ -43,8 +47,8 @@ Pass these as the text argument to `acid team run -s review 1 "/help"`. A slash 
 | `/limits turns=16 rounds=3 retries=1 minutes=30` | Set one or more limits. Use `/limits` alone to inspect them. |
 | `/help` | List local controls. |
 
-Limits shown above are the defaults. A turn is a provider invocation, including a retry, consultation or summary. The team shares the call limit per submission. One call is reserved for the manager’s summary. A manual retry starts a fresh budget. These controls do not cap dollar spend. Set `rounds=0` to disable peer exchanges and consultations. Read-only turns may automatically retry a temporary outage or start a fresh conversation after exhausting context. Editing turns require manual retry.
+Limits shown above are the defaults. A turn is a provider invocation, including a retry, consultation or summary. The team shares the call limit per submission. Approving a proposal carries the planning call forward. One call is reserved for the manager’s summary. A manual retry starts a fresh budget. These controls do not cap dollar spend. Set `rounds=0` to disable peer exchanges and consultations. Read-only turns may automatically retry a temporary outage or start a fresh conversation after exhausting context. Editing turns require manual retry.
 
-When a worker needs input, run `acid team run -s review 1 "/retry use staging"` with your answer. Other branches can continue while a dependency is blocked. A retry may repeat partial edits, so inspect unfinished work first. A new manager brief replaces the current retry plan. Use `/queue` to keep it.
+When a worker needs input, run `acid team run -s review 1 "/retry use staging"` with your answer. Other branches can continue while a dependency is blocked. A retry may repeat partial edits, so inspect unfinished work first. A new immediate manager brief can replace a stopped retry plan. Approve or discard a pending proposal first. Use `/queue` to keep it.
 
 **Ctrl+Shift+B** detaches a named session. Reopen with `acid -s review`. If the host restarts, use [session recovery](sessions.md#recover-after-a-restart). Recovery never submits work automatically.

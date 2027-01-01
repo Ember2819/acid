@@ -32,8 +32,10 @@ Press **F1** to search commands and see the current shortcuts. Open **Keyboard s
 
 | Action | Default shortcut |
 | --- | --- |
+| [Projects](sessions.md#projects) · Reopen closed terminal | Ctrl+Alt+P · Ctrl+Alt+U |
 | Show all terminals | Ctrl+Shift+O |
 | Agent launcher · Team map | Ctrl+Shift+L |
+| [Tasks](agents.md#tasks) · Saved teams | T in the map · P in New team |
 | Skills and MCP servers | Ctrl+Alt+S |
 | Activity inbox · Machines | Ctrl+Shift+N · Tab |
 | Review worker changes | Ctrl+Shift+Z |
