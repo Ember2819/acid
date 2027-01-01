@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "acid"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "acid-backend",
  "alacritty_terminal",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "acid-backend"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",

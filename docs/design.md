@@ -27,6 +27,8 @@ All measurements are logical pixels. Snap icon bounds to the display scale after
 
 ## Give color a job
 
+Use the [Melt icon](../assets/icon.svg) for the desktop launcher and favicon. Inside Acid, use the [standalone mark](../assets/mark.svg) in the theme accent for onboarding and the label color for menu rows. Keep the square view box so the drip has room below the letter.
+
 The default **Acid** palette uses graphite `#141615` behind soft white `#dfe3de`. Lime `#b9ed72` marks focus, selected controls and the primary action. Terminal green has its own value so success output stays distinct. Pair amber, red and blue status marks with words. Preserve the user’s terminal colors when adjusting interface contrast.
 
 **Tide** is a cool dark palette, **Dusk** a warmer dark palette and **Linen** a light one. Show each accent against its actual background. Keep System and custom themes available in [Preferences](preferences.png).

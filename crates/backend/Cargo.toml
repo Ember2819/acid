@@ -1,6 +1,6 @@
 [package]
 name = "acid-backend"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "The sessions of Acid: terminals, agents and their messages, without a window"
 publish = false

@@ -8,7 +8,7 @@ macro_rules! icons {
                 match self { $(Self::$name => (stringify!($name), concat!(
                     r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">"#,
                     $body, "</svg>"))),+,
-                    $(Self::$brand => (stringify!($brand), include_str!(concat!("../assets/agents/", $asset, ".svg")))),+
+                    $(Self::$brand => (stringify!($brand), include_str!(concat!("../assets/", $asset, ".svg")))),+
                 }
             }
         }
@@ -24,7 +24,6 @@ icons! {
     Book: r#"<path d="M10 5C7 3 4.5 3.5 2 4v12c3-.8 5-1 8 1 3-2 5-1.8 8-1V4c-2.5-.5-5-1-8 1v12"/>"#,
     Terminal: r#"<rect x="2" y="3.5" width="16" height="13" rx="2.5"/><path d="m5.5 7.5 2.7 2.6-2.7 2.5M10.5 12.6h3.8"/>"#,
     Computer: r#"<rect x="2" y="3" width="16" height="11" rx="2"/><path d="M10 14v3m-4 0h8"/>"#,
-    Acid: r#"<path stroke="none" fill="black" fill-rule="evenodd" transform="scale(.3125)" d="M7 51 26 13h12l14 29h-9l-2.5-5h-15l-7 14H7Zm21-20h10l-5-11-5 11Zm-4 8h7l6 6-6 6h-7l6-6-6-6Zm15 7h15v5H39Z"/>"#,
     Droid: r#"<path fill="black" stroke="none" d="M1 4h4v4H1zm6 0h12v4H7zM1 10h4v7H1zm6 0h9v4H7z"/>"#,
     Plug: r#"<path d="M7 2v5m6-5v5M4 7h12M5 7v3a5 5 0 0 0 10 0V7m-5 8v3"/>"#,
     Stats: r#"<path d="M3 17.5h14"/><path d="M5 14v-3.5M10 14V3.5M15 14V7.5" stroke-width="2.4"/>"#,
@@ -62,9 +61,10 @@ icons! {
     Remove: r#"<path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/>"#,
     Type: r#"<path d="M2 16 7 3h1l5 13M4 12h7m3-4h4m-2-2v4"/>"#,
     ;
-    Claude: "claude",
-    Copilot: "githubcopilot",
-    Codex: "codex",
-    OpenCode: "opencode",
-    Grok: "grok",
+    Acid: "mark",
+    Claude: "agents/claude",
+    Copilot: "agents/githubcopilot",
+    Codex: "agents/codex",
+    OpenCode: "agents/opencode",
+    Grok: "agents/grok",
 }

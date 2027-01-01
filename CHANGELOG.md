@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.1](https://github.com/Ember2819/acid/releases/tag/v0.2.1) · 2026-12-31
+
+- The new Melt logo appears in the desktop launcher, onboarding, command palette and agent launcher. Inside Acid, the mark follows your theme.
+- The remote protocol stays at version 9. Existing 0.2.0 servers remain compatible.
+
 ## [0.2.0](https://github.com/Ember2819/acid/releases/tag/v0.2.0) · 2026-12-31
 
 - Install a prebuilt x86-64 desktop and check the setup with `acid doctor`. Pick a theme, tab position and optional skill on first launch.
