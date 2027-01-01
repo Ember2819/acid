@@ -65,6 +65,10 @@ impl Session {
             // Ask the user if there is no answer.
             return !matches!(self.request(Ask::Busy(vec![id])), Ok(Answer::Ids(ids)) if ids.is_empty());
         }
+        self.locally_busy(id)
+    }
+
+    pub fn locally_busy(&self, id: Id) -> bool {
         self.terms[&id].busy() || self.team(id).is_some_and(|t| t.running.is_some())
     }
 
@@ -152,7 +156,7 @@ impl Session {
         Ok(first)
     }
 
-    pub(super) fn run_batch(&mut self, id: Id, text: &str) -> Result<String> {
+    pub fn run_batch(&mut self, id: Id, text: &str) -> Result<String> {
         let team = self
             .teams
             .iter_mut()

@@ -10,8 +10,9 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use gpui::{AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, WindowId};
+use std::os::unix::process::ExitStatusExt;
 
 use backend::{
     remote::link::Connected,
@@ -23,7 +24,7 @@ use crate::{
     bindings::Bindings,
     blueprint::Blueprint,
     launch::Options,
-    layout::{Axis, Id},
+    layout::{Axis, Edge, Id},
     paint::{Fonts, Metrics},
     previews::Previews,
     settings::Settings,
@@ -37,7 +38,14 @@ mod documents;
 pub use backend::session::short_time;
 pub use documents::Documents;
 
+pub fn exit_code(status: std::process::ExitStatus) -> i32 {
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+}
+
 pub struct Workspace {
+    pub remote: crate::control::Remote,
     pub backend: Session,
     pub main: Option<AnyWindowHandle>,
     pub detached: HashMap<Id, AnyWindowHandle>,
@@ -138,6 +146,7 @@ impl Workspace {
         };
         backend.hold_command = opts.hold;
         let mut desk = Self {
+            remote: Default::default(),
             backend,
             previews,
             bindings,
@@ -180,14 +189,27 @@ impl Workspace {
                 }
             })
             .detach();
-            cx.on_app_quit(|desk, _| desk.backend.shutdown()).detach();
+            cx.on_app_quit(|desk, _| {
+                let replies = desk.remote.finish();
+                let shutdown = desk.backend.shutdown();
+                async move {
+                    shutdown.await;
+                    for _ in 0..50 {
+                        if !replies.pending() {
+                            break;
+                        }
+                        smol::Timer::after(Duration::from_millis(5)).await;
+                    }
+                }
+            })
+            .detach();
             desk.watch_files(reloads, cx);
             if desk.backend.far().is_some() {
                 // Programs reach the session where they run.
                 return desk;
             }
             let name = (!desk.ephemeral).then_some(desk.name.as_str());
-            let address = crate::control::address_of(name);
+            let address = backend::control::address_of(name);
             desk.backend.listen(address);
             desk
         });
@@ -386,6 +408,46 @@ impl Workspace {
         }
     }
 
+    /// Open a pane for a caller outside the window. It takes a share of another
+    /// pane's place, or a new tab. The selection stays where it is.
+    pub fn open_pane(
+        &mut self,
+        split: Option<(Id, Edge, f32)>,
+        cwd: PathBuf,
+        command: &[String],
+        env: &[(String, String)],
+        viewport: Viewport,
+    ) -> Result<Id> {
+        let id = self.next_id;
+        let size = match split {
+            Some((target, edge, share)) => {
+                let tab = self.layout.tab_for(target).context("The pane has closed")?;
+                let mut tree = self.layout.tabs[tab].tree.clone();
+                tree.insert_share(target, id, edge, share);
+                viewport
+                    .panes(&tree)
+                    .find(|(pane, _)| *pane == id)
+                    .context("The pane has closed")?
+                    .1
+            }
+            None => viewport.tab(),
+        };
+        let term = self.backend.spawn_with(id, cwd, command, env, size)?;
+        self.next_id += 1;
+        self.terms.insert(id, term);
+        match split {
+            Some((target, edge, share)) => {
+                self.layout.insert(target, id, edge, share);
+            }
+            None => {
+                let index = self.layout.index;
+                self.layout.new_tab(id);
+                self.layout.index = index;
+            }
+        }
+        Ok(id)
+    }
+
     pub fn close(&mut self, id: Id, cx: &mut Context<Self>) {
         self.backend.close(id);
         self.follow(cx);
@@ -508,7 +570,9 @@ impl Workspace {
                         }
                     }
                 }
+                Event::Exited(id, status) => self.remote.exited(id, status),
                 Event::Closed(id) => {
+                    self.remote.closed(id);
                     self.previews.remove(id);
                     self.docking.take_if(|pending| *pending == id);
                     if let Some(win) = self.detached.remove(&id) {

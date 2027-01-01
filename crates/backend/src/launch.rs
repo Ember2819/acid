@@ -44,6 +44,7 @@ Usage: acid [OPTIONS] [-- COMMAND [ARGS...]]
        acid ls | read | run | wait | type | key | close | agent | team | skill | stats
        acid serve | attach | sessions | machines | activity | recovery | automations
 
+       acid ctl help               Control desktop windows, panes and menus
        acid machines               Discover servers on your tailnet
        acid machines install-command  Print one command for another Linux machine
        acid machines enable        Share this machine with approved clients

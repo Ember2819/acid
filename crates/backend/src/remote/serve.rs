@@ -352,6 +352,7 @@ impl Server {
     fn follow(&mut self) {
         for event in self.session.take_events() {
             match event {
+                Event::Exited(..) => {}
                 Event::Closed(id) => {
                     let interrupted = std::mem::take(&mut self.session.interrupted);
                     for client in self.clients.values_mut() {

@@ -177,7 +177,10 @@ fn command(
         .process_group(0)
         .env("MULTI_TERM_PANE", node.pane.to_string())
         .env("MULTI_TERM_MEMBER", node.number.to_string())
-        .env("NO_COLOR", "1");
+        .env("NO_COLOR", "1")
+        // Members report through their CLI's protocol and never drive a session.
+        .env_remove("ACID_UI_SOCKET")
+        .env_remove("ACID_BIN");
     if let Some(id) = &node.session {
         ensure!(session_id(id), "Invalid saved conversation ID");
     }

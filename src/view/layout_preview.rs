@@ -95,6 +95,13 @@ pub(super) struct Preview {
     diagram: Option<Result<Diagram, ()>>,
 }
 
+impl Preview {
+    /// Whether the diagram of the selected layout is still being read.
+    pub(super) fn loading(&self) -> bool {
+        self.selection.is_some() && self.diagram.is_none()
+    }
+}
+
 struct Reader {
     requests: async_channel::Sender<(usize, String)>,
     _task: gpui::Task<()>,

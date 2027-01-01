@@ -47,12 +47,60 @@ impl Pressed {
     }
 }
 
+/// The most that one turn of a wheel scrolls.
+pub(super) const WHEEL_LINES: i32 = 100;
+
 /// Keep fractional trackpad movement in the context that received it.
 fn scroll_lines(remainder: &mut f32, delta: f32, height: f32) -> i32 {
     *remainder += delta;
-    let lines = (*remainder / height).trunc().clamp(-100., 100.) as i32;
+    let most = WHEEL_LINES as f32;
+    let lines = (*remainder / height).trunc().clamp(-most, most) as i32;
     *remainder %= height;
     lines
+}
+
+/// Commands about tabs and splits do nothing in a floating window.
+pub(super) fn main_only(action: Action) -> bool {
+    use Action::*;
+    matches!(
+        action,
+        New | Agents
+            | Stats
+            | Inbox
+            | Machines
+            | Review
+            | Welcome
+            | StartAgent(_)
+            | NewTeam
+            | CloseTab
+            | Manager
+            | Overview
+            | Split(_)
+            | BreakOut
+            | JoinNext
+            | Balance
+            | Resize(_)
+            | Zoom
+            | Float
+            | Sessions
+            | Session(_)
+            | CreateSession
+            | SaveLayout
+            | Layouts
+            | ApplyLayout(_)
+            | Preferences
+            | Sidebar
+            | Switch
+            | NextAlert
+            | History
+            | Next
+            | Previous
+            | MoveLeft
+            | MoveRight
+            | Detach
+            | TabAt(_)
+            | Focus(_)
+    )
 }
 
 impl View {
@@ -97,47 +145,7 @@ impl View {
         if !desk.terms.contains_key(&id) {
             return;
         }
-        if self.single.is_some()
-            && matches!(
-                action,
-                New | Agents
-                    | Stats
-                    | Inbox
-                    | Machines
-                    | Review
-                    | StartAgent(_)
-                    | NewTeam
-                    | CloseTab
-                    | Manager
-                    | Overview
-                    | Split(_)
-                    | BreakOut
-                    | JoinNext
-                    | Balance
-                    | Resize(_)
-                    | Zoom
-                    | Float
-                    | Sessions
-                    | Session(_)
-                    | CreateSession
-                    | SaveLayout
-                    | Layouts
-                    | ApplyLayout(_)
-                    | Welcome
-                    | Preferences
-                    | Sidebar
-                    | Switch
-                    | NextAlert
-                    | History
-                    | Next
-                    | Previous
-                    | MoveLeft
-                    | MoveRight
-                    | Detach
-                    | TabAt(_)
-                    | Focus(_)
-            )
-        {
+        if self.single.is_some() && main_only(action) {
             return;
         }
         self.cancel_field_paste();

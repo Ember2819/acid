@@ -84,3 +84,13 @@ An agent that `needs permission` waits for the user. Tell the user which tab it 
 ## Token usage
 
 `acid stats` prints how many tokens the agents on this computer used and how much of the plan limits is left. `--period today|week|month|all`, `--by agent|model|project`, `--json`. Use it when the user asks, or before you split work across many agents.
+
+## Desktop automation
+
+For local desktop sessions, use `acid ctl help` to discover commands.
+`acid ctl ui --json` lists visible elements. Use the returned references with
+`acid ctl ui click REF` and refresh the list after the window changes.
+`acid ctl actions` lists named commands for `acid ctl do ACTION`.
+`acid ctl split --below --no-focus` leaves the user's focus alone.
+Prefer team messages for other agents. Only operate windows, change settings or
+interrupt a running program when the user asks.

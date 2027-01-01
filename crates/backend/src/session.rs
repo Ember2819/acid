@@ -53,6 +53,7 @@ pub enum Event {
     Primary(Id, String),
     /// These have paused, or were at it for a while.
     Refreshed(Vec<Id>),
+    Exited(Id, Option<std::process::ExitStatus>),
     Closed(Id),
     /// The last terminal has closed.
     Ended,
@@ -356,8 +357,20 @@ impl Session {
         path: Option<String>,
         size: Size,
     ) -> Result<Terminal> {
+        let env: Vec<_> = path.map(|path| ("PATH".into(), path)).into_iter().collect();
+        self.spawn_with(id, cwd, command, &env, size)
+    }
+
+    pub fn spawn_with(
+        &self,
+        id: Id,
+        cwd: PathBuf,
+        command: &[String],
+        env: &[(String, String)],
+        size: Size,
+    ) -> Result<Terminal> {
         let sender = self.sender.clone();
-        let mut term = Terminal::spawn_in(id, cwd, command, path, size, self.theme, sender)?;
+        let mut term = Terminal::spawn_in(id, cwd, command, env, size, self.theme, sender)?;
         term.configure(self.settings.terminal_options());
         Ok(term)
     }
@@ -446,7 +459,8 @@ impl Session {
                 launch_error = true;
                 false
             });
-        let (custom_command, hold) = (term.custom_command, term.hold);
+        // Only the startup command (always pane 1) determines the session status.
+        let (custom_command, hold) = (id == 1 && term.custom_command, term.hold);
         let interrupted = changes.exit && term.interrupted_input();
         let command_status = term.exited.filter(|_| custom_command);
         if changes.bell && term.activity.ring() || launch_error {
@@ -465,6 +479,7 @@ impl Session {
             self.events.push(Event::Primary(id, text));
         }
         if changes.exit {
+            self.events.push(Event::Exited(id, term.exited));
             if hold {
                 self.agent_left(id);
                 return self.changed();

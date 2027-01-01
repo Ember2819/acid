@@ -347,6 +347,26 @@ impl SearchSource {
     pub fn capture(&self) -> TextIndex {
         TextIndex::capture(self.term.lock().grid())
     }
+
+    /// The history and the screen, without the breaks of wrapped lines.
+    pub fn text(&self) -> String {
+        self.plain(true, false)
+    }
+
+    /// The live screen as text, even while the user looks at the scrollback.
+    /// The terminal is locked only to copy it.
+    pub fn plain(&self, history: bool, rows: bool) -> String {
+        let index = {
+            let term = self.term.lock();
+            let top = if history {
+                term.topmost_line()
+            } else {
+                Line(0)
+            };
+            TextIndex::capture_from(term.grid(), top)
+        };
+        index.into_plain(rows)
+    }
 }
 
 pub struct Terminal {
@@ -506,16 +526,15 @@ impl Terminal {
         theme: Theme,
         sender: Sender<Id>,
     ) -> Result<Self> {
-        Self::spawn_in(id, cwd, command, None, size, theme, sender)
+        Self::spawn_in(id, cwd, command, &[], size, theme, sender)
     }
 
-    /// `path` replaces the search path of the command, for one that is started
-    /// on behalf of a program with an environment of its own.
+    /// Per-command environment overrides.
     pub fn spawn_in(
         id: Id,
         cwd: PathBuf,
         command: &[String],
-        path: Option<String>,
+        extra: &[(String, String)],
         size: Size,
         theme: Theme,
         sender: Sender<Id>,
@@ -545,7 +564,13 @@ impl Terminal {
                 ),
             ]
             .into_iter()
-            .chain(path.map(|path| ("PATH".into(), path)))
+            .chain(
+                extra
+                    .iter()
+                    .filter(|(name, _)| name != control::PANE && name != control::SOCKET)
+                    .cloned(),
+            )
+            .chain(control::DESKTOP_ENV.get().into_iter().flatten().cloned())
             .collect(),
             drain_on_exit: true,
         };
@@ -673,6 +698,13 @@ impl Terminal {
         snapshot
     }
 
+    /// The screen as it is now. Without a window nothing reports output, so
+    /// the kept snapshot can be old.
+    pub fn current_screen(&mut self) -> Arc<Screen> {
+        self.cache = None;
+        self.screen()
+    }
+
     pub fn copy_status(&self) -> Option<Status> {
         self.copy.as_ref().map(CopyMode::status)
     }
@@ -763,6 +795,11 @@ impl Terminal {
         self.cli = Some(provider);
         self.launched_cli = Some(provider);
         self.pending_cli = Some((Instant::now(), command));
+    }
+
+    /// Whether a CLI's command is still waiting for the shell's first prompt.
+    pub fn starting_cli(&self) -> bool {
+        self.pending_cli.is_some()
     }
 
     /// Wait for the shell's line editor to take over echo. Writing to a
@@ -1253,6 +1290,17 @@ impl Terminal {
             term.selection = Some(selection);
             true
         })
+    }
+
+    pub fn command_status(&self) -> alacritty_terminal::term::CommandStatus {
+        self.term.lock().command_status()
+    }
+
+    /// Whether the foreground program reads keys one at a time, as line editors
+    /// and full-screen programs do.
+    pub fn interactive(&self) -> bool {
+        self.local_modes()
+            .is_some_and(|modes| modes & libc::ICANON == 0)
     }
 
     pub fn link(&self, col: usize, row: usize) -> Option<Link> {

@@ -1,5 +1,7 @@
 mod bindings;
+mod cli;
 mod commands;
+mod control;
 mod display;
 mod icons;
 mod keys;
@@ -15,8 +17,8 @@ mod workspace;
 
 // The names of the backend work as if its modules were here.
 pub(crate) use backend::{
-    activity, agents, blueprint, contrast, control, copy_mode, input, launch, layout, prompts,
-    resources, settings, terminal, text_index, theme, usage,
+    activity, agents, blueprint, contrast, copy_mode, input, launch, layout, prompts, resources,
+    settings, terminal, text_index, theme, usage,
 };
 
 use anyhow::{Result, ensure};
@@ -25,8 +27,16 @@ use std::process::ExitCode;
 use workspace::Workspace;
 
 fn main() -> Result<ExitCode> {
-    if let Some(status) = backend::remote::command::run().or_else(control::client::run) {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "ctl") {
+        return Ok(cli::command().run());
+    }
+    if let Some(status) = backend::remote::command::run().or_else(backend::control::client::run) {
         return Ok(status);
+    }
+    // A new session must never advertise the parent desktop to its shells.
+    for name in [control::SOCKET_VARIABLE, control::PROGRAM_VARIABLE] {
+        // SAFETY: the application has not started any other threads.
+        unsafe { std::env::remove_var(name) };
     }
     let Some(mut opts) = Options::parse()? else {
         return Ok(ExitCode::SUCCESS);

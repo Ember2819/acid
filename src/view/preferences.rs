@@ -95,8 +95,33 @@ impl Field {
         }
     }
 
+    /// As in config.toml, with dashes.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Theme => "theme",
+            Self::Font => "font",
+            Self::Size => "font-size",
+            Self::Height => "line-height",
+            Self::Padding => "padding",
+            Self::Cursor => "cursor",
+            Self::Contrast => "contrast",
+            Self::Tabs => "vertical-tabs",
+            Self::Numbers => "tab-numbers",
+            Self::Activity => "activity",
+            Self::Preview => "previews",
+            Self::Delay => "preview-delay",
+            Self::Motion => "motion",
+            Self::Copy => "copy-on-select",
+            Self::Inherit => "inherit-directory",
+            Self::Follow => "focus-follows-mouse",
+        }
+    }
+
     fn display(self, desk: &Workspace) -> String {
-        let s = &desk.settings;
+        self.describe(&desk.settings, desk)
+    }
+
+    fn describe(self, s: &Settings, desk: &Workspace) -> String {
         let on = |v| if v { "On" } else { "Off" };
         match self {
             Self::Theme => choices::theme_name(&s.theme),
@@ -189,6 +214,77 @@ impl Field {
             Self::Follow => s.focus_follows_mouse = !s.focus_follows_mouse,
         }
         s
+    }
+}
+
+pub(super) fn key(index: usize) -> &'static str {
+    FIELDS.get(index).map_or("unknown", |field| field.key())
+}
+
+/// For the control socket.
+impl View {
+    pub(super) fn loading_themes(&self) -> bool {
+        self.preferences
+            .as_ref()
+            .is_some_and(|p| p.themes.loading())
+    }
+
+    pub(super) fn picking(&self) -> bool {
+        self.preferences
+            .as_ref()
+            .is_some_and(|p| p.picker.is_some())
+    }
+
+    pub(super) fn option_text(&self) -> Option<String> {
+        let picker = self.preferences.as_ref()?.picker.as_ref()?;
+        Some(picker.query().to_owned())
+    }
+
+    /// The settings, or the choices for one of them if its list is open.
+    pub(super) fn preference_rows(&self, desk: &Workspace) -> Vec<remote::Row> {
+        let Some(original) = &self.preferences else {
+            return vec![];
+        };
+        if let Some(picker) = &original.picker {
+            return picker.rows();
+        }
+        FIELDS
+            .iter()
+            .enumerate()
+            .map(|(i, field)| remote::Row {
+                reference: format!("pref:{}", field.key()),
+                label: field.title().into(),
+                detail: field.display(desk),
+                selected: i == self.choice,
+            })
+            .collect()
+    }
+
+    pub(super) fn preference_label(&self, i: usize, step: i8, desk: &Workspace) -> String {
+        let (Some(field), Some(original)) = (FIELDS.get(i), &self.preferences) else {
+            return String::new();
+        };
+        if step == 0 {
+            return format!("{}: {}", field.title(), field.display(desk));
+        }
+        let next = field.change(desk, original, step);
+        format!("{} → {}", field.title(), field.describe(&next, desk))
+    }
+
+    pub(super) fn reveal_preference(&mut self, key: &str) -> bool {
+        if self.menu != Some(Menu::Preferences) {
+            return false;
+        }
+        let found = FIELDS.iter().position(|field| field.key() == key);
+        // An open list covers the sheet, which must not move under it.
+        if let (Some(i), Some(original)) = (found, &mut self.preferences)
+            && original.picker.is_none()
+        {
+            self.choice = i;
+            original.reveal = true;
+            return true;
+        }
+        false
     }
 }
 

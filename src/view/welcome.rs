@@ -3,11 +3,11 @@
 use super::*;
 use crate::{
     agents::Provider,
-    control::skill,
     icons::Icon,
     settings::Settings,
     theme::{PRESETS, Theme},
 };
+use backend::control::skill;
 use gpui::FontWeight as W;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

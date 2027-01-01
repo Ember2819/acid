@@ -130,6 +130,112 @@ impl Ui {
     }
 }
 
+/// For the control socket.
+impl View {
+    pub(super) fn agent_reference(&self, hit: Hit) -> String {
+        match hit {
+            Hit::Page(Page::Open) => "agents:terminal".into(),
+            Hit::Page(Page::Setup) => "agents:new-team".into(),
+            Hit::Page(Page::Map(_)) => "agents:team-map".into(),
+            Hit::Open(provider) => format!("agent:{}", provider.command()),
+            Hit::Member(n) => format!("team:member/{n}"),
+            Hit::Assign(p) => format!("team:assign/{}", p.command()),
+            Hit::AddWorker => "team:add-worker".into(),
+            Hit::RemoveWorker(n) => format!("team:remove/{n}"),
+            Hit::Worktrees(b) => format!("team:worktrees/{b}"),
+            Hit::AutoApprove(b) => format!("team:auto-approve/{b}"),
+            Hit::Skill => "agents:skill".into(),
+            Hit::Inventory => "agents:inventory".into(),
+            Hit::Automated(true) => "team:mode/automated".into(),
+            Hit::Automated(false) => "team:mode/cli-tabs".into(),
+            Hit::Edits(true) => "team:access/edit".into(),
+            Hit::Edits(false) => "team:access/read-only".into(),
+            Hit::Create => "team:create".into(),
+            Hit::Focus(id) => format!("member:{id}"),
+            Hit::Feed(id) => format!("feed:{id}"),
+            Hit::ChooseWorker(id) => format!("worker:{id}"),
+            Hit::ToggleFeed => "team:feed".into(),
+            Hit::ToggleWorkspace => "team:workspace".into(),
+            Hit::Hire(p) => format!("team:hire/{}", p.command()),
+            Hit::Stop(id) => format!("stop:{id}"),
+            Hit::Map(id) => format!("team-map:{id}"),
+        }
+    }
+
+    pub(super) fn agent_label(&self, hit: Hit, desk: &Workspace) -> String {
+        match hit {
+            Hit::Page(Page::Open) => "Open CLI".into(),
+            Hit::Page(Page::Setup) => "New team".into(),
+            Hit::Page(Page::Map(_)) | Hit::Map(_) => "Team map".into(),
+            Hit::Open(provider) => format!("Open {}", provider.label()),
+            Hit::Member(0) => "Manager".into(),
+            Hit::Member(n) => format!("Worker {n}"),
+            Hit::Assign(p) => format!("Assign {}", p.label()),
+            Hit::AddWorker => "Add worker".into(),
+            Hit::RemoveWorker(n) => format!("Remove worker {n}"),
+            Hit::Worktrees(_) => "Separate worktrees".into(),
+            Hit::AutoApprove(_) => "Auto-approve".into(),
+            Hit::Skill => "Install Acid skill".into(),
+            Hit::Inventory => "Skills & MCP".into(),
+            Hit::Automated(true) => "Mode: Automated".into(),
+            Hit::Automated(false) => "Mode: CLI tabs".into(),
+            Hit::Edits(true) => "Access: Edit files".into(),
+            Hit::Edits(false) => "Access: Read only".into(),
+            Hit::Create if self.agents.setup.automated => "Create automated team".into(),
+            Hit::Create => "Open terminals".into(),
+            Hit::Focus(id) => desk.member(id).map_or_else(String::new, |member| {
+                format!("{}: {}", member.title, member.phase.label())
+            }),
+            Hit::Feed(_) | Hit::ToggleFeed => "Team feed".into(),
+            Hit::ChooseWorker(_) => "Choose worker".into(),
+            Hit::ToggleWorkspace => "Workspace".into(),
+            Hit::Hire(p) => format!("Add {}", p.label()),
+            Hit::Stop(_) => "Stop team".into(),
+        }
+    }
+
+    pub(super) fn agent_selected(&self, hit: Hit) -> bool {
+        let setup = self.agents.setup;
+        match hit {
+            Hit::Page(page) => self.agents.page == page,
+            Hit::Member(n) => self.agents.member == n,
+            Hit::Assign(p) => setup.member(self.agents.member) == p,
+            Hit::Worktrees(b) => setup.worktrees == b,
+            Hit::AutoApprove(b) => setup.auto_approve == b,
+            Hit::Automated(automated) => setup.automated == automated,
+            Hit::Edits(edits) => setup.edits == edits,
+            _ => false,
+        }
+    }
+
+    pub(super) fn agent_rows(&self) -> Vec<remote::Row> {
+        if self.agents.page != Page::Open {
+            return vec![];
+        }
+        self.agents
+            .available
+            .iter()
+            .enumerate()
+            .map(|(i, &provider)| remote::Row {
+                reference: self.agent_reference(Hit::Open(provider)),
+                label: provider.label().into(),
+                detail: String::new(),
+                selected: i == self.choice,
+            })
+            .collect()
+    }
+
+    pub(super) fn reveal_agent(&mut self, name: &str) -> bool {
+        let mut available = self.agents.available.iter();
+        let found = available.position(|p| p.command() == name);
+        if self.menu != Some(Menu::Agents) || self.agents.page != Page::Open {
+            return false;
+        }
+        self.choice = found.unwrap_or(self.choice);
+        found.is_some()
+    }
+}
+
 impl View {
     pub(super) fn open_launcher(&mut self, setup: bool, desk: &mut Workspace) {
         let selected = self.selected(desk);

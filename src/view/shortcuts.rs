@@ -80,6 +80,10 @@ impl Recorder {
         })
     }
 
+    pub(super) fn summary(&self) -> String {
+        format!("{}: {}. {}", self.title, self.display, self.detail)
+    }
+
     fn capture(&mut self, k: &Keystroke, bindings: &Bindings) {
         if k.is_modifier_key() {
             return;

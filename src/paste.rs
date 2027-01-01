@@ -82,7 +82,7 @@ impl Workspace {
     /// Pin a paste to the terminal that requested it, even if focus moves.
     /// An unassigned primary selection lets Shift+Insert behave as a key.
     pub fn paste(&mut self, id: Id, selection: Selection, cx: &mut Context<Self>) -> bool {
-        let Some(t) = self.terms.get_mut(&id) else {
+        let Some(t) = self.backend.terms.get_mut(&id) else {
             return true;
         };
         if !t.accepts_paste() {
@@ -107,7 +107,12 @@ impl Workspace {
             }
             Selection::Clipboard => cx.read_from_clipboard_async(),
             // Reserve the position in the input queue at release time.
-            Selection::Files => cx.global::<gpui_platform_linux::Desktop>().dropped_files(),
+            Selection::Files => match self.remote.files.take() {
+                Some(files) => Task::ready(Ok(Some(ClipboardItem {
+                    entries: vec![gpui::ClipboardEntry::ExternalPaths(files)],
+                }))),
+                None => cx.global::<gpui_platform_linux::Desktop>().dropped_files(),
+            },
         };
         t.wait_for_paste(selection, |ticket| {
             let read: Task<()> = cx.spawn(async move |desk, cx| {

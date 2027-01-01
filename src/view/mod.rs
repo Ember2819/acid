@@ -17,6 +17,7 @@ mod parts;
 mod preferences;
 mod radius;
 mod reflow;
+pub mod remote;
 mod restore;
 mod review;
 mod save;

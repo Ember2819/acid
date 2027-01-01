@@ -25,6 +25,7 @@ use std::{
 };
 
 /// Set in every terminal, along with `MULTI_TERM_PANE`.
+pub static DESKTOP_ENV: OnceLock<[(String, String); 2]> = OnceLock::new();
 pub const SOCKET: &str = "MULTI_TERM_SOCKET";
 pub const PANE: &str = "MULTI_TERM_PANE";
 /// A full message, escaped as JSON, with room for the rest of the request.

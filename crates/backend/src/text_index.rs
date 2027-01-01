@@ -393,6 +393,34 @@ impl TextIndex {
         Self::capture_lines(grid, grid.topmost_line(), grid.bottommost_line())
     }
 
+    /// Copies from a line to the bottom of the screen.
+    pub fn capture_from(grid: &Grid<Cell>, top: Line) -> Self {
+        Self::capture_lines(grid, top, grid.bottommost_line())
+    }
+
+    /// The text of whole lines, joining rows that the terminal wrapped unless
+    /// `rows` asks for the screen as it stands. Trailing blank lines are left out.
+    pub fn into_plain(self, rows: bool) -> String {
+        let mut text = if rows {
+            // One pass. A long scrollback has too many rows to insert into.
+            let mut broken = String::with_capacity(self.text.len() + self.rows.len());
+            let mut from = 0;
+            for row in self.rows.iter().skip(1) {
+                broken.push_str(&self.text[from..row.start]);
+                if !broken.ends_with('\n') {
+                    broken.push('\n');
+                }
+                from = row.start;
+            }
+            broken.push_str(&self.text[from..]);
+            broken
+        } else {
+            self.text
+        };
+        text.truncate(text.trim_end().len());
+        text
+    }
+
     fn capture_lines(grid: &Grid<Cell>, top: Line, bottom: Line) -> Self {
         let lines = (top.0..=bottom.0).map(|line| &grid[Line(line)][..]);
         Self::from_rows(lines, top, grid.columns(), grid.scroll_origin())
@@ -1172,6 +1200,14 @@ mod tests {
         // Blanks at a wrap are part of the line.
         let t = term(5, 4, "abc  def");
         assert_eq!(literal(&t, "c  d"), [(0, 2, 1, 0)]);
+    }
+
+    #[test]
+    fn plain_text_keeps_or_joins_wrapped_rows() {
+        let t = term(5, 6, "abcdefghijk\r\n\r\nxyz\r\nabcde\r\nf");
+        let plain = |rows| TextIndex::capture(t.grid()).into_plain(rows);
+        assert_eq!(plain(false), "abcdefghijk\n\nxyz\nabcde\nf");
+        assert_eq!(plain(true), "abcde\nfghij\nk\n\nxyz\nabcde\nf");
     }
 
     #[test]
