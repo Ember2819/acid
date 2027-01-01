@@ -48,6 +48,8 @@ fi
 
 if [[ -n $metal ]]; then
     echo "Testing the desktop on $metal"
+    # Acid sets ACID_BIN for the child shell, which must expand it after launch.
+    # shellcheck disable=SC2016
     "$bin/acid" --ephemeral -- /bin/sh -c 'sleep 1; "$ACID_BIN" ctl ls > "$HOME/window"'
     test -s "$HOME/window"
 else
