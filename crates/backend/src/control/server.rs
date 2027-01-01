@@ -10,10 +10,7 @@ use smol::{
 };
 use std::{
     io,
-    os::{
-        linux::net::SocketAddrExt,
-        unix::net::{SocketAddr, UnixListener, UnixStream},
-    },
+    os::unix::net::{UnixListener, UnixStream},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -33,10 +30,20 @@ pub struct Incoming {
 
 /// Accepts requests at an address from [`super::address_of`].
 pub fn listen(address: String) -> Result<Receiver<Incoming>> {
-    let listener = UnixListener::bind_addr(&SocketAddr::from_abstract_name(&address)?)
-        .context("Agents cannot reach this session")?;
+    let listener = launch::bind_socket(&address).context("Agents cannot reach this session")?;
     let (tx, rx) = async_channel::bounded(16);
-    smol::spawn(accept(Async::new(listener)?, tx)).detach();
+    #[cfg(target_os = "macos")]
+    let launch::Listener {
+        socket: listener,
+        lease,
+    } = listener;
+    let listener = Async::new(listener)?;
+    smol::spawn(async move {
+        #[cfg(target_os = "macos")]
+        let _lease = lease;
+        accept(listener, tx).await;
+    })
+    .detach();
     let _ = ADDRESS.set(address);
     Ok(rx)
 }

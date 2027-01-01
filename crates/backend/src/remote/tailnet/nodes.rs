@@ -157,6 +157,9 @@ impl Network {
     }
     fn socket(&self, port: u16) -> Result<Socket> {
         let sock = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+        #[cfg(target_os = "macos")]
+        sock.bind_device_by_index_v4(Some(tunnel(self.local.ip)?))?;
+        #[cfg(target_os = "linux")]
         sock.bind_device(Some(b"tailscale0"))
             .context("Need the tailscale0 network interface")?;
         sock.set_reuse_address(true)?;
@@ -196,5 +199,40 @@ mod tests {
         }
         other["Online"] = json!(false);
         assert!(!network(&other).peers[0].online);
+    }
+}
+
+/// Unlike Linux, the name of the macOS tunnel changes on each connection.
+/// Pin the socket to the utun that owns the daemon's local IPv4 address.
+#[cfg(target_os = "macos")]
+fn tunnel(ip: Ipv4Addr) -> Result<std::num::NonZeroU32> {
+    let mut head = std::ptr::null_mut();
+    // SAFETY: getifaddrs initializes the list on success. The interface names
+    // and address pointers are valid until the matching freeifaddrs below.
+    unsafe {
+        if libc::getifaddrs(&mut head) != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let mut next = head;
+        let mut index = None;
+        while let Some(entry) = next.as_ref() {
+            next = entry.ifa_next;
+            if !entry.ifa_addr.is_null()
+                && (*entry.ifa_addr).sa_family as i32 == libc::AF_INET
+                && std::ffi::CStr::from_ptr(entry.ifa_name)
+                    .to_bytes()
+                    .starts_with(b"utun")
+                && (*entry.ifa_addr.cast::<libc::sockaddr_in>())
+                    .sin_addr
+                    .s_addr
+                    .to_ne_bytes()
+                    == ip.octets()
+            {
+                index = std::num::NonZeroU32::new(libc::if_nametoindex(entry.ifa_name));
+                break;
+            }
+        }
+        libc::freeifaddrs(head);
+        index.context("Cannot find the active Tailscale tunnel")
     }
 }

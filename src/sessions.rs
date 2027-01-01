@@ -22,18 +22,19 @@ pub(crate) fn welcome_marker() -> Result<PathBuf> {
 /// while detached. A crash or quit releases the lock automatically.
 pub(crate) fn first_run(opts: &mut launch::Options) -> (bool, Option<File>) {
     let pending = !welcome_marker().is_ok_and(|p| p.is_file());
-    let owner = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .and_then(|dir| {
-            File::options()
-                .read(true)
-                .write(true)
-                .create(pending)
-                .truncate(false)
-                .open(dir.join(format!("{}welcome", launch::scope())))
-                .ok()
-        });
+    #[cfg(target_os = "linux")]
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let runtime = launch::directory().ok();
+    let owner = runtime.filter(|dir| dir.is_absolute()).and_then(|dir| {
+        File::options()
+            .read(true)
+            .write(true)
+            .create(pending)
+            .truncate(false)
+            .open(dir.join(format!("{}welcome", launch::scope())))
+            .ok()
+    });
     let mut guard = None;
     if let Some(file) = owner {
         match file.try_lock() {
@@ -105,6 +106,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let executable = self.executable.clone();
+        #[cfg(target_os = "macos")]
+        let token = std::future::ready(None);
+        #[cfg(target_os = "linux")]
         let token = cx
             .global::<gpui_platform_linux::Desktop>()
             .activation_token("acid");

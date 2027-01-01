@@ -2,8 +2,7 @@
 //! A second launch only asks it to show its window. No terminal input or
 //! shell commands travel over this socket.
 //!
-//! The session name is held by a listening abstract socket, so the kernel frees
-//! it when the owner exits and no stale file can remain. Connecting is the whole
+//! A listener holds the session name until its owner exits. Connecting is the whole
 //! request. A client may add the activation token its launcher gave it, since
 //! only the owner can raise its window, and then stops writing. The owner
 //! returns one byte once the UI has handled the request or the session has
@@ -15,23 +14,34 @@ use crate::{
     remote::link::Place,
 };
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::bind_socket;
+#[cfg(target_os = "macos")]
+pub use macos::{Listener, connect, directory, same_user};
+#[cfg(target_os = "macos")]
+use macos::{peer_pid, sessions_in};
+#[cfg(target_os = "linux")]
 use std::{
     collections::HashSet,
-    env,
-    ffi::{OsStr, OsString},
-    fs,
-    io::{self, Read, Write},
     mem::offset_of,
-    net::Shutdown,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         linux::net::SocketAddrExt,
         unix::{
-            ffi::OsStrExt,
             fs::MetadataExt,
-            net::{SocketAddr, UnixListener, UnixStream},
+            net::{SocketAddr, UnixListener},
         },
     },
+};
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Read, Write},
+    net::Shutdown,
+    os::unix::{ffi::OsStrExt, net::UnixStream},
     path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError},
     thread,
@@ -369,7 +379,7 @@ pub fn validate_name(name: &str) -> Result<()> {
 
 pub enum Instance {
     Standalone,
-    Owner(UnixListener),
+    Owner(Listener),
     Attached,
 }
 
@@ -379,6 +389,7 @@ fn uid() -> libc::uid_t {
 }
 
 /// The process on the other end, or for a client the one that called listen.
+#[cfg(target_os = "linux")]
 fn peer(stream: &UnixStream) -> io::Result<libc::ucred> {
     let mut user = libc::ucred {
         pid: 0,
@@ -402,11 +413,35 @@ fn peer(stream: &UnixStream) -> io::Result<libc::ucred> {
     Ok(user)
 }
 
+#[cfg(target_os = "linux")]
+pub type Listener = UnixListener;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn bind_socket(name: &str) -> io::Result<Listener> {
+    UnixListener::bind_addr(&SocketAddr::from_abstract_name(name)?)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
+    let user = peer(stream)?;
+    if user.uid != uid() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(user.pid as u32)
+}
+
+#[cfg(target_os = "linux")]
 pub fn same_user(stream: &UnixStream) -> bool {
     peer(stream).is_ok_and(|user| user.uid == uid())
 }
 
 /// The part of the socket name shared by this user's sessions on this display.
+#[cfg(target_os = "macos")]
+pub fn scope() -> String {
+    format!("multi-term.{}.mac.", uid())
+}
+
+#[cfg(target_os = "linux")]
 pub fn scope() -> String {
     let set = |name| env::var(name).ok().filter(|value| !value.is_empty());
     if let Some(name) = set("WAYLAND_DISPLAY") {
@@ -428,6 +463,7 @@ pub fn server_sessions() -> io::Result<Vec<String>> {
     sessions_in(&server_scope())
 }
 
+#[cfg(target_os = "linux")]
 fn scope_for(display: &str) -> String {
     // Nested compositors can use identically named socket files in different
     // runtime directories. Their workspaces must remain independent.
@@ -457,11 +493,10 @@ fn acquire_in(scope: &str, options: &Options, wait: Duration) -> Result<Instance
     }
     validate_name(&options.name)?;
     let socket = format!("{scope}{}", options.name);
-    let addr = SocketAddr::from_abstract_name(&socket)?;
     let token = startup_token();
     let deadline = Instant::now() + wait;
     loop {
-        match UnixListener::bind_addr(&addr) {
+        match bind_socket(&socket) {
             Ok(listener) => return Ok(Instance::Owner(listener)),
             Err(e) if e.kind() == io::ErrorKind::AddrInUse => {}
             Err(e) => return Err(e).context("Could not create the session"),
@@ -508,9 +543,7 @@ fn notify(socket: &str, mut token: Option<&str>, deadline: Instant) -> Result<bo
             }
             Err(e) => return Err(e.into()),
         };
-        let owner = peer(&stream)?;
-        ensure!(owner.uid == uid(), "The session belongs to another user");
-        if owner.pid as u32 == std::process::id() {
+        if peer_pid(&stream)? == std::process::id() {
             // The request is queued. Waiting could block the UI that must take it.
             return Ok(true);
         }
@@ -537,6 +570,7 @@ fn notify(socket: &str, mut token: Option<&str>, deadline: Instant) -> Result<bo
 
 /// Connects without blocking when the listener's queue is full, which the
 /// standard library cannot do for abstract sockets.
+#[cfg(target_os = "linux")]
 pub fn connect(name: &[u8]) -> io::Result<UnixStream> {
     // SAFETY: sockaddr_un is plain data for which zeros are valid.
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
@@ -671,7 +705,7 @@ impl Request {
 
 /// Delivers one message per request to show the window. Dropping the receiver
 /// releases the session name no later than the next connection.
-pub fn listen(listener: UnixListener) -> io::Result<async_channel::Receiver<Request>> {
+pub fn listen(listener: Listener) -> io::Result<async_channel::Receiver<Request>> {
     let (tx, rx) = async_channel::bounded(1);
     thread::Builder::new()
         .name("session listener".into())
@@ -679,7 +713,7 @@ pub fn listen(listener: UnixListener) -> io::Result<async_channel::Receiver<Requ
     Ok(rx)
 }
 
-fn serve(listener: UnixListener, tx: async_channel::Sender<Request>) {
+fn serve(listener: Listener, tx: async_channel::Sender<Request>) {
     let mut failing = false;
     while !tx.is_closed() {
         let mut stream = match listener.accept() {
@@ -726,12 +760,12 @@ fn serve(listener: UnixListener, tx: async_channel::Sender<Request>) {
     }
 }
 
-/// Names of this user's running sessions on the current display, sorted. Reads
-/// /proc only, so it neither contacts nor activates any session.
+/// Sorted local session names, without activating or contacting any owner.
 pub fn sessions() -> io::Result<Vec<String>> {
     sessions_in(&scope())
 }
 
+#[cfg(target_os = "linux")]
 fn sessions_in(scope: &str) -> io::Result<Vec<String>> {
     let mut found = parse_sockets(&fs::read("/proc/net/unix")?, scope);
     // Any user can bind any abstract name, so check who holds each socket.
@@ -746,6 +780,7 @@ fn sessions_in(scope: &str) -> io::Result<Vec<String>> {
 /// Finds listening stream sockets in the /proc/net/unix format:
 /// `Num: RefCount Protocol Flags Type St Inode Path`. The path is unescaped and
 /// may contain spaces, but never a newline for a valid session name.
+#[cfg(target_os = "linux")]
 fn parse_sockets(table: &[u8], scope: &str) -> Vec<(u64, String)> {
     let mut found: Vec<(u64, String)> = Vec::new();
     let mut seen = HashSet::new();
@@ -779,6 +814,7 @@ fn parse_sockets(table: &[u8], scope: &str) -> Vec<(u64, String)> {
     found
 }
 
+#[cfg(target_os = "linux")]
 fn parse_socket(line: &[u8]) -> Option<(u64, bool, &[u8])> {
     let mut rest = line;
     let mut fields = [""; 7];
@@ -799,6 +835,7 @@ fn parse_socket(line: &[u8]) -> Option<(u64, bool, &[u8])> {
 }
 
 /// The subset of these socket inodes that a process of this user has open.
+#[cfg(target_os = "linux")]
 fn owned_sockets(mut wanted: HashSet<u64>) -> io::Result<HashSet<u64>> {
     let mut owned = HashSet::new();
     if wanted.is_empty() {
@@ -839,7 +876,7 @@ fn owned_sockets(mut wanted: HashSet<u64>) -> io::Result<HashSet<u64>> {
     Ok(owned)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::{

@@ -555,6 +555,7 @@ impl Workspace {
                 Event::Clipboard(id, text) if self.shows(id) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
+                #[cfg(target_os = "linux")]
                 Event::Primary(id, text) if self.shows(id) => {
                     cx.write_to_primary(ClipboardItem::new_string(text));
                 }

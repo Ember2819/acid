@@ -67,7 +67,7 @@ fn open_reserved(
         size(px(1180.), px(760.))
     };
     let options = WindowOptions {
-        titlebar: None,
+        titlebar: cfg!(target_os = "macos").then(gpui::TitlebarOptions::default),
         app_id: Some("acid".into()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -238,9 +238,12 @@ impl View {
     pub(super) fn dock_focus(&mut self, active: bool, cx: &mut Context<Self>) {
         if active {
             self.workspace.clone().update(cx, |desk, cx| {
-                self.from_main = desk.main.is_some_and(|main| {
-                    gpui_platform_linux::keyboard_focus_from() == Some(main.window_id())
-                });
+                #[cfg(target_os = "linux")]
+                {
+                    self.from_main = desk.main.is_some_and(|main| {
+                        gpui_platform_linux::keyboard_focus_from() == Some(main.window_id())
+                    });
+                }
                 self.finish_dock(desk, cx);
             });
         } else {

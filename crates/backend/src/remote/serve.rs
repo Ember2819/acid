@@ -27,10 +27,7 @@ use async_channel::{Receiver, Sender};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{self, BufReader, Write},
-    os::{
-        linux::net::SocketAddrExt,
-        unix::net::{SocketAddr, UnixListener, UnixStream},
-    },
+    os::unix::net::UnixStream,
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
@@ -195,9 +192,9 @@ pub struct Server {
 }
 
 /// Holds the name of the session until it is dropped.
-pub fn bind(name: &str) -> Result<UnixListener> {
+pub fn bind(name: &str) -> Result<launch::Listener> {
     launch::validate_name(name)?;
-    match UnixListener::bind_addr(&SocketAddr::from_abstract_name(address(name))?) {
+    match launch::bind_socket(&address(name)) {
         Ok(listener) => Ok(listener),
         Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
             bail!("The session {name} is already running")
@@ -207,7 +204,7 @@ pub fn bind(name: &str) -> Result<UnixListener> {
 }
 
 /// Runs a session until its last terminal has closed.
-pub fn run(listener: UnixListener, name: String, directory: PathBuf) -> Result<()> {
+pub fn run(listener: launch::Listener, name: String, directory: PathBuf) -> Result<()> {
     let settings = Settings::load().unwrap_or_default();
     let theme = settings
         .palette()
@@ -271,7 +268,7 @@ impl Server {
         }
     }
 
-    fn accept(&self, listener: UnixListener) -> Result<()> {
+    fn accept(&self, listener: launch::Listener) -> Result<()> {
         let door = self.door();
         thread::Builder::new()
             .name("clients".into())

@@ -72,6 +72,7 @@ impl Fonts {
             "JetBrainsMono Nerd Font",
             "JetBrains Mono",
             "Iosevka",
+            "Menlo",
             "Adwaita Mono",
             "DejaVu Sans Mono",
             "Liberation Mono",

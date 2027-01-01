@@ -11,7 +11,10 @@ use std::{
 use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender};
 use backend::remote::link::Connected;
-use gpui::{App, AsyncApp, Entity, GraphicalEnvironment, QuitMode, WindowingRequest};
+use gpui::{App, AsyncApp, Entity, QuitMode};
+#[cfg(target_os = "linux")]
+use gpui::{GraphicalEnvironment, WindowingRequest};
+#[cfg(target_os = "linux")]
 use gpui_platform_linux::Desktop;
 
 use crate::{
@@ -28,18 +31,36 @@ pub fn run(
     far: Option<Connected>,
     welcome: bool,
 ) -> Result<ExitCode> {
-    let mut display = GraphicalEnvironment::detect();
-    // GPUI takes the activation token from the process when it starts.
-    display.activation_token = launch::startup_token();
-    let inherited = std::env::var_os("WAYLAND_SOCKET").is_some();
     let error = Rc::new(Cell::new(None));
     let failed = error.clone();
     let exit = Rc::new(Cell::new(ExitCode::SUCCESS));
     let command_result = exit.clone();
     let server = Rc::new(RefCell::new(None));
     let socket = server.clone();
+    #[cfg(target_os = "linux")]
     let (app, desktop) = gpui_platform_linux::application_with_desktop();
+    #[cfg(target_os = "macos")]
+    let app =
+        gpui::Application::with_platform(Rc::new(gpui_platform_macos::MacPlatform::new(false)));
+    #[cfg(target_os = "macos")]
+    let current = Rc::new(RefCell::new(None::<gpui::WeakEntity<Workspace>>));
+    #[cfg(target_os = "macos")]
+    {
+        let current = current.clone();
+        app.on_reopen(move |cx| {
+            if let Some(desk) = current.borrow().as_ref().and_then(|w| w.upgrade()) {
+                let open = view::open(desk, None, cx);
+                cx.spawn(async move |_| {
+                    if let Err(error) = open.await {
+                        eprintln!("Could not reopen Acid: {error:#}");
+                    }
+                })
+                .detach();
+            }
+        });
+    }
     let start = move |result: Result<()>, cx: &mut App| {
+        #[cfg(target_os = "linux")]
         cx.set_global(desktop);
         cx.spawn(async move |cx| {
             let startup = async {
@@ -55,6 +76,8 @@ pub fn run(
                     .flatten();
                 let (workspace, initial) =
                     cx.update(|cx| Workspace::prepare(options, far, command_result, cx))?;
+                #[cfg(target_os = "macos")]
+                current.replace(Some(workspace.downgrade()));
                 cx.update(|cx| {
                     workspace.update(cx, |desk, _| desk.welcome = welcome);
                     view::open(workspace.clone(), Some(initial), cx)
@@ -91,10 +114,18 @@ pub fn run(
     };
 
     let app = app.with_quit_mode(QuitMode::Explicit);
-    if inherited {
+    #[cfg(target_os = "macos")]
+    app.run(move |cx| {
+        cx.activate(true);
+        start(Ok(()), cx);
+    });
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
         // An inherited Wayland file descriptor can only be consumed at startup.
         app.run(move |cx| start(Ok(()), cx));
     } else {
+        let mut display = GraphicalEnvironment::detect();
+        display.activation_token = launch::startup_token();
         // The fallible API reports stale sockets without panicking and without
         // launching commands in an invisible window.
         app.with_windowing(WindowingRequest::Headless)
@@ -189,6 +220,8 @@ fn listen(workspace: Entity<Workspace>, requests: Receiver<Request>, cx: &mut Ap
                     let _ = reply.try_send(reopen(&workspace, None, cx).await);
                 }
                 Event::Idle => {
+                    // AppKit retains the Dock item so reopening can restore the window.
+                    #[cfg(target_os = "linux")]
                     let disconnect = cx.update(|cx| {
                         let desk = workspace.read(cx);
                         (desk.main.is_none()
@@ -197,6 +230,7 @@ fn listen(workspace: Entity<Workspace>, requests: Receiver<Request>, cx: &mut Ap
                             && cx.graphical_environment().is_some())
                         .then(|| cx.request_windowing(WindowingRequest::Headless))
                     });
+                    #[cfg(target_os = "linux")]
                     if let Some(job) = disconnect {
                         // A failed transition keeps the existing connection.
                         let _ = job.await;
@@ -209,37 +243,41 @@ fn listen(workspace: Entity<Workspace>, requests: Receiver<Request>, cx: &mut Ap
 }
 
 /// Opens the main window of a running session. Returns whether it did.
-async fn reopen(
-    workspace: &Entity<Workspace>,
-    mut token: Option<String>,
-    cx: &mut AsyncApp,
-) -> bool {
-    // The windows of a display that just disappeared may still be closing.
-    while cx.update(|cx| cx.graphical_environment().is_none() && !cx.windows().is_empty()) {
-        cx.background_executor()
-            .timer(Duration::from_millis(5))
-            .await;
-    }
-    let connect = cx.update(|cx| {
-        cx.graphical_environment().is_none().then(|| {
-            // GPUI uses the token for the new connection's first window.
-            let mut display = GraphicalEnvironment::detect();
-            display.activation_token = token.take();
-            cx.request_windowing(WindowingRequest::Windowed(display))
-        })
-    });
-    if let Some(job) = connect
-        && let Err(error) = job.await
-    {
-        let _ = writeln!(
-            std::io::stderr(),
-            "Could not reconnect to the display: {error:#}"
-        );
-        return false;
-    }
+async fn reopen(workspace: &Entity<Workspace>, token: Option<String>, cx: &mut AsyncApp) -> bool {
+    #[cfg(target_os = "macos")]
+    let _ = token;
+    #[cfg(target_os = "linux")]
+    let token = {
+        let mut token = token;
+        // The windows of a display that just disappeared may still be closing.
+        while cx.update(|cx| cx.graphical_environment().is_none() && !cx.windows().is_empty()) {
+            cx.background_executor()
+                .timer(Duration::from_millis(5))
+                .await;
+        }
+        let connect = cx.update(|cx| {
+            cx.graphical_environment().is_none().then(|| {
+                // GPUI uses the token for the new connection's first window.
+                let mut display = GraphicalEnvironment::detect();
+                display.activation_token = token.take();
+                cx.request_windowing(WindowingRequest::Windowed(display))
+            })
+        });
+        if let Some(job) = connect
+            && let Err(error) = job.await
+        {
+            let _ = writeln!(
+                std::io::stderr(),
+                "Could not reconnect to the display: {error:#}"
+            );
+            return false;
+        }
+        token
+    };
     let shown = cx
         .update(|cx| view::open(workspace.clone(), None, cx))
         .await;
+    #[cfg(target_os = "linux")]
     if shown.is_ok()
         && let Some(token) = token
     {

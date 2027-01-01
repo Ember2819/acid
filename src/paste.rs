@@ -94,6 +94,9 @@ impl Workspace {
             return true;
         }
         let read = match selection {
+            #[cfg(target_os = "macos")]
+            Selection::Primary => return false,
+            #[cfg(target_os = "linux")]
             Selection::Primary => {
                 let read = cx.global::<gpui_platform_linux::Desktop>().primary();
                 if read.is_ready() {
@@ -111,6 +114,9 @@ impl Workspace {
                 Some(files) => Task::ready(Ok(Some(ClipboardItem {
                     entries: vec![gpui::ClipboardEntry::ExternalPaths(files)],
                 }))),
+                #[cfg(target_os = "macos")]
+                None => return false,
+                #[cfg(target_os = "linux")]
                 None => cx.global::<gpui_platform_linux::Desktop>().dropped_files(),
             },
         };

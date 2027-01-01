@@ -57,6 +57,10 @@ fn systemctl(args: &[&str]) -> Result<()> {
     Ok(())
 }
 pub fn share(on: bool) -> Result<String> {
+    ensure!(
+        !cfg!(target_os = "macos"),
+        "Service management requires Linux. Run acid tailnet in a terminal on macOS."
+    );
     if !on {
         systemctl(&["disable", "--now", UNIT])?;
         return Ok("Tailnet sharing is off".into());

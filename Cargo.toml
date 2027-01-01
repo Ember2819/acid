@@ -2,7 +2,7 @@
 name = "acid"
 version = "0.2.1"
 edition = "2024"
-description = "Acid, a native Linux terminal multiplexer for coding agents"
+description = "Acid, a native terminal multiplexer for coding agents"
 publish = false
 license = "MIT"
 repository = "https://github.com/Ember2819/acid"
@@ -20,8 +20,6 @@ async-channel = "2"
 fontdb = "0.24"
 futures-util = "0.3"
 gpui = { version = "0.3.0", default-features = false }
-# The native platform also supplies asynchronous selections and file drops.
-gpui_platform_linux = { path = "vendor/gpui_platform_linux", default-features = false, features = ["wayland", "x11"] }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25", default-features = false }
@@ -37,6 +35,12 @@ toml_edit = "0.25"
 unicode-normalization = "0.1.26"
 unicode-segmentation = "1"
 url = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform_linux = { path = "vendor/gpui_platform_linux", default-features = false, features = ["wayland", "x11"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform_macos = { version = "0.3.0", default-features = false, features = ["runtime_shaders"] }
 
 [profile.dev]
 debug = 0

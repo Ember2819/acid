@@ -1387,6 +1387,7 @@ impl View {
                     if desk.settings.copy_on_select {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                     }
+                    #[cfg(target_os = "linux")]
                     cx.write_to_primary(ClipboardItem::new_string(text));
                 }
             }

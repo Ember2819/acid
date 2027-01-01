@@ -22,6 +22,9 @@ pub fn stroke(k: &gpui::Keystroke) -> Keystroke {
 
 /// The key whose event is being handled, unless an input method made it up.
 pub fn current() -> Option<PhysicalKey> {
+    #[cfg(target_os = "macos")]
+    return None;
+    #[cfg(target_os = "linux")]
     gpui_platform_linux::current_key().map(|key| PhysicalKey {
         code: key.code,
         keypad: key.keypad,

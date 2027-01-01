@@ -2,6 +2,7 @@
 //! changed and re-reads the file before applying a patch, preserving comments.
 mod store;
 pub(crate) use store::revision;
+#[cfg_attr(target_os = "macos", path = "settings/watch_macos.rs")]
 pub mod watch;
 
 pub use store::{Revision, WriteOutcome, atomic_update, atomic_write};

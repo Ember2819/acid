@@ -27,6 +27,8 @@ use std::process::ExitCode;
 use workspace::Workspace;
 
 fn main() -> Result<ExitCode> {
+    #[cfg(target_os = "macos")]
+    macos_environment();
     match std::env::args_os()
         .nth(1)
         .and_then(|v| v.into_string().ok())
@@ -72,7 +74,34 @@ fn main() -> Result<ExitCode> {
     display::run(opts, instance, None, welcome)
 }
 
+#[cfg(target_os = "macos")]
+fn macos_environment() {
+    use std::{env, path::Path};
+    // Finder launches with a minimal PATH. Include the app's own command and
+    // common user install locations so discovery works before the first shell.
+    let mut paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
+    if let Ok(exe) = env::current_exe()
+        && let Some(bin) = exe.parent()
+    {
+        paths.insert(0, bin.to_owned());
+    }
+    if let Some(home) = env::home_dir() {
+        if env::args_os().len() == 1 && env::current_dir().is_ok_and(|p| p == Path::new("/")) {
+            let _ = env::set_current_dir(&home);
+        }
+        for sub in [".local/bin", ".bun/bin", ".cargo/bin", ".npm-global/bin"] {
+            paths.push(home.join(sub));
+        }
+    }
+    paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(Into::into));
+    if let Ok(path) = env::join_paths(paths) {
+        // SAFETY: startup, before any threads are spawned.
+        unsafe { env::set_var("PATH", path) };
+    }
+}
+
 fn needs_display() -> Result<()> {
+    #[cfg(target_os = "linux")]
     ensure!(
         std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some(),
         "Acid needs a Wayland or X11 display"
@@ -92,6 +121,9 @@ fn doctor() -> Result<ExitCode> {
         env!("CARGO_PKG_VERSION"),
         backend::remote::PROTOCOL
     );
+    #[cfg(target_os = "macos")]
+    let display = "macOS · AppKit";
+    #[cfg(target_os = "linux")]
     let display = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         "Wayland"
     } else if std::env::var_os("DISPLAY").is_some() {
