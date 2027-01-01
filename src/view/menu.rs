@@ -60,21 +60,6 @@ impl ListScroll {
         self.start
     }
 
-    /// Place the indicator in the gutter outside the selection highlight.
-    pub fn draw_thumb(&self, p: &mut Paint, list: Rect, row: f32) {
-        if self.total <= self.rows {
-            return;
-        }
-        let below = self.total - self.rows - self.start;
-        let track = Rect::new(
-            list.x,
-            list.y + 3.,
-            list.w,
-            (self.rows as f32 * row - 6.).min(list.h - 6.),
-        );
-        p.scroll_thumb(track, self.start as f32 * row, below as f32 * row);
-    }
-
     pub fn scroll(&mut self, choice: &mut usize, delta: f32) {
         self.pixels += delta;
         let steps = (self.pixels / 28.) as isize;
@@ -988,7 +973,6 @@ impl View {
                             self.hit(edit, key_pad.intersect(rows));
                         }
                     }
-                    self.menu_scroll.draw_thumb(p, rows, ROW);
                 });
             }
         }

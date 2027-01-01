@@ -802,7 +802,6 @@ impl View {
                         self.hit(Target::MenuItem(i), b);
                     }
                     let list = Rect::new(r.x, r.y + head, r.w, r.h - head - GUTTER);
-                    self.menu_scroll.draw_thumb(p, list, line_h);
                 });
             }
         }

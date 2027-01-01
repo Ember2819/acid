@@ -613,7 +613,6 @@ impl View {
                 p.note(Rect { w, ..sub }, entry.scope.label(), t.dim(active));
             }
         }
-        self.menu_scroll.draw_thumb(p, list, row);
         let entry = rows[self.choice];
         p.clip(details, |p| {
             self.inventory_detail(p, details.inset(INSET), entry)

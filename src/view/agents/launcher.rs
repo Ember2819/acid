@@ -202,7 +202,6 @@ impl View {
                 p.body(text, provider.label(), t.foreground);
             }
         }
-        self.menu_scroll.draw_thumb(p, r, AGENT_ROW);
     }
 
     /// Both lists of the builder keep their place while the team grows.

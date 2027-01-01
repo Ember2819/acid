@@ -342,7 +342,6 @@ impl View {
                     hits.push((Target::Option(i), a.intersect(list)));
                 }
             }
-            picker.scroll.draw_thumb(p, list, ROW);
         });
         self.hit(Target::CloseOptions, self.size);
         self.hit(Target::Menu, r);

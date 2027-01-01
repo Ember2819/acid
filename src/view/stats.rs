@@ -354,10 +354,6 @@ impl View {
             text.w = track.x - 16. - text.x;
             p.body(text, &share.name, t.text());
         }
-        if count > rows {
-            let track = Rect::new(list.x, list.y, list.w - 2., rows as f32 * ROW);
-            p.scroll_thumb(track, first as f32 * ROW, (last - first) as f32 * ROW);
-        }
         if foot > 0. {
             let area = Rect::new(r.x, r.bottom() - foot, r.w, foot);
             draw_limits(area, &limits, page.now, p);

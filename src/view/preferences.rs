@@ -552,7 +552,6 @@ impl View {
             }
             if max_offset > 0. {
                 p.scroll_edges(content, t.panel(), offset, max_offset - offset);
-                p.scroll_thumb(content, offset, max_offset - offset);
             }
         });
         let bottom = r.bottom() - footer;

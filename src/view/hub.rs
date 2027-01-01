@@ -922,7 +922,6 @@ impl View {
                 p.note(Rect { w, ..detail }, &item.detail, t.dim(here));
             }
         }
-        self.menu_scroll.draw_thumb(p, list, ROW);
         let bottom = r.bottom() - FIELD;
         p.rule(r.x + 1., bottom, r.w - 2.);
         let foot = line(bottom, FIELD);
