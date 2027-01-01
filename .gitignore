@@ -2,3 +2,11 @@
 /vendor/*/Cargo.lock
 /vendor/*/target
 **/__pycache__/
+
+# Local configuration, environment files and test captures
+.env
+.env.*
+!.env.example
+/.idea/
+/.vscode/
+*.log

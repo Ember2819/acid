@@ -8,10 +8,10 @@ Acid already provides live split terminals, detached sessions, program status, a
 
 | Workflow | Rex | Acid |
 | --- | --- | --- |
-| Find blocked work | [Activity by urgency or session on Mac](https://www.superlogical.com/rex/docs/reference/mac-actions#action-client-sidebar-activity-by-priority) | The [inbox](guide.md#activity-across-projects) combines named local and remote sessions. Filter by project, task or status and open the pane. |
-| Recover a project | [Session restore](https://www.superlogical.com/rex/docs/features/session-restore) and [program resume rules](https://www.superlogical.com/rex/docs/customize/resume-rules) | [Checkpoints](guide.md#recover-after-a-restart) restore directories, splits, teams and managed conversation IDs on next launch. Shells and interactive CLIs start fresh. |
-| Use several machines | [Several connected servers](https://www.superlogical.com/rex/docs/what-is-rex) | [Machines](guide.md#lan-and-tailnet-machines) discovers personal Acid servers over Tailscale. Pair once for direct access or enter an SSH host manually. Sessions open in their own windows. |
-| Automate work | [Lua events](https://www.superlogical.com/rex/docs/automate/lua-events), [interactive actions](https://www.superlogical.com/rex/docs/customize/custom-ui) and [API discovery](https://www.superlogical.com/rex/docs/automate/server-api) | [Event rules](guide.md#event-rules) invoke local programs with pane and session details. The CLI supports JSON and wait commands. The window protocol is internal. |
+| Find blocked work | [Activity by urgency or session on Mac](https://www.superlogical.com/rex/docs/reference/mac-actions#action-client-sidebar-activity-by-priority) | The [inbox](agents.md#activity-across-projects) combines named local and remote sessions. Filter by project, task or status and open the pane. |
+| Recover a project | [Session restore](https://www.superlogical.com/rex/docs/features/session-restore) and [program resume rules](https://www.superlogical.com/rex/docs/customize/resume-rules) | [Checkpoints](sessions.md#recover-after-a-restart) restore directories, splits, teams and managed conversation IDs on next launch. Shells and interactive CLIs start fresh. |
+| Use several machines | [Several connected servers](https://www.superlogical.com/rex/docs/what-is-rex) | [Machines](sessions.md#lan-and-tailnet-machines) discovers personal Acid servers over Tailscale. Pair once for direct access or enter an SSH host manually. Sessions open in their own windows. |
+| Automate work | [Lua events](https://www.superlogical.com/rex/docs/automate/lua-events), [interactive actions](https://www.superlogical.com/rex/docs/customize/custom-ui) and [API discovery](https://www.superlogical.com/rex/docs/automate/server-api) | [Event rules](cli.md#event-rules) invoke local programs with pane and session details. The CLI supports JSON and wait commands. Use [desktop controls](cli.md#desktop-controls) for local windows. |
 
 Rex restores supported programs individually. Its docs describe Claude Code resuming with a hook and trust rule. Support varies by CLI. A restored conversation and a still-running shell have different guarantees.
 
@@ -23,4 +23,4 @@ Rex restores supported programs individually. Its docs describe Claude Code resu
 
 ## Worker isolation
 
-Acid offers [one Git worktree per worker](guide.md#isolate-and-review-worker-changes) with a report, diff and confirmation before applying changes. The usage dashboard still measures the whole host. Per-task costs would require a reliable link between provider response IDs and assignments.
+Acid offers [one Git worktree per worker](agents.md#isolate-and-review-worker-changes) with a report, diff and confirmation before applying changes. The usage dashboard still measures the whole host. Per-task costs would require a reliable link between provider response IDs and assignments.

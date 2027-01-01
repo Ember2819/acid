@@ -21,7 +21,7 @@ All measurements are logical pixels. Snap icon bounds to the display scale after
 | --- | --- |
 | Labels and supporting text | Inter 13, with 12 for paths, ages and shortcuts. Use medium weight for selection and headings. |
 | Icon and label | A 16 square on the text line’s center, then 8 of space. Measure the session text before placing its chevron. |
-| Lists | A 4 gutter and 14 text inset. Use 28 for commands, 36 for agent choices and 52 for two-line inbox entries. |
+| Lists | A 4 gutter and 14 text inset. Keep scrollbars off popup lists. Use 28 for commands, 36 for agent choices and 52 for two-line inbox entries. |
 | Surfaces | A single edge around the panel, flat selection inside it. Round controls by 6, panels by 10. |
 | Primary action | One filled button for the default action. Keep cancel and back quiet. Name destructive actions explicitly. |
 

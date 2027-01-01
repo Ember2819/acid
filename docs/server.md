@@ -61,7 +61,7 @@ The desktop refreshes automatically. Choose **Connect** or use `acid --host ts:s
 - **Expired installation link** — copy a fresh command. Keep the source machine online and sharing until the download finishes.
 - **No network access to GitHub** — copy the correct archive and `SHA256SUMS` from a trusted release. Verify the archive in a clean directory with `sha256sum --ignore-missing -c SHA256SUMS`, then extract with `tar -xzf acid-server-linux-x86_64.tar.gz` (use `aarch64` for ARM64) and run `sh install.sh`.
 - **Protocol mismatch** — update both machines. Existing session processes keep their old executable. Finish work in those sessions before ending them and opening new ones.
-- **LAN without Tailscale** — the [optional SSH transport](guide.md#separate-server-and-ssh) remains available.
+- **LAN without Tailscale** — the [optional SSH transport](sessions.md#separate-server-and-ssh) remains available.
 
 ## Update or remove
 

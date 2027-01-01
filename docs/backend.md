@@ -10,6 +10,12 @@ The desktop can embed a session or connect to a separate process. Both paths use
 | Layout files, project paths, agent log readers and token cache | [Session host](../crates/backend/src/session/far.rs) |
 | Fonts, key bindings and preferences | Desktop. It sends terminal settings such as scrollback capacity and cursor style to the host. |
 
+## Session and desktop commands
+
+The [session host](../crates/backend/src/session/control.rs) handles `acid team` on the machine running the terminals. CLI and MCP requests use the same mailbox. Dispatch resolves names and checks capacity before changing any task or waking a reader. This runs in the session event loop, so another sender cannot fill an inbox between the check and the write.
+
+The [desktop listener](../src/control/server.rs) handles `acid ctl` separately. The desktop sets `ACID_UI_SOCKET` in local shells and checks the connecting user. The host socket stays in `MULTI_TERM_SOCKET` for compatibility. An attached desktop does not publish a UI socket for the remote session.
+
 ## Where to run
 
 | Launch | Session owner | Reconnect |
@@ -47,7 +53,7 @@ The [inbox](../src/view/hub.rs) uses [control queries](../crates/backend/src/hub
 
 The [session monitor](../crates/backend/src/session/automation.rs) dispatches status transitions to user-defined programs on a bounded queue. [Recovery](../crates/backend/src/session/recovery.rs) periodically writes changed metadata to a private file using an atomic rename. The next launch can restore that layout and resume managed CLI conversations. A live connection always wins over a checkpoint.
 
-The [task runner](../crates/backend/src/agents/workflow.rs) owns the worker futures and one shared call budget per submission. A private retry record stores the validated plan, completed reports, worker tree IDs, delivered handoffs and pending peer requests. The remote UI receives the team board without the retry record. A restored plan stays paused. [Project notes](../crates/backend/src/agents/project.rs) live separately on the host and are loaded by canonical directory. Protocol 8 carries the board, shared team updates and worker startup settings. Every member owns a real PTY. [Team coordination](../crates/backend/src/agents/collaboration.rs) runs in the session event loop so concurrent claims are checked and recorded in one step. Updates and claims are published in the remote state and cleared before writing a checkpoint. The separate batch runner never appends output to a member’s terminal. Use matching client and server builds.
+The [task runner](../crates/backend/src/agents/workflow.rs) owns the worker futures and one shared call budget per submission. A private retry record stores the validated plan, completed reports, worker tree IDs, delivered handoffs and pending peer requests. The remote UI receives the team board without the retry record. A restored plan stays paused. [Project notes](../crates/backend/src/agents/project.rs) live separately on the host and are loaded by canonical directory. Protocol 9 carries the board, shared team updates and worker startup settings. Every member owns a real PTY. [Team coordination](../crates/backend/src/agents/collaboration.rs) runs in the session event loop so concurrent claims are checked and recorded in one step. Updates and claims are published in the remote state and cleared before writing a checkpoint. The separate batch runner never appends output to a member’s terminal. Use matching client and server builds.
 
 The [agent inventory](../crates/backend/src/inventory.rs) runs on demand off the session event loop. The client sends a pane ID and provider. The host resolves the directory from the live pane, scans the checkout and user settings, and returns display metadata. A Codex toggle must still match an eligible entry and the observed file revision when the host applies it. User settings are updated atomically. Session snapshots and recovery files omit the inventory.
 

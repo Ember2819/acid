@@ -6,6 +6,7 @@ Include the affected release or commit, operating system, transport, expected bo
 
 ## Trust boundaries
 
+- A local desktop exposes `acid ctl` to the same Linux user over a private Unix socket. Clients can inspect panes and drive the UI, including terminal input. Do not share the socket, its directory or the account with untrusted processes. The team MCP tools do not expose desktop controls.
 - A paired desktop can drive shells and read terminal output as the server account. Only approve your trusted installations after comparing codes. Interactive agents run with their own CLI permissions. Inspect changes before applying them.
 - Tailnet discovery uses the local Tailscale daemon. Incoming sessions require a known peer owned by the same Tailscale user and an approved installation key. The listener binds to the Tailscale IPv4 address on `tailscale0`. See [backend design](docs/backend.md).
 - Enable `--auto-approve` only in trusted projects. Codex workers can load project configuration that runs code as the session user, even before the first prompt. This option covers their assigned folders for the current team and leaves sandbox and command policies unchanged.
