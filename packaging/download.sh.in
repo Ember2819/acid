@@ -15,7 +15,7 @@ install_acid() (
                 exit 1
             fi
             arch=aarch64; digest='@AARCH64@' ;;
-        *) echo "Acid supports Linux. Choose an archive for your machine." >&2; exit 1 ;;
+        *) echo "This installer supports Linux. For Apple silicon, download Acid-macOS-arm64.zip from the release." >&2; exit 1 ;;
     esac
     usage="Usage: sh install-$kind.sh"
     if [ "$kind" = server ]; then usage="$usage [--no-enable]"; fi

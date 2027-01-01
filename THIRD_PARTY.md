@@ -13,4 +13,4 @@ The [MIT license](LICENSE) covers Acid’s original code. Included dependencies 
 
 The Wayland test protocol definitions retain the notices in [input-method](tests/wayland/input-method-unstable-v2.xml) and [virtual-pointer](tests/wayland/wlr-virtual-pointer-unstable-v1.xml).
 
-[Cargo.lock](Cargo.lock) records the dependency versions. Each Linux archive includes licenses from the corresponding dependency tree in `THIRD_PARTY_LICENSES.txt` and Rust runtime notices in `RUST-LICENSES.html`. The [packager](bin/package-servers) collects them for each target, including [supplemental notices](assets/licenses) for desktop crates without a packaged license file.
+[Cargo.lock](Cargo.lock) records the dependency versions. Each Linux archive and the Mac app’s Resources folder include licenses from the corresponding dependency tree in `THIRD_PARTY_LICENSES.txt` and Rust runtime notices in `RUST-LICENSES.html`. The [packager](bin/package_notices.py) collects them for each target, including [supplemental notices](assets/licenses) for desktop crates without a packaged license file.

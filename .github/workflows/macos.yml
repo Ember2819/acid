@@ -2,6 +2,11 @@ name: Build Acid for macOS
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_ref:
+        required: true
+        type: string
   push:
     branches: [macos-build]
 
@@ -15,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
       - name: Set up Rust
         run: |
@@ -28,14 +34,11 @@ jobs:
             ~/.cargo/registry/index
             target/release
           key: macos-${{ runner.arch }}-1.100.0-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            macos-${{ runner.arch }}-1.100.0-
       - name: Build and verify the application bundle
         id: package
         run: bin/package-macos
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Acid-macOS-${{ runner.arch }}
-          path: target/dist/Acid-macOS-*.zip
-          if-no-files-found: error
       - name: Exercise the packaged app and server
         timeout-minutes: 3
         run: tests/macos.sh target/dist/Acid-macOS-*.zip
@@ -51,3 +54,8 @@ jobs:
             a_window_shows_and_changes_a_session_in_another_process \
             agent_launches_are_explicit_and_bounded \
             command_shortcuts_follow_user_overrides standard_table_matches_shortcut
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Acid-macOS-${{ runner.arch }}
+          path: target/dist/Acid-macOS-*.zip
+          if-no-files-found: error

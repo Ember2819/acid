@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0](https://github.com/Ember2819/acid/releases/tag/v0.3.0) · 2027-01-01
+
+- Acid now runs on Apple silicon Macs with macOS 14 or later. The app includes the CLI and session server, native menus, Command shortcuts and Dock support. This first Mac build is ad hoc signed and unnotarized.
+- Linux and macOS now run SSH activity checks, Tailscale discovery and automation hooks without requiring GNU `timeout`.
+- Protocol 9 is unchanged. Existing 0.2.x servers remain compatible.
+
 ## [0.2.1](https://github.com/Ember2819/acid/releases/tag/v0.2.1) · 2026-12-31
 
 - The new Melt logo appears in the desktop launcher, onboarding, command palette and agent launcher. Inside Acid, the mark follows your theme.

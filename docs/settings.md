@@ -38,7 +38,7 @@ f1 = "passthrough"   # Let the running program handle F1
 
 ## Shell integration
 
-For optional prompt navigation, source the matching file at the end of your shell startup file. Installation leaves your shell configuration alone.
+For optional prompt navigation, source the matching file at the end of your shell startup file. Installation leaves your shell configuration alone. On macOS, replace `$HOME/.local/share/acid` in these examples with `/Applications/Acid.app/Contents/Resources`.
 
 ```sh
 # Bash, in ~/.bashrc

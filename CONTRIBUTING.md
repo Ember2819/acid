@@ -4,7 +4,7 @@ For a bug, include a short reproduction and your Acid version. For a feature, ex
 
 ## Run locally
 
-Use Linux, stable Rust and the [desktop dependencies](.github/workflows/ci.yml). An ephemeral session keeps the development build separate from your regular workspace.
+On macOS, see the [Mac build and smoke test](docs/macos.md#build-locally). On Linux, use stable Rust and the [desktop dependencies](.github/workflows/ci.yml). An ephemeral session keeps the development build separate from your regular workspace.
 
 ```sh
 cargo run --locked -p acid -- --ephemeral -t 3 -o

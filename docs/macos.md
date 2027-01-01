@@ -1,12 +1,12 @@
 # Acid for macOS
 
-This preview targets Apple silicon running macOS 14 or later.
+Acid requires an Apple silicon Mac running macOS 14 or later.
 
 ## Install
 
-Download **Acid-macOS-ARM64** from a successful [macOS build](https://github.com/Ember2819/acid/actions/workflows/macos.yml?query=branch%3Amacos-build). Extract the downloaded archive and the ZIP inside it. Drag **Acid.app** to **Applications** and open it.
+[Download the latest Mac ZIP](https://github.com/Ember2819/acid/releases/latest/download/Acid-macOS-arm64.zip). Unzip it, drag **Acid.app** to **Applications** and open it.
 
-The preview is ad hoc signed. It has no Developer ID signature or Apple notarization, so Gatekeeper may block it.
+The Mac build is ad hoc signed. It has no Developer ID signature or Apple notarization, so macOS may block it. See [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
 
 The app includes the CLI and session server. To use them in Terminal, add this line to `~/.zshrc` and start a new shell.
 
@@ -34,7 +34,7 @@ For a Linux remote, install the matching Linux server on that machine before con
 
 ## Build locally
 
-With Xcode Command Line Tools and Rust 1.100 installed, run these commands from the repository root.
+With Xcode Command Line Tools, Python 3 and Rust 1.100 installed, run these commands from the repository root.
 
 ```sh
 bin/package-macos

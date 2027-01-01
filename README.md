@@ -2,7 +2,7 @@
 
 # Acid
 
-A native terminal for coding agents. Give each worker a Git worktree, follow the conversation across terminals, and review each patch before applying it.
+A native terminal for coding agents on Linux and macOS. Give each worker a Git worktree, follow the conversation across terminals, and review each patch before applying it.
 
 [Website](https://olenthompson.me/acid/) · [Guide](docs/guide.md) · [Agent teams](docs/agents.md) · [CLI](docs/cli.md) · [Servers](docs/server.md) · [Releases](https://github.com/Ember2819/acid/releases)
 
@@ -10,12 +10,12 @@ A native terminal for coding agents. Give each worker a Git worktree, follow the
 
 ## Install
 
-[macOS preview](docs/macos.md) for Apple silicon on macOS 14 or later.
+**macOS 14+ · Apple silicon** — [Download Acid for Mac](https://github.com/Ember2819/acid/releases/latest/download/Acid-macOS-arm64.zip), unzip it and drag **Acid.app** to **Applications**. This build is ad hoc signed and unnotarized. See the [Mac guide](docs/macos.md) for first launch, shortcuts and CLI setup.
 
-On x86-64 Linux with glibc 2.39+, Wayland or X11, and Vulkan, use the [desktop release](https://github.com/Ember2819/acid/releases/latest). With GitHub CLI signed in, run
+**Linux · x86-64** — Requires glibc 2.39+, Vulkan and Wayland or X11. Use the [desktop archive](https://github.com/Ember2819/acid/releases/latest/download/acid-desktop-linux-x86_64.tar.gz) or run
 
 ```sh
-gh release download -R Ember2819/acid -p install-desktop.sh -O - | sh
+curl -fsSL https://github.com/Ember2819/acid/releases/latest/download/install-desktop.sh | sh
 ~/.local/bin/acid
 ```
 

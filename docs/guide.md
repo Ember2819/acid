@@ -55,6 +55,10 @@ If a crashed editor leaves the shell in an unusual input mode, use **F1 → Rese
 
 ## Build and install
 
+On Apple silicon, follow the [macOS guide](macos.md) for the app download, Command shortcuts, CLI setup and source build.
+
+### Linux
+
 For a packaged x86-64 desktop with glibc 2.39 or newer, follow the [quick start](../README.md#install). On Debian or Ubuntu, install `libxcb1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libfontconfig1` and a Vulkan driver. To install offline, extract the [desktop archive](https://github.com/Ember2819/acid/releases/latest) in an empty directory and run `sh install.sh`. The installer checks the executable before replacing an existing copy. Set `PREFIX` to an absolute directory to change the destination.
 
 For a source build, install stable Rust, a C toolchain, Make and pkg-config. The [CI workflow](../.github/workflows/ci.yml) lists Ubuntu libraries. A graphical session needs Wayland or X11, XKB, fontconfig and Vulkan.

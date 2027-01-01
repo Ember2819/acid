@@ -13,6 +13,8 @@ trap cleanup EXIT
 ditto -x -k "$1" "$work"
 app="$work/Acid.app"
 codesign --verify --deep --strict "$app"
+test -s "$app/Contents/Resources/THIRD_PARTY_LICENSES.txt"
+test -s "$app/Contents/Resources/RUST-LICENSES.html"
 bin="$app/Contents/MacOS"
 for program in "$bin/acid" "$bin/acid-server"; do
     lipo "$program" -verify_arch "$(uname -m)"
