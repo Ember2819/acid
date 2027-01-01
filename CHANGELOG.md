@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.1](https://github.com/Ember2819/acid/releases/tag/v0.6.1) · 2027-01-01
+
+- **Review** — Acid checks other local workers for overlapping paths in parallel. Switching between unified and split views keeps the current change in view. Long task descriptions and large patches take less work to draw.
+- **Tasks** — Running a slash command with Ctrl+Enter leaves a pending plan unapproved. Invalid arguments to `/hire`, `/next` and `/discard` produce an error before work starts.
+- **Projects** — An explicit folder path takes priority over partial matches. Unavailable folders can be unpinned, and Acid preserves the workspace checkpoint if the project list is unreadable on quit.
+- **Documentation** — Search the new [Acid Docs](https://olenthompson.me/acid/docs/) for setup, keyboard shortcuts, patch review and troubleshooting.
+- **Compatibility** — Protocol 10 is unchanged. Existing 0.6.0 servers remain compatible.
+
 ## [0.6.0](https://github.com/Ember2819/acid/releases/tag/v0.6.0) · 2027-01-01
 
 This release combines the 0.4, 0.5 and 0.6 milestones.
