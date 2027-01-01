@@ -770,6 +770,11 @@ fn reconcile(mut layout: Layout, ids: Vec<Id>) -> Option<Layout> {
 }
 
 fn host() -> String {
-    let name = std::fs::read_to_string("/proc/sys/kernel/hostname");
-    name.map(|name| name.trim().to_owned()).unwrap_or_default()
+    let mut name = [0u8; 256];
+    // SAFETY: the output buffer is writable for its advertised size.
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+        return String::new();
+    }
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    String::from_utf8_lossy(&name[..end]).trim().to_owned()
 }

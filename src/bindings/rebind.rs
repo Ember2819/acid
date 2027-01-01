@@ -19,7 +19,7 @@ pub struct Shortcut(Keystroke);
 impl Shortcut {
     /// Take a key press from GPUI, or explain why it cannot be a shortcut.
     pub fn capture(pressed: &Keystroke) -> Result<Self> {
-        keystroke(&pressed.unparse(OperatingSystem::Linux)).map(Self)
+        keystroke(&pressed.unparse(OS)).map(Self)
     }
 
     /// The form keys.toml uses, such as `ctrl-shift-t`.
@@ -35,7 +35,7 @@ impl Shortcut {
 
 impl fmt::Display for Shortcut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0.unparse(OperatingSystem::Linux))
+        f.write_str(&self.0.unparse(OS))
     }
 }
 
@@ -266,8 +266,7 @@ fn name(target: Binding) -> Result<String> {
 
 fn standard_keys(target: Binding) -> Vec<Shortcut> {
     let tabs = (1..=9).map(|n| (format!("alt-{n}"), Binding::Tab(n)));
-    STANDARD
-        .iter()
+    defaults()
         .map(|(spec, action)| (spec.to_string(), Binding::Action(*action)))
         .chain(tabs)
         .filter(|(_, binding)| *binding == target)

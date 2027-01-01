@@ -16,6 +16,7 @@ pub mod keys;
 pub mod launch;
 pub mod layout;
 pub mod paste;
+mod process;
 pub mod prompts;
 pub mod remote;
 pub mod resources;

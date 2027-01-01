@@ -140,3 +140,21 @@ pub(super) fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
     }
     Ok(pid as u32)
 }
+
+#[test]
+fn darwin_listener_lifetime() {
+    let scope = format!("test.{}.", std::process::id());
+    let name = format!("{scope}日本語/studio");
+    let first = bind_socket(&name).unwrap();
+    assert!(matches!(bind_socket(&name), Err(e) if e.kind() == io::ErrorKind::AddrInUse));
+    assert_eq!(sessions_in(&scope).unwrap(), ["日本語/studio"]);
+    let stream = connect(name.as_bytes()).unwrap();
+    let (accepted, _) = first.accept().unwrap();
+    assert_eq!(peer_pid(&stream).unwrap(), std::process::id());
+    assert!(same_user(&accepted));
+    drop(first);
+    assert!(sessions_in(&scope).unwrap().is_empty());
+    // A crash can leave an unowned socket on disk.
+    drop(UnixListener::bind(path(&name).unwrap()).unwrap());
+    drop(bind_socket(&name).unwrap());
+}

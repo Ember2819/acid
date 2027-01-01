@@ -10,13 +10,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    env, fs,
-    io::Read,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{collections::BTreeMap, env, fs, process::Command, time::Duration};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Board {
@@ -218,13 +212,10 @@ pub fn discover() -> Directory {
 fn ssh(host: &str, interactive: bool) -> Result<Command> {
     validate(host)?;
     ensure!(!host.starts_with("ts:"), "Use Pair for a tailnet server");
-    let mut cmd = if interactive {
-        Command::new(env::var_os(crate::remote::link::SSH).unwrap_or_else(|| "ssh".into()))
-    } else {
-        let mut c = Command::new("/usr/bin/timeout");
-        c.args(["-k", "1", "8"])
-            .arg(env::var_os(crate::remote::link::SSH).unwrap_or_else(|| "ssh".into()));
-        c.args([
+    let mut cmd =
+        Command::new(env::var_os(crate::remote::link::SSH).unwrap_or_else(|| "ssh".into()));
+    if !interactive {
+        cmd.args([
             "-o",
             "BatchMode=yes",
             "-o",
@@ -232,8 +223,7 @@ fn ssh(host: &str, interactive: bool) -> Result<Command> {
             "-o",
             "StrictHostKeyChecking=yes",
         ]);
-        c
-    };
+    }
     cmd.args(["-T", "-o", "ClearAllForwardings=yes", "--", host]);
     Ok(cmd)
 }
@@ -253,34 +243,15 @@ pub fn remote(host: &str) -> Result<Board> {
 fn ssh_activity(host: &str) -> Result<Board> {
     let mut c = ssh(host, false)?;
     c.arg(r#"exec sh -c 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; export PATH; for own in acid-server acid multi-term-server multi-term; do command -v "$own" >/dev/null && exec "$own" activity --server; done; echo "Run acid machines setup first" >&2; exit 127'"#);
-    let mut child = c
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut errors = child.stderr.take().unwrap();
-    let log = std::thread::spawn(move || {
-        let mut bytes = vec![];
-        let _ = (&mut errors).take(8192).read_to_end(&mut bytes);
-        bytes
-    });
-    let mut bytes = vec![];
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .take(8 << 20)
-        .read_to_end(&mut bytes)?;
-    let status = child.wait()?;
-    let errors = log.join().unwrap_or_default();
-    let message = String::from_utf8_lossy(&errors);
+    let result = crate::process::run(c, 8, true)?;
+    let message = String::from_utf8_lossy(&result.stderr);
     ensure!(
-        status.success(),
+        result.status.success(),
         "{}",
         message.lines().last().unwrap_or("SSH timed out")
     );
-    let board: Board =
-        serde_json::from_slice(&bytes).context("Update the server with acid machines setup")?;
+    let board: Board = serde_json::from_slice(&result.stdout)
+        .context("Update the server with acid machines setup")?;
     Ok(board)
 }
 

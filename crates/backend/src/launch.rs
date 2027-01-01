@@ -896,22 +896,7 @@ mod tests {
         format!("acid-test-{}-{n}", std::process::id())
     }
 
-    fn options(name: &str) -> Options {
-        Options {
-            host: None,
-            resume: false,
-            focus: None,
-            name: name.into(),
-            directory: "/tmp".into(),
-            count: 1,
-            layout: None,
-            overview: false,
-            ephemeral: false,
-            hold: false,
-            command: vec![],
-            agent: None,
-        }
-    }
+    use super::argument_tests::options;
 
     fn own(scope: &str, name: &str) -> UnixListener {
         match acquire_in(scope, &options(name), WAIT).unwrap() {
@@ -1382,6 +1367,29 @@ line
             drop(socket);
             assert!(matches!(launch.join().unwrap(), Instance::Owner(_)));
         });
+    }
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+    const SHORT: Duration = Duration::from_millis(50);
+
+    pub(super) fn options(name: &str) -> Options {
+        Options {
+            host: None,
+            resume: false,
+            focus: None,
+            name: name.into(),
+            directory: "/tmp".into(),
+            count: 1,
+            layout: None,
+            overview: false,
+            ephemeral: false,
+            hold: false,
+            command: vec![],
+            agent: None,
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     time::{Instant, SystemTime},
 };
 
@@ -124,9 +124,8 @@ struct Change {
 }
 impl Change {
     fn execute(self) -> Result<()> {
-        let mut cmd = Command::new("/usr/bin/timeout");
-        cmd.args(["--kill-after=3", "60"])
-            .args(&self.run)
+        let mut cmd = Command::new(&self.run[0]);
+        cmd.args(&self.run[1..])
             .current_dir(&self.cwd)
             .env("MULTI_TERM_EVENT", self.event.key())
             .env("MULTI_TERM_SESSION", &self.session)
@@ -134,14 +133,13 @@ impl Change {
             .env(
                 "MULTI_TERM_EXIT_CODE",
                 self.status.map(|s| s.to_string()).unwrap_or_default(),
-            )
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            );
         if let Some(address) = crate::control::address() {
             cmd.env(crate::control::SOCKET, address);
         }
-        let status = cmd.status().context("Could not launch automation")?;
+        let status = crate::process::run(cmd, 60, false)
+            .context("Could not launch automation")?
+            .status;
         ensure!(
             status.success(),
             "{} hook failed ({status})",

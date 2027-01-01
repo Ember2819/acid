@@ -94,6 +94,8 @@ fn macos_environment() {
         }
     }
     paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(Into::into));
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|p| !p.as_os_str().is_empty() && seen.insert(p.clone()));
     if let Ok(path) = env::join_paths(paths) {
         // SAFETY: startup, before any threads are spawned.
         unsafe { env::set_var("PATH", path) };

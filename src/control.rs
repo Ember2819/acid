@@ -482,7 +482,12 @@ pub fn sessions() -> Result<Vec<(PathBuf, Identity)>> {
                     .downcast_ref::<std::io::Error>()
                     .is_some_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused);
                 let pid = path.file_stem().and_then(|stem| stem.to_str());
-                if refused && pid.is_some_and(|pid| !Path::new("/proc").join(pid).exists()) {
+                if refused && let Some(pid) = pid.and_then(|s| s.parse::<i32>().ok())
+                    && pid > 0
+                    // SAFETY: signal 0 checks existence without sending a signal.
+                    && unsafe { libc::kill(pid, 0) } < 0
+                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                {
                     let _ = fs::remove_file(&path);
                 }
             }

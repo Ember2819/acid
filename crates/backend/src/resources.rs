@@ -54,8 +54,16 @@ fn available_descriptors(required: u64) -> u64 {
     }
     #[allow(clippy::unnecessary_cast, reason = "rlim_t can also be u32 on Linux")]
     let limit = limits.rlim_cur as u64;
-    let dir = "/proc/self/fd";
-    let count = fs::metadata(dir).map(|m| m.len()).unwrap_or(0);
+    let dir = if cfg!(target_os = "macos") {
+        "/dev/fd"
+    } else {
+        "/proc/self/fd"
+    };
+    let count = if cfg!(target_os = "linux") {
+        fs::metadata(dir).map(|m| m.len()).unwrap_or(0)
+    } else {
+        0
+    };
     if count > 0 && count <= limit.saturating_sub(required) {
         return limit - count;
     }

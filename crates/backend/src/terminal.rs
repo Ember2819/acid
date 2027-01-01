@@ -1,11 +1,11 @@
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::{exe_id, has_jobs, process_directory, process_name, stat_fields};
 use std::{
     cell::RefCell,
-    ffi::OsStr,
-    fs::{self, File},
-    os::{
-        fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::MetadataExt},
-    },
+    fs::File,
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
     process::ExitStatus,
     sync::{
@@ -13,6 +13,12 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
+};
+#[cfg(target_os = "linux")]
+use std::{
+    ffi::OsStr,
+    fs,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
 };
 
 use alacritty_terminal::{
@@ -544,6 +550,16 @@ impl Terminal {
         let shell = command
             .split_first()
             .map(|(bin, args)| tty::Shell::new(bin.clone(), args.to_vec()));
+        // Keep the shell as the PTY leader. An intervening login process
+        // would make a fresh shell look busy to the agent launcher.
+        #[cfg(target_os = "macos")]
+        let shell = shell.or_else(|| {
+            let login = std::env::var("SHELL")
+                .ok()
+                .filter(|s| s.starts_with('/'))
+                .unwrap_or_else(|| "/bin/zsh".into());
+            Some(tty::Shell::new(login, vec!["-l".into()]))
+        });
         use crate::control;
         let options = tty::Options {
             working_directory: Some(terminal.cwd.clone()),
@@ -926,11 +942,8 @@ impl Terminal {
         }
         self.foreground_job = pid != self.pid;
         let old = (&self.process, &self.cwd);
-        let path = PathBuf::from(format!("/proc/{pid}"));
-        let process = fs::read_to_string(path.join("comm"))
-            .map(|s| clean_label(s.trim()))
-            .unwrap_or_else(|_| self.process.clone());
-        let cwd = process_directory(&path).unwrap_or_else(|| self.cwd.clone());
+        let process = process_name(pid).unwrap_or_else(|| self.process.clone());
+        let cwd = process_directory(pid).unwrap_or_else(|| self.cwd.clone());
         let changed = activity_changed || foreground_changed || old != (&process, &cwd);
         if !process.is_empty() {
             self.process = process;
@@ -954,11 +967,11 @@ impl Terminal {
             return (self.cwd.clone(), None);
         }
         let pid = self.foreground();
-        let shell = process_directory(Path::new(&format!("/proc/{}", self.pid)));
+        let shell = process_directory(self.pid);
         let current = if pid == self.pid {
             shell.clone()
         } else {
-            process_directory(Path::new(&format!("/proc/{pid}")))
+            process_directory(pid)
         };
         (
             current
@@ -1315,11 +1328,19 @@ impl Terminal {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn process_name(pid: u32) -> Option<String> {
+    fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|s| clean_label(s.trim()))
+}
+
 /// Linux appends " (deleted)" to the path of an unlinked directory, even
 /// after a build recreates it. Only strip that annotation on an unlinked
 /// inode. A real directory may have the suffix, or both names may exist.
-fn process_directory(process: &Path) -> Option<PathBuf> {
-    let cwd = process.join("cwd");
+#[cfg(target_os = "linux")]
+fn process_directory(pid: u32) -> Option<PathBuf> {
+    let cwd = PathBuf::from(format!("/proc/{pid}/cwd"));
     let dir = fs::read_link(&cwd).ok()?;
     if let Some(name) = dir.as_os_str().as_bytes().strip_suffix(b" (deleted)")
         && fs::metadata(cwd).is_ok_and(|info| info.nlink() == 0)
@@ -1330,6 +1351,7 @@ fn process_directory(process: &Path) -> Option<PathBuf> {
 }
 
 /// (state, process group, session) of a process.
+#[cfg(target_os = "linux")]
 fn stat_fields(pid: u32) -> Option<(char, u32, u32)> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The name may contain spaces and parentheses.
@@ -1342,6 +1364,7 @@ fn stat_fields(pid: u32) -> Option<(char, u32, u32)> {
 /// Whether a shell's session has background or suspended jobs. Interactive
 /// shells give each job its own process group. Helpers in the shell's own group,
 /// such as prompt workers, don't count.
+#[cfg(target_os = "linux")]
 fn has_jobs(shell: u32) -> bool {
     fs::read_dir("/proc").is_ok_and(|processes| {
         processes
@@ -1355,6 +1378,7 @@ fn has_jobs(shell: u32) -> bool {
 }
 
 /// Identifies the running program, even if its file has since been replaced.
+#[cfg(target_os = "linux")]
 fn exe_id(pid: u32) -> Option<(u64, u64)> {
     let file = fs::metadata(format!("/proc/{pid}/exe")).ok()?;
     Some((file.dev(), file.ino()))
@@ -1428,6 +1452,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn distinguish_deleted_worktrees_from_literal_directory_names() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1444,9 +1469,7 @@ mod tests {
         };
         let mut first = start(&build);
         let mut second = start(&literal);
-        let read = |child: &std::process::Child| {
-            process_directory(Path::new(&format!("/proc/{}", child.id())))
-        };
+        let read = |child: &std::process::Child| process_directory(child.id());
         let before = read(&first);
         fs::remove_dir(&build).unwrap();
         let missing = read(&first);

@@ -74,6 +74,17 @@ impl View {
         desk: &mut Workspace,
         cx: &mut Context<Workspace>,
     ) {
+        // Text fields use the same editing operations on both platforms.
+        #[cfg(target_os = "macos")]
+        let edit_key = (k.modifiers == gpui::Modifiers::command()
+            && matches!(k.key.as_str(), "a" | "c" | "v" | "x")
+            && self.field().is_some())
+        .then(|| Keystroke {
+            modifiers: gpui::Modifiers::control(),
+            ..k.clone()
+        });
+        #[cfg(target_os = "macos")]
+        let k = edit_key.as_ref().unwrap_or(k);
         if self.restoring.is_some() || self.catalog.submitting() {
             if k.key == "escape" || k.key == "g" && k.modifiers.control {
                 self.hide_menu(desk);

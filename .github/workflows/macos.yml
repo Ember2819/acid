@@ -35,3 +35,18 @@ jobs:
           name: Acid-macOS-${{ runner.arch }}
           path: target/dist/Acid-macOS-*.zip
           if-no-files-found: error
+      - name: Exercise the packaged app and server
+        timeout-minutes: 3
+        run: tests/macos.sh target/dist/Acid-macOS-*.zip
+      - name: Test macOS process tracking, terminals and session control
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          cargo test --locked --release -p acid-backend --lib -- \
+            darwin_reads_a_live_process darwin_listener_lifetime helper_output_and_deadlines_are_bounded \
+            independent_ptys_input_resize_search_and_exit \
+            a_caller_can_wait_leave_and_be_turned_away \
+            a_window_shows_and_changes_a_session_in_another_process \
+            agent_launches_are_explicit_and_bounded
+          cargo test --locked --release -p acid --bin acid -- \
+            command_shortcuts_follow_user_overrides standard_table_matches_shortcut

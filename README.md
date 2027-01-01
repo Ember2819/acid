@@ -2,13 +2,15 @@
 
 # Acid
 
-A native Linux terminal for coding agents. Give each worker a Git worktree, follow the conversation across terminals, and review each patch before applying it.
+A native terminal for coding agents. Give each worker a Git worktree, follow the conversation across terminals, and review each patch before applying it.
 
 [Website](https://olenthompson.me/acid/) · [Guide](docs/guide.md) · [Agent teams](docs/agents.md) · [CLI](docs/cli.md) · [Servers](docs/server.md) · [Releases](https://github.com/Ember2819/acid/releases)
 
 ![Acid workspace with tests, a development server and a Git diff](docs/workspace.png)
 
 ## Install
+
+[macOS preview](docs/macos.md) for Apple silicon on macOS 14 or later.
 
 On x86-64 Linux with glibc 2.39+, Wayland or X11, and Vulkan, use the [desktop release](https://github.com/Ember2819/acid/releases/latest). With GitHub CLI signed in, run
 

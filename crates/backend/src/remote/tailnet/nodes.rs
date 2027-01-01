@@ -25,10 +25,9 @@ pub(super) struct Network {
 }
 
 fn tailscale(args: &[&str]) -> Result<Value> {
-    let response = Command::new("/usr/bin/timeout")
-        .args(["-k", "1", "3", "tailscale"])
-        .args(args)
-        .output()?;
+    let mut cmd = Command::new("tailscale");
+    cmd.args(args);
+    let response = crate::process::run(cmd, 3, true)?;
     ensure!(
         response.status.success(),
         "Start Tailscale to discover your machines"

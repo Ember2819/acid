@@ -308,6 +308,9 @@ pub fn shortcut(k: &Keystroke) -> Option<Action> {
     use Action::*;
     let m = k.modifiers;
     if m.platform {
+        #[cfg(target_os = "macos")]
+        return crate::bindings::mac_shortcut(k);
+        #[cfg(target_os = "linux")]
         return None;
     }
     let key = k.key.as_str();

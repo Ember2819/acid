@@ -150,8 +150,51 @@ const ACTIONS: &[(&str, Action)] = &[
     ("end-session", Action::Quit),
 ];
 
-/// The shortcuts `commands::shortcut` implements, preferred one first. Only used for labels; a
-/// test keeps the two in step.
+#[cfg(target_os = "macos")]
+const PLATFORM: &[(&str, Action)] = &[
+    ("cmd-t", Action::New),
+    ("cmd-w", Action::Close),
+    ("cmd-q", Action::Quit),
+    ("cmd-d", Action::Split(Axis::Columns)),
+    ("cmd-shift-d", Action::Split(Axis::Rows)),
+    ("cmd-shift-p", Action::Commands),
+    ("cmd-,", Action::Preferences),
+    ("cmd-c", Action::Copy),
+    ("cmd-v", Action::Paste),
+    ("cmd-a", Action::SelectAll),
+    ("cmd-f", Action::Find),
+    ("cmd-=", Action::Bigger),
+    ("cmd-+", Action::Bigger),
+    ("cmd--", Action::Smaller),
+    ("cmd-0", Action::ResetFont),
+];
+#[cfg(target_os = "linux")]
+const PLATFORM: &[(&str, Action)] = &[];
+
+#[cfg(target_os = "macos")]
+pub(super) fn mac_shortcut(key: &Keystroke) -> Option<Action> {
+    static KEYS: std::sync::LazyLock<Vec<(Keystroke, Action)>> = std::sync::LazyLock::new(|| {
+        PLATFORM
+            .iter()
+            .map(|&(spec, action)| (Keystroke::parse(spec).unwrap(), action))
+            .collect()
+    });
+    KEYS.iter()
+        .find(|(k, _)| k.modifiers == key.modifiers && k.key == key.key)
+        .map(|(_, a)| *a)
+}
+
+fn defaults() -> impl Iterator<Item = &'static (&'static str, Action)> {
+    PLATFORM.iter().chain(STANDARD)
+}
+
+const OS: OperatingSystem = if cfg!(target_os = "macos") {
+    OperatingSystem::Mac
+} else {
+    OperatingSystem::Linux
+};
+
+/// The shortcuts `commands::shortcut` implements, preferred one first.
 const STANDARD: &[(&str, Action)] = &[
     ("ctrl-shift-t", Action::New),
     ("ctrl-shift-l", Action::Agents),
@@ -268,8 +311,7 @@ impl Bindings {
         let runs = |a: Action| a == action || (action == Action::Dock && a == Action::PopOut);
         self.find_label(
             |binding| matches!(binding, Binding::Action(a) if runs(a)),
-            STANDARD
-                .iter()
+            defaults()
                 .filter(|(_, a)| runs(*a))
                 .map(|(spec, _)| Keystroke::parse(spec).expect("standard shortcuts are valid")),
         )
@@ -377,13 +419,13 @@ fn kind(key: &str) -> Option<Kind> {
     })
 }
 
-/// Parse a keystroke into the form GPUI's Linux backend reports.
+/// Parse a keystroke into the form GPUI reports.
 fn keystroke(text: &str) -> Result<Keystroke> {
     // US layout, position by position.
     const PLAIN: &str = "`1234567890-=[]\\;',./";
     const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
 
-    let mut k = Keystroke::parse_with_os(text, OperatingSystem::Linux)
+    let mut k = Keystroke::parse_with_os(text, OS)
         .ok()
         .filter(|k| k.key_char.is_none())
         .with_context(|| {
@@ -427,7 +469,7 @@ fn keystroke(text: &str) -> Result<Keystroke> {
                     key: SHIFTED[at..=at].into(),
                     key_char: None,
                 }
-                .unparse(OperatingSystem::Linux)
+                .unparse(OS)
             );
         }
         k.modifiers.shift = !SHIFTED.contains(&k.key);
@@ -450,7 +492,14 @@ fn label(k: &Keystroke) -> String {
     let m = k.modifiers;
     let mut words = vec![];
     for (held, name) in [
-        (m.platform, "Super"),
+        (
+            m.platform,
+            if cfg!(target_os = "macos") {
+                "Cmd"
+            } else {
+                "Super"
+            },
+        ),
         (m.control, "Ctrl"),
         (m.alt, "Alt"),
         (m.shift, "Shift"),
@@ -471,10 +520,7 @@ fn label(k: &Keystroke) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        commands::{commands, shortcut},
-        icons::Icon,
-    };
+    use crate::commands::{commands, shortcut};
     use gpui::Modifiers;
     use std::fs;
 
@@ -498,7 +544,7 @@ mod tests {
         for source in ["", "# only a comment\n"] {
             let b = bindings(source);
             assert_eq!(b, Bindings::default());
-            for (spec, _) in STANDARD {
+            for (spec, _) in defaults() {
                 assert_eq!(b.resolve(&press(spec)), Binding::Default);
             }
         }
@@ -551,8 +597,7 @@ mod tests {
                     key: key.clone(),
                     key_char: None,
                 };
-                let listed = STANDARD
-                    .iter()
+                let listed = defaults()
                     .find(|(spec, _)| press(spec) == k)
                     .map(|(_, action)| *action);
                 assert_eq!(listed, shortcut(&k), "{k:?}");
@@ -711,6 +756,21 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn command_shortcuts_follow_user_overrides() {
+        let b = bindings("cmd-t = 'find'");
+        assert_eq!(b.label(Action::New), "Ctrl Shift T");
+        assert_eq!(b.label(Action::Find), "Cmd T");
+        assert_eq!(b.label(Action::Paste), "Cmd V");
+        assert_eq!(
+            shortcut(&press("cmd-d")),
+            Some(Action::Split(Axis::Columns))
+        );
+        assert_eq!(shortcut(&press("ctrl-c")), None);
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn labels_match_the_standard_ones() {
         for popped in [false, true] {
@@ -725,6 +785,7 @@ mod tests {
         assert_eq!(Bindings::default().tab_label(10), "");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn labels_follow_overrides() {
         let b = bindings(
@@ -747,7 +808,7 @@ mod tests {
             Action::Session(0),
             "work",
             "Alt 1",
-            Icon::Grid,
+            crate::icons::Icon::Grid,
         )];
         b.relabel(&mut items);
         assert_eq!(items[0].shortcut, "Alt 1");

@@ -1,12 +1,13 @@
 //! Headless CLI adapters. Prompts go through a pipe, never through the shell,
 //! command-line arguments, a PTY, or a file in the project.
 use super::{Member, Provider};
+use crate::process::Process;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use smol::{
     future::{or, try_zip},
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::{Child, Command},
+    process::Command,
 };
 use std::{io::Write, os::unix::process::CommandExt, path::Path, process::Stdio, time::Duration};
 
@@ -149,21 +150,6 @@ fn concise(text: &str) -> String {
         .filter(|c| !c.is_control())
         .take(300)
         .collect()
-}
-
-// Killing a job also stops tools started by its CLI. The guard exists before
-// the first await, including during startup and a stalled stdin write.
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        if matches!(self.0.try_status(), Ok(None)) {
-            let pid = self.0.id() as libc::pid_t;
-            // SAFETY: spawn creates a private group with this live child as leader.
-            if pid > 1 {
-                unsafe { libc::kill(-pid, libc::SIGKILL) };
-            }
-        }
-    }
 }
 
 fn command(
