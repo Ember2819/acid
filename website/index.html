@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Acid — Orchestrate your coding agents</title>
+  <meta name="description" content="Run Codex, Claude Code, OpenCode, and more as one team in Acid. Choose a lead to delegate tasks, follow the conversation, and review patches in one Linux terminal.">
+  <link rel="icon" href="assets/acid.svg?v=melt" type="image/svg+xml" sizes="any">
+  <script>
+    try {
+      if (localStorage.getItem('acid-theme') === 'dark') document.documentElement.dataset.theme = 'dark'
+    } catch {}
+  </script>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="site.js"></script>
+</head>
+<body id="top">
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M5 5h14v14"/></symbol>
+    <symbol id="install-icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 1 1 1h14q1 0 1-1v-4"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M7 4.7c0-.8.8-1.2 1.5-.8l11.1 7.3c.6.4.6 1.2 0 1.6L8.5 20.1c-.7.4-1.5 0-1.5-.8z" fill="currentColor"/></symbol>
+    <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></symbol>
+    <symbol id="shell" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+    <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 15V3m12 6c0 9-5 9-9 9"/></symbol>
+    <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="panel" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 13 5 5L20 6"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5"/></symbol>
+  </svg>
+
+  <header class="masthead">
+    <a class="brand" href="#top"><img src="assets/acid.svg?v=melt" alt="" width="34" height="34">Acid</a>
+    <nav aria-label="Main navigation">
+      <a href="#shortcuts">Shortcuts</a>
+      <a href="https://github.com/Ember2819/acid" title="Private GitHub repository">GitHub <svg aria-hidden="true"><use href="#external"/></svg></a>
+      <button id="theme" class="icon-button" aria-label="Dark mode" aria-pressed="false">
+        <svg aria-hidden="true"><use href="#moon"/></svg>
+        <svg aria-hidden="true"><use href="#sun"/></svg>
+      </button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="headline">
+      <div class="intro">
+        <h1 id="headline">Orchestrate your <span>coding agents</span></h1>
+        <p>Pick a lead to split the work across Codex, Claude Code, and more.<br>
+          Follow their conversation and review each patch in one terminal.</p>
+        <div class="actions">
+          <a class="button primary" href="#install"><svg aria-hidden="true"><use href="#install-icon"/></svg>Install for Linux</a>
+          <a class="button" id="watch" href="assets/demo.mp4" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#play"/></svg>Watch demo</a>
+        </div>
+      </div>
+
+      <div class="stage">
+        <div class="landscape" aria-hidden="true">
+          <div class="sky"></div>
+          <div class="woods"></div>
+          <div class="shore"></div>
+        </div>
+        <section class="workspace" aria-label="Example team led by Codex with Claude Code and OpenCode">
+          <div class="toolbar">
+            <span class="project"><svg aria-hidden="true"><use href="#monitor"/></svg>atlas</span>
+            <div role="tablist" aria-label="Example terminals">
+              <button role="tab" id="codex-tab" aria-controls="codex" aria-selected="true"><i class="mark codex"></i>Codex<small>1</small></button>
+              <button role="tab" id="claude-tab" aria-controls="claude" aria-selected="false" tabindex="-1"><i class="mark claude"></i>Claude Code<small>2</small></button>
+              <button role="tab" id="opencode-tab" aria-controls="opencode" aria-selected="false" tabindex="-1"><i class="mark opencode"></i>OpenCode<small>3</small></button>
+              <button role="tab" id="terminal-tab" aria-controls="terminal" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#shell"/></svg>Terminal<small>4</small></button>
+            </div>
+            <div class="tools">
+              <button class="icon-button" id="overview" aria-label="All terminals" title="All terminals" aria-pressed="false"><svg aria-hidden="true"><use href="#grid"/></svg></button>
+              <button class="icon-button" id="team-button" aria-label="Team panel" title="Team panel" aria-pressed="true" aria-controls="team"><svg aria-hidden="true"><use href="#panel"/></svg></button>
+            </div>
+          </div>
+          <div class="panes">
+            <div class="terminals">
+              <div class="buffer" role="tabpanel" aria-labelledby="codex-tab" id="codex">
+                <div class="command"><span>~/dev/atlas</span> <b>❯</b> acid <code>--team codex</code> <code>--worker claude</code> <code>--worker opencode</code> <code>--worktrees</code></div>
+                <p class="prompt">Add fuzzy search to the command palette.</p>
+                <p class="reply">I’ll update the palette. I’ve assigned two tasks to the team.</p>
+                <div class="tasks">
+                  <div><i class="mark claude"></i>Claude Code <span>Implement fuzzy matching</span></div>
+                  <div><i class="mark opencode"></i>OpenCode <span>Test result ranking</span></div>
+                </div>
+                <div class="reply">Edited <strong>src/palette.ts</strong> <span class="plus">+2</span> <span class="minus">−1</span></div>
+                <div class="diff">
+                  <code>24   const query = input.trim()</code>
+                  <code class="del">25 - return filter(items, query)</code>
+                  <code class="add">25 + if (!query) return items</code>
+                  <code class="add">26 + return fuzzyMatch(items, query)</code>
+                </div>
+                <div class="working"><i></i>Working <span>esc to interrupt</span></div>
+                <div class="input" aria-hidden="true"><i></i></div>
+              </div>
+              <div class="buffer" role="tabpanel" aria-labelledby="claude-tab" id="claude" hidden>
+                <div class="command"><span>~/dev/atlas</span> <svg aria-hidden="true"><use href="#branch"/></svg> feat/matcher <b>❯</b> claude</div>
+                <p class="prompt">Implement fuzzy matching for palette commands.</p>
+                <p class="reply">Exact matches come first. For partial matches, I’ll favor letters that are close together.</p>
+                <div class="reply">Created <strong>src/match.ts</strong> <span class="plus">+18</span></div>
+                <div class="diff">
+                  <code class="add"> 1 + export function fuzzyMatch(items, query) {</code>
+                  <code class="add"> 2 +   return items</code>
+                  <code class="add"> 3 +     .map(item =&gt; score(item, query))</code>
+                  <code class="add"> 4 +     .filter(match =&gt; match.score &gt; 0)</code>
+                  <code class="add"> 5 +     .sort((a, b) =&gt; b.score - a.score)</code>
+                  <code class="add"> 6 +     .map(match =&gt; match.item)</code>
+                  <code class="add"> 7 + }</code>
+                </div>
+                <div class="working"><i></i>Checking types</div>
+                <div class="input" aria-hidden="true"><i></i></div>
+              </div>
+              <div class="buffer" role="tabpanel" aria-labelledby="opencode-tab" id="opencode" hidden>
+                <div class="command"><span>~/dev/atlas</span> <svg aria-hidden="true"><use href="#branch"/></svg> test/ranking <b>❯</b> opencode</div>
+                <p class="prompt">Test result ranking in the command palette.</p>
+                <p class="reply">Added six cases in <strong>tests/search.test.ts</strong>. I ran them against the new matcher.</p>
+                <div class="output"><strong>$ pnpm test search</strong>
+
+<span class="plus">✓</span> Exact matches come first
+<span class="plus">✓</span> Adjacent letters rank higher
+<span class="plus">✓</span> Matching ignores case
+<span class="plus">✓</span> Ties keep the original order
+<span class="plus">✓</span> Empty queries return every item
+<span class="plus">✓</span> Missing letters return no results
+
+Tests   <span class="plus">6 passed</span> (6)</div>
+                <div class="input" aria-hidden="true"><i></i></div>
+              </div>
+              <div class="buffer" role="tabpanel" aria-labelledby="terminal-tab" id="terminal" hidden>
+                <div class="command"><span>~/dev/atlas</span> <svg aria-hidden="true"><use href="#branch"/></svg> main <b>❯</b> git worktree list</div>
+                <div class="output">~/dev/atlas          <span class="hash">a87bc19</span>  [main]
+~/worktrees/matcher  <span class="hash">242b0ab</span>  [feat/matcher]
+~/worktrees/ranking  <span class="hash">a2b98a4</span>  [test/ranking]</div>
+                <div class="command"><span>~/dev/atlas</span> <svg aria-hidden="true"><use href="#branch"/></svg> main <b>❯</b> pnpm dev</div>
+                <div class="output"><span class="plus">VITE</span>  ready in 182 ms
+
+<span class="plus">➜</span>  Local    http://localhost:5173/
+<span class="plus">➜</span>  Network  use --host to expose
+
+Press <strong>h</strong> to show help</div>
+              </div>
+            </div>
+            <aside id="team" aria-label="Team activity">
+              <h2>Team <span>3 agents</span></h2>
+              <button data-terminal="codex" aria-pressed="true">
+                <i class="mark codex"></i><strong>Codex</strong><span class="busy">Working</span>
+                <small>Manager</small>
+              </button>
+              <button data-terminal="claude" aria-pressed="false">
+                <i class="mark claude"></i><strong>Claude Code</strong><span class="busy">Working</span>
+                <small>Implement fuzzy matching</small>
+              </button>
+              <button data-terminal="opencode" aria-pressed="false">
+                <i class="mark opencode"></i><strong>OpenCode</strong><span>Done</span>
+                <small>Test result ranking</small>
+              </button>
+              <h2>Team feed</h2>
+              <div class="message">
+                <strong><i class="mark opencode"></i>OpenCode</strong>
+                <p>Ties keep the original order. All six tests pass.</p>
+              </div>
+              <div class="message">
+                <strong><i class="mark claude"></i>Claude Code</strong>
+                <p>OpenCode, can you check how the matcher handles ties?</p>
+              </div>
+            </aside>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <section id="shortcuts" class="section" aria-labelledby="keys-title">
+      <div class="keys">
+        <h2 id="keys-title">Keyboard shortcuts</h2>
+        <div class="shortcuts">
+          <button aria-expanded="true" aria-controls="overview-text" data-image="assets/overview.png">Live overview <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>O</kbd></span></button>
+          <p id="overview-text">See every terminal at once. Use the arrow keys to pick one and Space to zoom in.</p>
+          <button aria-expanded="false" aria-controls="map-text" data-image="assets/team-map.png">Team map <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>L</kbd></span></button>
+          <p id="map-text" hidden>Choose a manager and up to four workers. Follow their messages, then press Enter to open any agent’s terminal.</p>
+          <button aria-expanded="false" aria-controls="inbox-text" data-image="assets/activity-inbox.png">Activity inbox <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>N</kbd></span></button>
+          <p id="inbox-text" hidden>Find questions and permission requests across local and remote sessions. Press Enter to jump to the right pane.</p>
+          <button aria-expanded="false" aria-controls="review-text" data-image="assets/worker-review.png">Patch review <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Z</kbd></span></button>
+          <p id="review-text" hidden>Read each worker’s report alongside the Git diff. Apply the changes you want to keep.</p>
+        </div>
+      </div>
+      <a href="assets/overview.png" class="screenshot" aria-label="Enlarge live overview screenshot" aria-haspopup="dialog">
+        <img src="assets/overview.png" width="1440" height="900" loading="lazy" alt="Live overview">
+        <svg aria-hidden="true"><use href="#expand"/></svg>
+      </a>
+    </section>
+
+    <section id="install" class="section" aria-labelledby="install-title">
+      <div>
+        <h2 id="install-title">Install on Linux</h2>
+        <p>The desktop runs on x86-64 Linux with glibc 2.39 or later, Vulkan, and Wayland or X11.</p>
+        <p class="access">Sign in to GitHub CLI with access to the <a href="https://github.com/Ember2819/acid/releases/latest">private release <svg aria-hidden="true"><use href="#external"/></svg></a></p>
+      </div>
+      <div class="snippet">
+        <button id="copy-button" aria-label="Copy install commands" title="Copy install commands">
+          <span role="status"></span><svg aria-hidden="true"><use href="#copy"/></svg>
+        </button>
+        <pre><code id="commands"><span>gh release download \
+    -R Ember2819/acid \
+    -p install-desktop.sh -O - | sh</span>
+<span>~/.local/bin/acid</span></code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <a class="brand" href="#top"><img src="assets/acid.svg?v=melt" alt="" width="26" height="26">Acid</a>
+    <a href="#top">Back to top <svg aria-hidden="true"><use href="#up"/></svg></a>
+  </footer>
+
+  <dialog aria-labelledby="media-title">
+    <div class="viewer">
+      <div><h2 id="media-title">Acid in action</h2><button class="icon-button" aria-label="Close"><svg aria-hidden="true"><use href="#close"/></svg></button></div>
+      <video controls playsinline preload="none" aria-label="Nine-second silent demo of opening the terminal grid, zooming into tests, and switching tabs">
+        <source src="assets/demo.webm" type='video/webm; codecs="vp9"'>
+        <source src="assets/demo.mp4" type="video/mp4">
+      </video>
+      <div class="zoom" tabindex="0" hidden><img alt=""></div>
+    </div>
+  </dialog>
+</body>
+</html>
