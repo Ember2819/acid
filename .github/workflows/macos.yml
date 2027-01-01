@@ -29,6 +29,7 @@ jobs:
             target/release
           key: macos-${{ runner.arch }}-1.100.0-${{ hashFiles('Cargo.lock') }}
       - name: Build and verify the application bundle
+        id: package
         run: bin/package-macos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -39,14 +40,14 @@ jobs:
         timeout-minutes: 3
         run: tests/macos.sh target/dist/Acid-macOS-*.zip
       - name: Test macOS process tracking, terminals and session control
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         env:
           MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
-          cargo test --locked --release -p acid-backend --lib -- \
+          cargo test --locked --release --workspace --bins --lib -- \
             darwin_reads_a_live_process darwin_listener_lifetime helper_output_and_deadlines_are_bounded \
             independent_ptys_input_resize_search_and_exit \
             a_caller_can_wait_leave_and_be_turned_away \
             a_window_shows_and_changes_a_session_in_another_process \
-            agent_launches_are_explicit_and_bounded
-          cargo test --locked --release -p acid --bin acid -- \
+            agent_launches_are_explicit_and_bounded \
             command_shortcuts_follow_user_overrides standard_table_matches_shortcut

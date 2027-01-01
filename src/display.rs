@@ -1,5 +1,8 @@
 //! Window lifetime is shorter than shell lifetime. Serialize Wayland/X11
 //! connect and disconnect operations so a fast reattach never gets lost.
+#[cfg(target_os = "macos")]
+mod macos;
+
 use std::{
     cell::{Cell, RefCell},
     io::Write,
@@ -48,14 +51,8 @@ pub fn run(
     {
         let current = current.clone();
         app.on_reopen(move |cx| {
-            if let Some(desk) = current.borrow().as_ref().and_then(|w| w.upgrade()) {
-                let open = view::open(desk, None, cx);
-                cx.spawn(async move |_| {
-                    if let Err(error) = open.await {
-                        eprintln!("Could not reopen Acid: {error:#}");
-                    }
-                })
-                .detach();
+            if let Some(desk) = current.borrow().as_ref() {
+                macos::show(desk, None, cx);
             }
         });
     }
@@ -76,9 +73,12 @@ pub fn run(
                     .flatten();
                 let (workspace, initial) =
                     cx.update(|cx| Workspace::prepare(options, far, command_result, cx))?;
-                #[cfg(target_os = "macos")]
-                current.replace(Some(workspace.downgrade()));
                 cx.update(|cx| {
+                    #[cfg(target_os = "macos")]
+                    {
+                        current.replace(Some(workspace.downgrade()));
+                        macos::install(workspace.downgrade(), cx);
+                    }
                     workspace.update(cx, |desk, _| desk.welcome = welcome);
                     view::open(workspace.clone(), Some(initial), cx)
                 })

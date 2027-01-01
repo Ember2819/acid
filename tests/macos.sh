@@ -15,7 +15,7 @@ app="$work/Acid.app"
 codesign --verify --deep --strict "$app"
 bin="$app/Contents/MacOS"
 for program in "$bin/acid" "$bin/acid-server"; do
-    lipo -verify_arch "$(uname -m)" "$program"
+    lipo "$program" -verify_arch "$(uname -m)"
     otool -L "$program"
 done
 metal=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice()?.name ?? "")')

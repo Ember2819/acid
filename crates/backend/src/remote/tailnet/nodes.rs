@@ -173,34 +173,6 @@ impl Network {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn only_own_devices_on_tailscale() {
-        let own = json!({"ID":"n0","TailscaleIPs":["100.64.8.1"],"UserID":42});
-        let mut other = json!({"ID":"n1","DNSName":"studio.example.ts.net.","UserID":42,"TailscaleIPs":["100.70.8.2"],"Online":true,"OS":"linux"});
-        let network = |p: &Value| {
-            Network::parse(&json!({"Self":own,"BackendState":"Running","Peer":{"key":p}})).unwrap()
-        };
-        assert_eq!(network(&other).find("ts:studio").unwrap().id, "n1");
-        for (field, value) in [
-            ("UserID", json!(51)),
-            ("Tags", json!(["tag:web"])),
-            ("ID", json!("../")),
-            ("TailscaleIPs", json!(["192.168.1.20"])),
-            ("Expired", json!(true)),
-        ] {
-            let mut p = other.clone();
-            p[field] = value;
-            assert!(network(&p).peers.is_empty());
-        }
-        other["Online"] = json!(false);
-        assert!(!network(&other).peers[0].online);
-    }
-}
-
 /// Unlike Linux, the name of the macOS tunnel changes on each connection.
 /// Pin the socket to the utun that owns the daemon's local IPv4 address.
 #[cfg(target_os = "macos")]
@@ -233,5 +205,33 @@ fn tunnel(ip: Ipv4Addr) -> Result<std::num::NonZeroU32> {
         }
         libc::freeifaddrs(head);
         index.context("Cannot find the active Tailscale tunnel")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn only_own_devices_on_tailscale() {
+        let own = json!({"ID":"n0","TailscaleIPs":["100.64.8.1"],"UserID":42});
+        let mut other = json!({"ID":"n1","DNSName":"studio.example.ts.net.","UserID":42,"TailscaleIPs":["100.70.8.2"],"Online":true,"OS":"linux"});
+        let network = |p: &Value| {
+            Network::parse(&json!({"Self":own,"BackendState":"Running","Peer":{"key":p}})).unwrap()
+        };
+        assert_eq!(network(&other).find("ts:studio").unwrap().id, "n1");
+        for (field, value) in [
+            ("UserID", json!(51)),
+            ("Tags", json!(["tag:web"])),
+            ("ID", json!("../")),
+            ("TailscaleIPs", json!(["192.168.1.20"])),
+            ("Expired", json!(true)),
+        ] {
+            let mut p = other.clone();
+            p[field] = value;
+            assert!(network(&p).peers.is_empty());
+        }
+        other["Online"] = json!(false);
+        assert!(!network(&other).peers[0].online);
     }
 }
