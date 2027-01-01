@@ -43,4 +43,4 @@ jobs:
           restore-keys: |
             linux-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: bin/test
+      - run: bin/test --full

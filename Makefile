@@ -6,7 +6,7 @@ export CARGO_TARGET_DIR BINDIR DATADIR DESTDIR
 
 .PHONY: all build test test-wayland test-files test-shell test-terminal test-platform test-install install install-files uninstall
 .PHONY: test-tailnet server install-server install-server-files uninstall-server
-.PHONY: package-servers install-server-bundles test-server-install
+.PHONY: package-servers package-release install-server-bundles test-server-install
 
 all: build
 
@@ -15,6 +15,9 @@ build:
 
 server:
 	bin/build -p acid-backend --bin acid-server
+
+package-release:
+	bin/package-servers --desktop
 
 package-servers:
 	bin/package-servers

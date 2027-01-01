@@ -3,18 +3,26 @@
 # The final call must remain last so a truncated pipe cannot begin installing.
 set -eu
 
-install_server() (
+install_acid() (
     repo=Ember2819/acid
+    kind='@KIND@'
     version='@VERSION@'
     case "$(uname -s):$(uname -m)" in
         Linux:x86_64|Linux:amd64) arch=x86_64; digest='@X86_64@' ;;
-        Linux:aarch64|Linux:arm64) arch=aarch64; digest='@AARCH64@' ;;
-        *) echo "Acid server supports Linux x86-64 and ARM64." >&2; exit 1 ;;
+        Linux:aarch64|Linux:arm64)
+            if [ "$kind" != server ]; then
+                echo "Build the ARM desktop from source." >&2
+                exit 1
+            fi
+            arch=aarch64; digest='@AARCH64@' ;;
+        *) echo "Acid supports Linux. Choose an archive for your machine." >&2; exit 1 ;;
     esac
-    case "${1-}" in
-        --help|-h) echo "Usage: sh install-server.sh [--no-enable]"; exit 0 ;;
-        ''|--no-enable) ;;
-        *) echo "Usage: sh install-server.sh [--no-enable]" >&2; exit 1 ;;
+    usage="Usage: sh install-$kind.sh"
+    if [ "$kind" = server ]; then usage="$usage [--no-enable]"; fi
+    case "$kind:${1-}" in
+        *:--help|*:-h) echo "$usage"; exit 0 ;;
+        *:|server:--no-enable) ;;
+        *) echo "$usage" >&2; exit 1 ;;
     esac
     for tool in tar gzip sha256sum mktemp; do
         command -v "$tool" >/dev/null || { echo "Install $tool first." >&2; exit 1; }
@@ -22,9 +30,9 @@ install_server() (
     umask 077
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
-    asset=acid-server-linux-$arch.tar.gz
+    asset=acid-$kind-linux-$arch.tar.gz
     archive=$work/$asset
-    if [ -n "${MULTI_TERM_SOURCE:-}" ]; then
+    if [ "$kind" = server ] && [ -n "${MULTI_TERM_SOURCE:-}" ]; then
         # An expiring offer from the user's own Acid instance.
         curl -qfsS --interface tailscale0 --noproxy '*' --connect-timeout 10 --max-time 180 \
             "$MULTI_TERM_SOURCE/$asset" -o "$archive"
@@ -33,7 +41,7 @@ install_server() (
     else
         curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 \
             "https://github.com/$repo/releases/download/v$version/$asset" -o "$archive" || {
-            echo "For a private release, sign in with gh or copy an install command from Machines." >&2
+            echo "For a private release, sign in with gh." >&2
             exit 1
         }
     fi
@@ -45,4 +53,4 @@ install_server() (
     sh "$work/install.sh" "$@"
 )
 
-install_server "$@"
+install_acid "$@"

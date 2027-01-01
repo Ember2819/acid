@@ -1,10 +1,32 @@
 #!/bin/sh
 # Run the Rust suite or one of the extended test groups.
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
 cd "$root"
 case "${1:-}" in
-    "") cargo test --locked --workspace --all-targets ;;
+    "")
+        # Short, offline checks of users' core workflows. Keep slow recovery,
+        # stress and compatibility cases in --full and CI.
+        cargo test --locked --workspace --all-targets -- \
+            independent_ptys_input_resize_search_and_exit \
+            a_saved_layout_restores_beside_existing_tabs \
+            agent_launches_are_explicit_and_bounded \
+            a_draft_lasts_until_it_is_sent_or_erased \
+            a_cancelled_wait_leaves_the_message_for_later \
+            agents_cannot_all_wait_for_each_other unread_mail_is_bounded \
+            claims_are_normalized_and_only_the_owner_can_release \
+            every_tool_leads_to_a_request_that_cannot_run_anything \
+            copies_are_updated_but_files_of_others_are_kept \
+            a_window_shows_and_changes_a_session_in_another_process \
+            stale_reviews_or_conflicts_never_apply \
+            partial_save_keeps_comments_external_changes_and_symlinks \
+            commands_have_unique_names_and_complete_help \
+            every_action_has_a_name readable_palettes \
+            hide_idle_shells_without_hiding_recovery_or_interruptions \
+            a_target_can_name_a_part_a_cell_or_a_point
+        exec sh tests/install.sh
+        ;;
+    --full) exec cargo test --locked --workspace --all-targets ;;
     --install) exec sh tests/install.sh ;;
     --shell) exec python3 tests/shell_integration.py ;;
     --terminal)
@@ -23,7 +45,7 @@ case "${1:-}" in
         exec bin/test-files "${CARGO_TARGET_DIR:-target}/release/acid"
         ;;
     --wayland)
-        cargo test --locked --workspace --all-targets
+        bin/test --full
         bin/build
         app=${CARGO_TARGET_DIR:-target}/release/acid
         bin/test-wayland "$app"
@@ -31,5 +53,5 @@ case "${1:-}" in
         bin/test-ime "$app"
         bin/test-control "$app"
         ;;
-    *) echo "Usage: bin/test [--install|--shell|--terminal|--platform|--wayland|--files]" >&2; exit 2 ;;
+    *) echo "Usage: bin/test [--full|--install|--shell|--terminal|--platform|--wayland|--files]" >&2; exit 2 ;;
 esac

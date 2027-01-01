@@ -49,3 +49,14 @@ if sh "$script" --no-enable >"$tmp/result" 2>&1; then
 fi
 grep -q 'supports Linux' "$tmp/result"
 echo 'Server installation, upgrades and rejection checks passed'
+
+if grep -q 'install-desktop.sh$' "$DIST/SHA256SUMS"; then
+    rm "$tmp/bin/uname"
+    export PREFIX="$tmp/desktop with spaces" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
+    sh "$DIST/install-desktop.sh"
+    "$PREFIX/bin/acid" doctor | grep '^Settings  *OK'
+    "$PREFIX/bin/acid-server" --version | grep '^acid-server '
+    test -f "$PREFIX/share/icons/hicolor/scalable/apps/acid.svg"
+    test -f "$PREFIX/share/applications/acid.desktop"
+    test ! -e "$XDG_STATE_HOME/multi-term/welcome-v1"
+fi
