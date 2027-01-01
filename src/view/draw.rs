@@ -165,7 +165,7 @@ impl View {
         }
         // A theme picker preview is paint-only. Other windows and terminal
         // color queries keep the chosen palette until the user accepts it.
-        if let Some(theme) = self.preview_palette() {
+        if let Some(theme) = self.welcome_palette().or_else(|| self.preview_palette()) {
             p.theme = desk.settings.styled(theme);
         }
         if let Some(id) = self.single {
@@ -202,7 +202,7 @@ impl View {
         if held && let Some(hold) = self.hold {
             self.toast = None;
             self.draw_hold(area, p, hold, desk.alert.as_deref());
-        } else if self.menu != Some(Menu::Preferences)
+        } else if !matches!(self.menu, Some(Menu::Preferences | Menu::Welcome))
             && let Some(message) = desk.message()
         {
             let r = area.center((area.w - 28.).min(540.), 40.);
@@ -687,6 +687,8 @@ impl View {
             p.window_radius
         } else if lift {
             radius::SURFACE
+        } else if split || desk.settings.padding >= 8 {
+            8.
         } else {
             0.
         };
@@ -799,13 +801,42 @@ impl View {
         // In overview the caption sits outside the terminal. As it expands, the
         // surface travels behind that caption and becomes the window's header.
         let cap_space = (cap * (1. - detail)).round();
-        let surface = Rect::new(r.x, r.y + cap_space, r.w, r.h - cap_space);
+        let mut surface = Rect::new(r.x, r.y + cap_space, r.w, r.h - cap_space);
+        // Keep the original terminal grid and divider targets. Only the
+        // unused outer padding becomes a gutter around the workspace.
+        if full && !native && !lift && outer > 0. {
+            let gap = (inset - 1.).clamp(0., 5.) * detail;
+            let left = if r.x < 1. { gap } else { 0. };
+            let right = if r.right() >= self.size.w - 1. || regular {
+                gap
+            } else {
+                0.
+            };
+            let top = if r.y < 1. { gap } else { 0. };
+            let bottom = if r.bottom() >= self.size.h - 1. {
+                gap
+            } else {
+                0.
+            };
+            surface = Rect::new(
+                surface.x + left,
+                surface.y + top,
+                surface.w - left - right,
+                surface.h - top - bottom,
+            );
+        }
         // A large workspace can have tiny previews. Leave some straight edge
         // even on those, and follow the surface as the title moves inside it.
         let tile = radius::ITEM.min(surface.w.min(surface.h) * 0.2);
         let radius = blend(tile, chrome.detail);
         let line = if lift || native {
             Some(theme.ink(0.2))
+        } else if full && outer > 0. {
+            Some(if split && active {
+                mix(theme.ink(0.16), theme.accent, 0.32)
+            } else {
+                theme.ink(0.095)
+            })
         } else if !full {
             let waits = desk.terms[&id].activity.mark() == Mark::Waiting;
             Some(if waits {
@@ -973,10 +1004,14 @@ impl View {
                     .clamp(16., body.h.max(16.));
                 let y = body.y
                     + (body.h - thumb) * (1. - screen.offset as f32 / screen.history.max(1) as f32);
-                p.round(Rect::new(r.right() - 7., y, 4., thumb), 2., theme.ink(0.3));
+                p.round(
+                    Rect::new(surface.right() - 7., y, 4., thumb),
+                    2.,
+                    theme.ink(0.3),
+                );
                 self.hit(
                     Target::Scrollbar(id),
-                    Rect::new(r.right() - 11., y, 10., thumb),
+                    Rect::new(surface.right() - 11., y, 10., thumb),
                 );
             }
         } else {
@@ -1051,11 +1086,28 @@ impl View {
             if desk.settings.activity && right - mark_slot.x >= mark_slot.w {
                 p.activity(mark_slot, desk.terms[&id].activity.mark());
             }
-            if let Some(provider) = desk.terms[&id].cli.filter(|_| right - x > 60.) {
-                let color = agents::tint(provider, theme);
-                let slot = Rect::new(x, head.y, 15., head.h);
-                p.icon(agents::sign(provider), slot, 15., color);
-                x += 22.;
+            if right - x > 60. {
+                let provider = desk.terms[&id]
+                    .cli
+                    .or_else(|| desk.member(id).map(|m| m.provider));
+                let slot = Rect::new(x, head.y, right - x, head.h);
+                if let Some(provider) = provider {
+                    x = p
+                        .leading_icon(slot, agents::sign(provider), agents::tint(provider, theme))
+                        .x;
+                } else if split_title || native || lift {
+                    x = p
+                        .leading_icon(
+                            slot,
+                            Icon::Terminal,
+                            if active {
+                                theme.accent
+                            } else {
+                                theme.dim(false)
+                            },
+                        )
+                        .x;
+                }
             }
             let title = Rect::new(x, head.y, right - x - 5., head.h);
             x += if active || (selected && !split_title) {
@@ -1133,7 +1185,9 @@ impl View {
             }
             return;
         }
-        if target.tab().is_some() {
+        if target.tab().is_some()
+            || (target == Target::Action(Action::Sessions) && self.tab_hint.is_some())
+        {
             if let Some((anchor, label)) = self.tab_hint.take() {
                 self.tooltip(p, anchor, &label, self.sidebar(desk));
             }

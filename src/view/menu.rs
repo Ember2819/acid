@@ -312,6 +312,7 @@ impl View {
         }
         self.catalog = Default::default();
         self.menu = None;
+        self.welcome = None;
         self.history = history::Search::default();
         self.hover = None;
     }
@@ -507,6 +508,9 @@ impl View {
         if self.filtering() {
             return self.grid_find_key(k, w, desk, cx);
         }
+        if menu == Menu::Welcome {
+            return self.welcome_key(k, cx);
+        }
         if menu == Menu::Agents {
             return self.launcher_key(k, w, desk, cx);
         }
@@ -627,6 +631,25 @@ impl View {
             return;
         }
         let Some(menu) = self.menu else { return };
+        if menu == Menu::Welcome {
+            if let Some(theme) = self.welcome_palette() {
+                p.theme = desk.settings.styled(theme);
+            }
+            self.draw_welcome(desk, p);
+            p.theme = desk.theme;
+            return;
+        }
+        // Dim busy output behind a focused sheet. Leave the source at full
+        // contrast when the user is searching it, previewing a theme or
+        // working with a menu attached to a specific terminal.
+        if !matches!(
+            menu,
+            Menu::Context(_) | Menu::Tab(_) | Menu::History | Menu::Find(_) | Menu::Preferences
+        ) {
+            p.alpha = 0.42;
+            p.round(self.size, 0., p.theme.base());
+            p.alpha = 1.;
+        }
         if menu == Menu::Agents {
             return self.draw_launcher(desk, p);
         }
@@ -686,7 +709,8 @@ impl View {
         let n = items.len().clamp(1, max_rows);
         let list = |rows: usize| head + rows as f32 * ROW + GUTTER;
         let rect = match menu {
-            Menu::Agents
+            Menu::Welcome
+            | Menu::Agents
             | Menu::Preferences
             | Menu::Stats
             | Menu::Inventory
@@ -910,8 +934,8 @@ impl View {
                             &item.shortcut
                         } else if menu == Menu::Shortcuts {
                             "Set…"
-                        } else if selected || self.hover == Some(edit) {
-                            "Set shortcut   Ctrl K"
+                        } else if self.hover == Some(edit) {
+                            "Ctrl K"
                         } else {
                             ""
                         };
@@ -944,12 +968,18 @@ impl View {
                             line.w -= used + 10.;
                             p.note(line, &detail, dim);
                         } else {
-                            // Right-click menus have a small, stable set of actions.
-                            if anchored {
-                                let slot = Rect::new(line.x - 2., b.y, 16., b.h);
-                                p.icon(item.icon, slot, 15., dim);
-                                line.x += 24.;
-                                line.w -= 24.;
+                            if let Action::StartAgent(agent) = item.action {
+                                line = p.leading_icon(
+                                    line,
+                                    agents::sign(agent),
+                                    agents::tint(agent, t),
+                                );
+                            } else if anchored || matches!(menu, Menu::Commands | Menu::Sessions) {
+                                line = p.leading_icon(
+                                    line,
+                                    item.icon,
+                                    if selected { t.accent } else { dim },
+                                );
                             }
                             p.body(line, &item.title, fg);
                         }

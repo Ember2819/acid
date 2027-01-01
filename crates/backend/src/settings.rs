@@ -73,7 +73,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: "system".into(),
+            theme: "acid".into(),
             contrast: crate::contrast::Level::Auto,
             font: String::new(),
             font_size: 15,
@@ -159,6 +159,13 @@ impl Settings {
 
     fn effective(source: &str) -> Result<Self> {
         let mut config = Self::parse(source)?;
+        // An explicit environment palette remains the fallback when there is
+        // no theme preference, including on an upgrade from System.
+        if env::var_os("MULTI_TERM_THEME").is_some()
+            && !source.parse::<DocumentMut>()?.contains_key("theme")
+        {
+            config.theme = "system".into();
+        }
         if let Ok(font) = env::var("MULTI_TERM_FONT") {
             config.font = font;
         }

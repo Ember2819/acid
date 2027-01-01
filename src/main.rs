@@ -28,15 +28,20 @@ fn main() -> Result<ExitCode> {
     if let Some(status) = backend::remote::command::run().or_else(control::client::run) {
         return Ok(status);
     }
-    let Some(opts) = Options::parse()? else {
+    let Some(mut opts) = Options::parse()? else {
         return Ok(ExitCode::SUCCESS);
     };
     if let Some(place) = opts.host.clone() {
         needs_display()?;
         // Before there is a window, because ssh may ask for something.
         let far = backend::remote::link::connect(place, &opts.name, opts.directory.clone())?;
-        return display::run(opts, Instance::Standalone, Some(far));
+        return display::run(opts, Instance::Standalone, Some(far), false);
     }
+    let (welcome, _welcome_owner) = if std::env::args_os().len() == 1 {
+        sessions::first_run(&mut opts)
+    } else {
+        (false, None)
+    };
     let instance = launch::acquire(&opts)?;
     if matches!(instance, Instance::Attached) {
         return Ok(ExitCode::SUCCESS);
@@ -48,7 +53,7 @@ fn main() -> Result<ExitCode> {
         // SAFETY: no handler is installed, and no other thread is running yet.
         unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
     }
-    display::run(opts, instance, None)
+    display::run(opts, instance, None, welcome)
 }
 
 fn needs_display() -> Result<()> {

@@ -123,6 +123,7 @@ impl View {
                     | SaveLayout
                     | Layouts
                     | ApplyLayout(_)
+                    | Welcome
                     | Preferences
                     | Sidebar
                     | Switch
@@ -302,6 +303,7 @@ impl View {
                     self.invoke(Focus(tab.active), w, desk, cx);
                 }
             }
+            Welcome => self.open_welcome(desk),
             Preferences => self.start_preferences(desk, w, cx),
             SaveLayout => self.show_menu(Menu::SaveLayout, desk),
             Sessions => self.show_catalog(Menu::Sessions, desk, cx),
@@ -1106,6 +1108,7 @@ impl View {
                 }
                 Target::Dismiss | Target::Cancel => self.hide_menu(desk),
                 Target::Preference(i, step) => self.change_preference(i, step, desk, cx),
+                Target::Welcome(hit) => self.welcome_click(hit, cx),
                 Target::Hub(hit) => self.hub_click(hit, desk, cx),
                 Target::Review(hit) => self.review_click(hit, desk),
                 Target::Stats(hit) => self.stats_click(hit),
@@ -1452,7 +1455,10 @@ impl View {
             (dx, dy) = (0., dx);
         }
         let dominant = if dx.abs() > dy.abs() { dx } else { dy };
-        if self.menu == Some(Menu::Record) || self.saving.is_some() || self.restoring.is_some() {
+        if matches!(self.menu, Some(Menu::Record | Menu::Welcome))
+            || self.saving.is_some()
+            || self.restoring.is_some()
+        {
             return;
         }
         if self.menu == Some(Menu::Preferences) {

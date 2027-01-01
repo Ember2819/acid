@@ -214,7 +214,7 @@ class Mouse:
         settle(self.desk)
 
 
-def start(desk, *args, settings="", trace=False):
+def start(desk, *args, settings="", trace=False, plain=False):
     """The app, its mouse, and its first shells. Animations are off by default."""
     config = desk.dirs["config"] / "multi-term/config.toml"
     config.parent.mkdir(exist_ok=True)
@@ -223,7 +223,7 @@ def start(desk, *args, settings="", trace=False):
     if not hasattr(desk, "mouse"):
         desk.mouse = Mouse(desk)
     desk.mouse.reset()
-    app = desk.app(*args, trace=trace)
+    app = desk.app(*args, trace=trace, plain=plain)
     shells = app.launch()
     window = app.main()["rect"]
     equal((window["x"], window["y"], window["width"], window["height"]), (0, 0, W, H), "Main window")
@@ -469,6 +469,24 @@ def browse_layout_preview(desk):
     desk.until("saved columns to settle", lambda: left.size()[0] < right.size()[0])
     app.press("alt+2")
     app.expect_shell(lone)
+
+
+@test
+def welcome_clicks(desk):
+    """Choose a light theme and left tabs, then decline the skill with the mouse."""
+    with suite.first_run_home(desk) as (marker, shared, claude):
+        app, mouse, [shell] = start(desk, plain=True)
+        x, y = W / 2, H / 2
+        mouse.click(x + 172, y - 46)  # Linen
+        mouse.click(x + 184, y + 32)  # Left
+        mouse.click(x + 178, y + 174)
+        mouse.click(x - 215, y - 1)  # Skill
+        mouse.click(x + 182, y + 174)
+        desk.until("onboarding to finish", marker.is_file)
+        config = (desk.dirs["config"] / "multi-term/config.toml").read_text()
+        check('"linen"' in config and "vertical_tabs = true" in config, "Appearance choices lost")
+        check(not shared.exists() and not claude.exists(), "Declined skill was installed")
+        app.expect_shell(shell)
 
 
 @test

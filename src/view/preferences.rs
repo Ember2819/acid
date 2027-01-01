@@ -441,7 +441,7 @@ impl View {
         }
 
         let line = |y: f32, h: f32| Rect::new(r.x + pad, y, r.w - 2. * pad, h);
-        p.title(line(r.y, header), "Preferences", t.text());
+        p.text(line(r.y, header), "Preferences", 16., W::SEMIBOLD, t.text());
         if let Some(text) = message {
             let note = line(r.bottom() - footer - note_height + 7., 17.);
             let color = mix(t.text(), t.ansi[1], 0.56);
@@ -487,13 +487,23 @@ impl View {
                     _ => None,
                 };
                 if let Some(enabled) = toggle {
-                    let check = Rect::new(text.right() - 15., a.cy() - 7.5, 15., 15.).rounded();
-                    if enabled {
-                        p.round(check, 3., t.secondary(0.86));
-                        p.icon(Icon::Check, check, 11., t.panel());
-                    } else {
-                        p.panel(check, 3., t.panel(), Some(t.ink(0.4)));
-                    }
+                    let track = Rect::new(text.right() - 28., a.cy() - 8., 28., 16.).rounded();
+                    p.round(
+                        track,
+                        8.,
+                        if enabled {
+                            mix(t.panel(), t.accent, 0.34)
+                        } else {
+                            t.ink(0.24)
+                        },
+                    );
+                    let knob = Rect::new(
+                        track.x + if enabled { 14. } else { 2. },
+                        track.y + 2.,
+                        12.,
+                        12.,
+                    );
+                    p.round(knob, 6., if enabled { t.accent } else { t.dim(true) });
                     self.hit(Target::Preference(i, 1), visible);
                     continue;
                 }
@@ -524,8 +534,8 @@ impl View {
                         .min((text.w - label_w - 40.).max(8.));
                     let end = text.right() - 20.;
                     p.body(Rect::new(end - width, a.y, width, a.h), &value, t.text());
-                    let slot = Rect::new(end + 7., a.y, 13., a.h);
-                    p.icon(Icon::Down, slot, 13., t.dim(here));
+                    let slot = Rect::new(end + 6., a.y, 14., a.h);
+                    p.icon(Icon::Down, slot, 14., t.dim(here));
                     self.hit(Target::Preference(i, 0), visible);
                 } else {
                     let side = a.h - 2. * GUTTER;

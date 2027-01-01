@@ -38,6 +38,12 @@ impl Paint<'_> {
         self.text(r, text, TEXT, W::NORMAL, color)
     }
 
+    /// An even icon cell shares the label’s vertical midpoint at every scale.
+    pub(super) fn leading_icon(&mut self, r: Rect, icon: Icon, color: u32) -> Rect {
+        self.icon(icon, Rect { w: 16., ..r }, 16., color);
+        Rect::new(r.x + 24., r.y, r.w - 24., r.h)
+    }
+
     /// The name of a surface or of what is selected.
     pub(super) fn title(&mut self, r: Rect, text: &str, color: u32) -> f32 {
         self.text(r, text, TEXT, W::MEDIUM, color)
@@ -75,7 +81,7 @@ impl Paint<'_> {
     pub(super) fn surface(&mut self, r: Rect) {
         let blur = (r.h * 0.2).clamp(6., 22.);
         self.shadow(r, radius::SURFACE, blur, 0.34);
-        let (face, edge) = (self.theme.panel(), self.theme.ink(0.17));
+        let (face, edge) = (self.theme.panel(), self.theme.ink(0.165));
         self.panel(r, radius::SURFACE, face, Some(edge));
     }
 
@@ -168,15 +174,33 @@ impl View {
         let text = p.measure(label, TEXT, W::MEDIUM).ceil() + 1.;
         let width = (text + key + 24.).min(r.w);
         let r = Rect::new(r.right() - width, r.cy() - BUTTON * 0.5, width, BUTTON).rounded();
-        match (main, hot) {
-            (true, true) => p.tint(r, radius::ITEM, 0.2),
-            (true, false) | (false, true) => p.selected(r),
-            _ => {}
-        }
-        let color = if tone == Tone::Danger {
-            crate::theme::mix(t.ansi[1], t.text(), 0.2)
-        } else {
-            t.text()
+        let color = match tone {
+            Tone::Main => {
+                let face = if hot {
+                    crate::theme::mix(t.accent, t.text(), 0.15)
+                } else {
+                    t.accent
+                };
+                p.round(r, radius::ITEM, face);
+                if crate::theme::dark(face) {
+                    0xffffff
+                } else {
+                    0x101410
+                }
+            }
+            Tone::Danger => {
+                p.selected(r);
+                if hot {
+                    p.hovered(r);
+                }
+                crate::theme::mix(t.ansi[1], t.text(), 0.2)
+            }
+            Tone::Plain => {
+                if hot {
+                    p.selected(r);
+                }
+                t.text()
+            }
         };
         p.title(
             Rect::new(r.x + 12., r.y, r.w - key - 23., r.h),
@@ -185,7 +209,7 @@ impl View {
         );
         if main {
             let slot = Rect::new(r.right() - 27., r.y, 16., r.h);
-            p.icon(Icon::Return, slot, 13., t.secondary(0.7));
+            p.icon(Icon::Return, slot, 14., color);
         }
         self.hit(target, r);
         r.x - 4.

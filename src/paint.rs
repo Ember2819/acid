@@ -44,6 +44,7 @@ impl Fonts {
         let faces: &[&'static [u8]] = &[
             include_bytes!("../assets/fonts/Inter-Regular.ttf"),
             include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+            include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
         ];
         if let Err(e) = cx.text_system().add_fonts(
             faces
@@ -372,20 +373,6 @@ enum Elide {
     End,
 }
 
-impl Elide {
-    fn tab(title: &str) -> Self {
-        // Keep differentiating endings such as "-staging" or "west-2"
-        // on identifiers. Prose and unstructured titles read from the start.
-        if title.contains(['-', '_', '.', '/', ':'])
-            || title.ends_with(|c: char| c.is_ascii_digit())
-        {
-            Self::Middle
-        } else {
-            Self::End
-        }
-    }
-}
-
 /// Prefer a full component near the middle cut, especially when the
 /// final component is just a number (e.g. "west-1" beside "west-2").
 fn identifier_tail(text: &str, keep: usize) -> usize {
@@ -461,6 +448,15 @@ fn ellipsize<T>(
         }
     }
     best
+}
+
+/// A reading pause at each end, then a constant speed independent of refresh rate.
+fn title_shift(distance: f32, seconds: f32) -> f32 {
+    let travel = distance / 36.;
+    let half = travel + 0.7;
+    let phase = seconds % (2. * half);
+    let leg = (phase - half).abs();
+    ((travel - leg + 0.35) * 36.).clamp(0., distance)
 }
 
 pub struct Paint<'a> {
@@ -600,7 +596,7 @@ impl Paint<'_> {
         }
         let (key, svg) = icon.svg();
         let _ = self.window.paint_svg(
-            bounds(area.center(sz, sz).rounded()),
+            bounds(area.center(sz, sz).snapped(self.window.scale_factor())),
             key.into(),
             Some(svg.as_bytes()),
             TransformationMatrix::unit(),
@@ -737,9 +733,47 @@ impl Paint<'_> {
         self.label(r, text, size, weight, color, Elide::Middle);
     }
 
-    /// Whether the tab needs a full title on hover.
-    pub fn tab_label(&mut self, r: Rect, text: &str, weight: FontWeight, color: u32) -> bool {
-        self.label(r, text, 13., weight, color, Elide::tab(text)).1
+    /// Keep the original shaping (including ligatures and RTL runs) as the
+    /// title moves. Only the text and its faded edges belong to this mask.
+    pub fn travelling_label(
+        &mut self,
+        r: Rect,
+        text: &str,
+        weight: FontWeight,
+        color: u32,
+        face: u32,
+        elapsed: Option<f32>,
+    ) -> bool {
+        if r.w < 2. {
+            return false;
+        }
+        let line = self.shape(text, 13., weight, color);
+        let overflow = f32::from(line.width) - r.w;
+        if overflow <= 0. {
+            self.paint_label(&line, r, 13.);
+            return false;
+        }
+        let shift = elapsed.map_or(0., |seconds| title_shift(overflow, seconds));
+        self.clip(r, |p| {
+            p.paint_label(&line, r.offset(-shift, 0.), 13.);
+            for (left, space, angle) in [(true, shift, 90.), (false, overflow - shift, 270.)] {
+                let w = space.min(14.).min(r.w * 0.3);
+                if w < 1. {
+                    continue;
+                }
+                let edge = Rect::new(if left { r.x } else { r.right() - w }, r.cy() - 9., w, 18.);
+                let fade = gpui::linear_gradient(
+                    angle,
+                    gpui::linear_color_stop(ink(face, p.alpha), 0.),
+                    gpui::linear_color_stop(ink(face, 0.), 1.),
+                );
+                p.window.paint_quad(fill(bounds(edge), fade));
+            }
+        });
+        if elapsed.is_some() {
+            self.window.request_animation_frame();
+        }
+        true
     }
 
     fn label(
@@ -770,6 +804,11 @@ impl Paint<'_> {
             };
             line = short;
         }
+        self.paint_label(&line, r, sz);
+        (f32::from(line.width).min(r.w), truncated)
+    }
+
+    fn paint_label(&mut self, line: &ShapedLine, r: Rect, sz: f32) {
         let origin = point(
             self.window.pixel_snap(px(r.x)),
             self.window.pixel_snap(px(r.cy() - sz)),
@@ -782,7 +821,6 @@ impl Paint<'_> {
             self.window,
             self.cx,
         );
-        (f32::from(line.width).min(r.w), truncated)
     }
 
     pub fn centered(&mut self, r: Rect, text: &str, sz: f32, weight: FontWeight, color: u32) {
@@ -1390,10 +1428,24 @@ mod tests {
     use gpui::{ShapedGlyph, ShapedRun};
 
     #[test]
-    fn similar_tab_names_keep_their_distinguishing_endings() {
+    fn scrolling_title_stops_at_both_edges_then_reverses() {
+        for (t, x) in [
+            (0., 0.),
+            (1.35, 36.),
+            (2.7, 72.),
+            (3.05, 72.),
+            (4.05, 36.),
+            (5.4, 0.),
+        ] {
+            assert!((title_shift(72., t) - x).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn identifiers_keep_their_distinguishing_endings() {
         for last in ['1', '2'] {
             let title = format!("production-api-gateway-eu-west-{last}");
-            let short = ellipsize(&title, Elide::tab(&title), 0, |s| {
+            let short = ellipsize(&title, Elide::Middle, 0, |s| {
                 (s.chars().count() <= 13).then(|| s.to_owned())
             })
             .unwrap();
@@ -1404,7 +1456,7 @@ mod tests {
         }
         let fit = |s: &str| (s.chars().count() <= 8).then(|| s.to_owned());
         assert_eq!(
-            ellipsize("controller", Elide::tab("controller"), 7, fit).unwrap(),
+            ellipsize("controller", Elide::End, 7, fit).unwrap(),
             "control…"
         );
     }

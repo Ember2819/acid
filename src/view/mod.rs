@@ -24,6 +24,7 @@ mod shortcuts;
 mod stats;
 mod tabs;
 mod trace;
+mod welcome;
 mod windows;
 
 use std::{
@@ -89,6 +90,7 @@ impl Hold {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
+    Welcome,
     Agents,
     Commands,
     Shortcuts,
@@ -115,6 +117,7 @@ enum Menu {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
+    Welcome(welcome::Hit),
     Agent(agents::Hit),
     Stats(stats::Hit),
     Inventory(inventory::Hit),
@@ -273,6 +276,7 @@ struct View {
     incoming: Option<drop_files::Incoming>,
     hover: Option<Target>,
     hover_ready: bool,
+    hover_since: Instant,
     tab_hint: Option<(Rect, String)>,
     hover_timer: Option<gpui::Task<()>>,
     strip: bool,
@@ -302,6 +306,7 @@ struct View {
     stats: stats::Stats,
     inventory: inventory::Inventory,
     hub: hub::Hub,
+    welcome: Option<welcome::Setup>,
     review: review::Review,
     link: Option<(Id, crate::text_index::Link)>,
     link_press: Option<(f32, f32)>,
@@ -359,7 +364,7 @@ impl View {
             weak.update(cx, |this, cx| this.can_close(cx))
                 .unwrap_or(true)
         });
-        Self {
+        let mut view = Self {
             handle: gpui::WindowHandle::new(window.window_handle().window_id()),
             saving: None,
             restoring: None,
@@ -392,6 +397,7 @@ impl View {
             incoming: None,
             hover: None,
             hover_ready: false,
+            hover_since: Instant::now(),
             tab_hint: None,
             hover_timer: None,
             strip: false,
@@ -419,6 +425,7 @@ impl View {
             stats: stats::Stats::default(),
             inventory: Default::default(),
             hub: Default::default(),
+            welcome: None,
             review: Default::default(),
             link: None,
             link_press: None,
@@ -428,7 +435,11 @@ impl View {
             toast: None,
             last_title: String::new(),
             pinch: 0.,
+        };
+        if single.is_none() && view.workspace.read(cx).welcome {
+            view.open_welcome(view.workspace.clone().read(cx));
         }
+        view
     }
 
     // Keep returning the visible pane until draw selects a successor. If it
@@ -570,6 +581,7 @@ impl View {
         let old = self.hover.and_then(Target::tab);
         let tab = target.and_then(Target::tab);
         self.hover = target;
+        self.hover_since = Instant::now();
         cx.notify();
         // Give the close control its own tooltip instead of opening a
         // preview strip under a pointer about to dismiss a tab.

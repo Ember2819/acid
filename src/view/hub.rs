@@ -1,11 +1,13 @@
 //! Live inbox across sessions. A slow or unavailable machine cannot delay
 //! local updates or hide reports from a different computer.
 use super::*;
+use crate::icons::Icon;
 use backend::{
     hub::{self, Action as Mode, Board, Machine},
     remote::{link::Place, tailnet},
     session::automation::Status,
 };
+use gpui::FontWeight as W;
 use parts::{FIELD, GUTTER, INSET};
 use std::collections::BTreeMap;
 const ROW: f32 = 52.;
@@ -13,6 +15,7 @@ const ROW: f32 = 52.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Hit {
     Page(bool),
+    ToggleIdle,
     Open(usize),
     Connect,
     Setup,
@@ -75,6 +78,7 @@ impl Change {
 #[derive(Default)]
 pub(super) struct Hub {
     machines: bool,
+    show_idle: bool,
     boards: BTreeMap<String, Result<Board, String>>,
     peers: Vec<Machine>,
     poll: Option<Task<()>>,
@@ -100,6 +104,7 @@ struct Row {
     saved: bool,
     title: String,
     detail: String,
+    location: String,
     label: String,
     age: String,
     status: Status,
@@ -107,8 +112,15 @@ struct Row {
 
 impl Hub {
     fn rows(&self, query: &str) -> Vec<Row> {
+        self.inbox(query).0
+    }
+
+    /// Search always includes idle shells and recovery entries. Idle rows can
+    /// never displace a question or failure when the board refreshes.
+    fn inbox(&self, query: &str) -> (Vec<Row>, usize) {
+        let mut idle = 0;
         let mut rows = vec![];
-        let q = query.to_lowercase();
+        let q = query.trim().to_lowercase();
         for (machine, result) in &self.boards {
             let Ok(board) = result else { continue };
             for s in &board.sessions {
@@ -122,15 +134,16 @@ impl Hub {
                     Some("local") => "Local server",
                     Some(host) => self.labels.get(host).map_or(host, String::as_str),
                 };
-                let path = format!("{computer}  /  {}", s.name);
+                let path = format!("{computer}  ·  {}", s.name);
                 if s.items.is_empty() {
                     rows.push(Row {
+                        detail: computer.into(),
                         host,
                         session: s.name.clone(),
                         id: None,
                         saved: s.saved,
                         title: s.name.clone(),
-                        detail: path,
+                        location: path,
                         label: if s.saved { "Restore" } else { "Open" }.into(),
                         age: String::new(),
                         status: Status::Idle,
@@ -138,22 +151,46 @@ impl Hub {
                     continue;
                 }
                 for item in &s.items {
+                    if q.is_empty() && item.status == Status::Idle {
+                        idle += 1;
+                        if !self.show_idle {
+                            continue;
+                        }
+                    }
                     let project = std::path::Path::new(&item.project)
                         .file_name()
                         .unwrap_or_default()
                         .to_string_lossy();
-                    let title = if item.task.is_empty() {
-                        item.title.clone()
+                    let has_task = !item.task.trim().is_empty() && item.task != item.title;
+                    let title = if has_task { &item.task } else { &item.title }.clone();
+                    let mut context = vec![];
+                    if has_task {
+                        context.push(item.title.as_str());
+                    }
+                    if !project.is_empty() && project != title {
+                        context.push(project.as_ref());
+                    }
+                    if host.is_some() {
+                        context.push(computer);
+                    }
+                    if context.is_empty() {
+                        context.push(&s.name);
+                    }
+                    let detail = context.join("  ·  ");
+                    let folder = if machine.is_empty() {
+                        crate::terminal::short_path(std::path::Path::new(&item.project))
                     } else {
-                        format!("{}   ·   {}", item.title, item.task)
+                        item.project.clone()
                     };
-                    let detail = format!(
-                        "{path}  /  {project}  ·  #{}{}",
+                    let location = format!(
+                        "{path}  ·  {folder}  ·  #{}{}",
                         item.id,
                         if item.isolated { "  ·  Worktree" } else { "" }
                     );
                     let age = if item.status == Status::Idle {
                         String::new()
+                    } else if item.seconds < 5 {
+                        "Now".into()
                     } else {
                         crate::workspace::short_time(Duration::from_secs(item.seconds))
                     };
@@ -164,6 +201,7 @@ impl Hub {
                         saved: false,
                         title,
                         detail,
+                        location,
                         label: item.label.clone(),
                         age,
                         status: item.status,
@@ -172,9 +210,13 @@ impl Hub {
             }
         }
         rows.retain(|r| {
-            [&r.title, &r.detail, &r.label]
-                .iter()
-                .any(|v| v.to_lowercase().contains(&q))
+            q.is_empty()
+                || [&r.title, &r.detail, &r.label, &r.location]
+                    .iter()
+                    .any(|v| v.to_lowercase().contains(&q))
+                || r.host
+                    .as_ref()
+                    .is_some_and(|h| h.to_lowercase().contains(&q))
         });
         rows.sort_by(|a, b| {
             (a.status.priority(), !a.saved, &a.host, &a.session, a.id).cmp(&(
@@ -185,7 +227,7 @@ impl Hub {
                 b.id,
             ))
         });
-        rows
+        (rows, idle)
     }
 }
 
@@ -402,6 +444,12 @@ impl View {
                 }
                 self.hub.confirm = Some(Change::Install(host.into()));
             }
+            Hit::ToggleIdle => {
+                self.hub.show_idle = !self.hub.show_idle;
+                self.hub.navigated = false;
+                self.choice = 0;
+                self.menu_scroll = Default::default();
+            }
             Hit::Page(machine) => {
                 self.cancel_field_paste();
                 self.hub.machines = machine;
@@ -532,6 +580,9 @@ impl View {
             self.hub.navigated = true;
         }
         match k.key.as_str() {
+            "i" if !machines && k.modifiers.control && self.edit.value().trim().is_empty() => {
+                self.hub_click(Hit::ToggleIdle, desk, cx)
+            }
             "h" if machines && k.modifiers.control => self.hub_click(Hit::Share, desk, cx),
             "home" if self.edit.value().is_empty() => self.choice = 0,
             "end" if self.edit.value().is_empty() => self.choice = n - 1,
@@ -567,13 +618,29 @@ impl View {
         let machines = self.hub.machines;
         let t = p.theme;
         let area = self.size.inset(8.);
-        let r = area.center(720., 544.).clamp_inside(area).rounded();
+        let (rows, idle) = if machines {
+            (vec![], 0)
+        } else {
+            self.hub.inbox(self.edit.value())
+        };
+        let r = if machines {
+            area.center(720., 544.)
+        } else {
+            // Keep search under the pointer as the result set changes.
+            let height = 3. * FIELD + 2. * GUTTER + ROW * rows.len().clamp(2, 7) as f32;
+            let y = self
+                .drop(area)
+                .min((area.bottom() - 3. * FIELD - 2. * GUTTER - 7. * ROW).max(area.y));
+            Rect::new(area.cx() - 310., y, 620., height)
+        }
+        .clamp_inside(area)
+        .rounded();
         self.hit(Target::Dismiss, self.size);
         self.hit(Target::Menu, r);
         p.surface(r);
         let line = |y, h| Rect::new(r.x + INSET, y, r.w - 2. * INSET, h);
         let items = [
-            ("Activity inbox", Target::Hub(Hit::Page(false))),
+            ("Inbox", Target::Hub(Hit::Page(false))),
             ("Machines", Target::Hub(Hit::Page(true))),
         ];
         let slot = Rect::new(
@@ -583,9 +650,19 @@ impl View {
             26.,
         );
         self.values(p, slot, &items, usize::from(machines), Key::Segment(106), r);
-        let ok = self.hub.boards.values().filter(|v| v.is_ok()).count();
-        if r.w > 410. && !machines {
-            p.note_end(line(r.y, FIELD), &format!("{ok} connected"), t.dim(false));
+        if idle > 0 {
+            let action = if self.hub.show_idle {
+                "Hide idle"
+            } else {
+                "Show idle"
+            };
+            self.button(
+                p,
+                line(r.y, FIELD),
+                &format!("{action} ({idle})"),
+                Target::Hub(Hit::ToggleIdle),
+                parts::Tone::Plain,
+            );
         }
         p.rule(r.x + 1., r.y + FIELD, r.w - 2.);
         let mut field = line(r.y + FIELD, FIELD);
@@ -654,7 +731,8 @@ impl View {
         let hint = if machines {
             "Manual connection  ·  ts:device or SSH host, then optional session"
         } else {
-            "Filter by project, machine, agent or status…"
+            field = p.leading_icon(field, Icon::Search, t.dim(false));
+            "Search all terminals…"
         };
         self.ime.field = Some(self.edit.draw(p, field, hint));
         let top = field.bottom();
@@ -665,7 +743,6 @@ impl View {
             r.w - 2. * GUTTER,
             r.bottom() - top - FIELD - GUTTER,
         );
-        let rows = self.hub.rows(self.edit.value());
         let count = if machines {
             self.hub.peers.len()
         } else {
@@ -681,6 +758,8 @@ impl View {
             } else {
                 "No servers online. Choose Share this machine on your other computer."
             }
+        } else if self.hub.seen && self.edit.value().trim().is_empty() {
+            "No new activity"
         } else if self.hub.seen {
             "No matching terminals"
         } else {
@@ -717,6 +796,14 @@ impl View {
                 gpui::FontWeight::NORMAL,
                 t.dim(false),
             );
+        } else if count == 0 && !machines {
+            let label = list.center(list.w, 24.);
+            if list.h >= 90. {
+                p.icon(Icon::Inbox, label.offset(0., -16.), 22., t.dim(false));
+                p.centered(label.offset(0., 12.), empty, 13., W::MEDIUM, t.dim(true));
+            } else {
+                p.centered(label, empty, 13., W::NORMAL, t.dim(false));
+            }
         } else if count == 0 {
             p.note(line(list.y, FIELD), empty, t.dim(false));
         }
@@ -804,17 +891,35 @@ impl View {
                 );
             } else {
                 let item = &rows[i];
+                let here = i == self.choice;
                 let color = match item.status {
                     Status::Blocked => t.ansi[3],
                     Status::Failed => t.ansi[1],
-                    Status::Reported | Status::Complete => t.ansi[2],
-                    Status::Working => t.accent,
-                    Status::Idle => t.dim(false),
+                    Status::Reported => t.ansi[2],
+                    Status::Working => t.ansi[4],
+                    Status::Complete | Status::Idle => t.dim(here),
                 };
-                let w = p.note_end(upper, &item.label, color);
-                p.title(Rect { w, ..upper }, &item.title, t.text());
-                let w = p.note_end(lower, &item.age, t.dim(false));
-                p.note(Rect { w, ..lower }, &item.detail, t.dim(i == self.choice));
+                let mut text = line(row.y, ROW);
+                let dot = Rect::new(text.x + 2., text.cy() - 3., 6., 6.);
+                if matches!(
+                    item.status,
+                    Status::Blocked | Status::Failed | Status::Reported | Status::Working
+                ) {
+                    p.round(dot, 3., color);
+                } else {
+                    p.panel(dot, 3., t.panel(), Some(color));
+                }
+                text.x += 19.;
+                text.w -= 19.;
+                let label_width =
+                    (p.measure(&item.label, parts::NOTE, W::MEDIUM).ceil() + 1.).min(text.w * 0.48);
+                let status = Rect::new(text.right() - label_width, upper.y, label_width, upper.h);
+                p.text(status, &item.label, parts::NOTE, W::MEDIUM, color);
+                let title = Rect::new(text.x, upper.y, status.x - text.x - 12., upper.h);
+                p.title(title, &item.title, t.text());
+                let detail = Rect::new(text.x, lower.y, text.w, lower.h);
+                let w = p.note_end(detail, &item.age, t.dim(here));
+                p.note(Rect { w, ..detail }, &item.detail, t.dim(here));
             }
         }
         self.menu_scroll.draw_thumb(p, list, ROW);
@@ -840,33 +945,139 @@ impl View {
                 "A machine is offline. Check Machines for details.",
                 t.ansi[3],
             );
-        } else {
-            let tip = if machines {
-                if !self.edit.value().is_empty() && !self.edit.value().starts_with("ts:") {
-                    foot.w = self.button(
-                        p,
-                        foot,
-                        "SSH setup…",
-                        Target::Hub(Hit::Setup),
-                        parts::Tone::Plain,
-                    ) - foot.x
-                        - 8.;
-                    "Enter to connect and save"
-                } else {
-                    foot.w = self.button(
-                        p,
-                        foot,
-                        "Copy install command",
-                        Target::Hub(Hit::CopyInstall),
-                        parts::Tone::Plain,
-                    ) - foot.x
-                        - 8.;
-                    "Select a server to pair or connect   ·   Ctrl H for sharing"
-                }
+        } else if !machines {
+            if let Some(item) = rows.get(self.choice) {
+                let w = p.note_end(
+                    foot,
+                    if item.saved {
+                        "Enter to restore"
+                    } else {
+                        "Enter to open"
+                    },
+                    t.dim(true),
+                );
+                p.identifier(
+                    Rect { w, ..foot },
+                    &item.location,
+                    parts::NOTE,
+                    W::NORMAL,
+                    t.dim(false),
+                );
+            } else if idle > 0 {
+                p.note(foot, "Ctrl I   Show idle terminals", t.dim(false));
             } else {
-                "Enter to open   ·   Tab for machines"
+                p.note(foot, "Tab   Machines", t.dim(false));
+            }
+        } else {
+            let tip = if !self.edit.value().is_empty() && !self.edit.value().starts_with("ts:") {
+                foot.w = self.button(
+                    p,
+                    foot,
+                    "SSH setup…",
+                    Target::Hub(Hit::Setup),
+                    parts::Tone::Plain,
+                ) - foot.x
+                    - 8.;
+                "Enter to connect and save"
+            } else {
+                foot.w = self.button(
+                    p,
+                    foot,
+                    "Copy install command",
+                    Target::Hub(Hit::CopyInstall),
+                    parts::Tone::Plain,
+                ) - foot.x
+                    - 8.;
+                "Select a server to pair or connect   ·   Ctrl H for sharing"
             };
             p.note(foot, tip, t.dim(false));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use backend::{hub::Session, session::automation::Item};
+
+    fn board() -> Hub {
+        let items = [
+            Status::Idle,
+            Status::Working,
+            Status::Failed,
+            Status::Blocked,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, status)| Item {
+            id: i as Id + 1,
+            title: format!("Worker {i}"),
+            project: "/projects/client/atlas".into(),
+            task: if i == 0 {
+                "Audit typography".into()
+            } else {
+                String::new()
+            },
+            status,
+            label: status.label().into(),
+            seconds: 12,
+            isolated: false,
+        })
+        .collect();
+        let board = Board {
+            sessions: vec![
+                Session {
+                    name: "studio".into(),
+                    server: true,
+                    saved: false,
+                    items,
+                },
+                Session {
+                    name: "backup".into(),
+                    server: true,
+                    saved: true,
+                    items: vec![],
+                },
+            ],
+        };
+        let mut hub = Hub::default();
+        hub.boards.insert("render-server".into(), Ok(board));
+        hub.labels.insert("render-server".into(), "Laptop".into());
+        hub
+    }
+
+    #[test]
+    fn hide_idle_shells_without_hiding_recovery_or_interruptions() {
+        let mut hub = board();
+        let (rows, hidden) = hub.inbox("");
+        assert_eq!(hidden, 1);
+        assert_eq!(
+            rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+            [Some(4), Some(3), Some(2), None]
+        );
+        assert!(rows.last().unwrap().saved);
+        hub.show_idle = true;
+        assert_eq!(hub.rows("").last().unwrap().id, Some(1));
+    }
+
+    #[test]
+    fn search_finds_idle_tasks_by_name_status_project_worker_and_host() {
+        let hub = board();
+        for q in [
+            "TypoGraphy",
+            "ready",
+            "client/",
+            "atlas",
+            "worker 0",
+            "Laptop",
+            "render-server",
+            "studio",
+        ] {
+            let rows = hub.rows(q);
+            let row = rows.iter().find(|r| r.id == Some(1)).unwrap();
+            assert_eq!(row.title, "Audit typography");
+            assert_eq!(row.detail, "Worker 0  ·  atlas  ·  Laptop");
+        }
+        assert!(hub.rows("unrelated").is_empty());
     }
 }

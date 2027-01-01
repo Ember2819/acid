@@ -32,6 +32,7 @@ pub enum Action {
     Shortcuts,
     TabAt(usize),
     Preferences,
+    Welcome,
     Sessions,
     Session(usize),
     CreateSession,
@@ -193,6 +194,7 @@ pub fn commands(
             "Ctrl Alt S",
             Icon::Book,
         );
+        add(Welcome, "Welcome to Acid", "", Icon::Acid);
         add(Stats, "Token usage", "Ctrl Shift U", Icon::Stats);
         for provider in Provider::ALL {
             add(

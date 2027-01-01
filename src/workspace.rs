@@ -54,6 +54,7 @@ pub struct Workspace {
     pub editing: Option<WindowId>,
     pub sidebar: bool,
     pub overview_on_open: bool,
+    pub welcome: bool,
     file_error: Option<String>,
     reload: async_channel::Sender<()>,
     /// A slow background read must never undo a more recent save.
@@ -150,6 +151,7 @@ impl Workspace {
             font_size,
             sidebar,
             overview_on_open: opts.overview,
+            welcome: false,
             ephemeral: opts.ephemeral,
             resume: opts.resume,
             first_focus: opts.focus,

@@ -26,19 +26,7 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self {
-            background: 0x13161d,
-            foreground: 0xdce2eb,
-            accent: 0x71adff,
-            selection: 0x344f73,
-            selection_text: 0xf3f7fd,
-            cursor: 0xe4e9f4,
-            ansi: [
-                0x161923, 0xf3818a, 0x87d6a2, 0xe5c28a, 0x81b5fa, 0xc5a2ee, 0x75cdd6, 0xd8dce6,
-                0x778398, 0xff97a0, 0xa1e5b3, 0xf7d9a9, 0x9acaff, 0xddbcff, 0x93e3e8, 0xf7f9fd,
-            ],
-            contrast: crate::contrast::Level::Auto,
-        }
+        palettes::ACID.palette.unwrap()
     }
 }
 
@@ -84,11 +72,11 @@ impl Theme {
         mix(
             self.background,
             if dark(self.background) {
-                0x000107
+                0x000000
             } else {
-                0x818693
+                0x878b8c
             },
-            if dark(self.background) { 0.37 } else { 0.12 },
+            if dark(self.background) { 0.31 } else { 0.095 },
         )
     }
     pub fn ink(self, opacity: f32) -> u32 {
@@ -109,7 +97,7 @@ impl Theme {
     }
     pub fn panel(self) -> u32 {
         if dark(self.background) {
-            self.ink(0.073)
+            self.ink(0.06)
         } else {
             0xffffff
         }

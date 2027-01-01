@@ -15,7 +15,12 @@ use crate::{
 };
 
 /// `far` is the other side of a session that runs in another process.
-pub fn run(options: Options, instance: Instance, far: Option<Connected>) -> Result<ExitCode> {
+pub fn run(
+    options: Options,
+    instance: Instance,
+    far: Option<Connected>,
+    welcome: bool,
+) -> Result<ExitCode> {
     let mut display = GraphicalEnvironment::detect();
     // GPUI takes the activation token from the process when it starts.
     display.activation_token = launch::startup_token();
@@ -32,8 +37,11 @@ pub fn run(options: Options, instance: Instance, far: Option<Connected>) -> Resu
                 result.context("Could not connect to the display")?;
                 let (workspace, initial) =
                     cx.update(|cx| Workspace::prepare(options, far, command_result, cx))?;
-                cx.update(|cx| view::open(workspace.clone(), Some(initial), cx))
-                    .await?;
+                cx.update(|cx| {
+                    workspace.update(cx, |desk, _| desk.welcome = welcome);
+                    view::open(workspace.clone(), Some(initial), cx)
+                })
+                .await?;
                 // Leave any concurrent launches queued on the kernel socket until
                 // the first window opens. A failed start releases the name.
                 if let Instance::Owner(listener) = instance {

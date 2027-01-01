@@ -4,6 +4,7 @@ use super::{
 };
 
 const BAR: f32 = FIELD;
+const AGENT_ROW: f32 = 36.;
 /// The words above the two lists of the builder.
 const HEAD: f32 = 24.;
 
@@ -18,10 +19,9 @@ impl View {
         let count = self.agents.available.len();
         let top = BAR + 1. + GUTTER;
         let offered = page == Page::Open && self.agents.skill != Skill::Known;
-        let runner = page == Page::Open && !self.agents.available.is_empty() && area.h >= 200.;
-        let foot = (usize::from(offered) + usize::from(runner)) as f32 * BAR;
+        let foot = if offered { BAR } else { 0. };
         let (width, height) = match page {
-            Page::Open => (440., count.max(2) as f32 * ROW + GUTTER + foot),
+            Page::Open => (460., count.max(2) as f32 * AGENT_ROW + GUTTER + foot),
             Page::Setup => (
                 560.,
                 HEAD + self.builder_rows() as f32 * ROW + 10. + 2. * BAR + self.trust_height(),
@@ -57,32 +57,6 @@ impl View {
                     (body.h - GUTTER - foot).max(0.),
                 );
                 self.draw_agent_list(list, p);
-                if runner {
-                    let y = r.bottom() - foot;
-                    let t = p.theme;
-                    p.rule(r.x + 1., y, r.w - 2.);
-                    let row = Rect::new(
-                        r.x + GUTTER,
-                        y + GUTTER,
-                        r.w - 2. * GUTTER,
-                        BAR - 2. * GUTTER,
-                    );
-                    let hit = Target::Agent(Hit::Page(Page::Setup));
-                    self.hit(hit, row);
-                    if self.hover == Some(hit) {
-                        p.hovered(row);
-                    }
-                    let icon = Rect::new(r.x + INSET, row.y, SIGN, row.h);
-                    p.icon(Icon::Agents, icon, SIGN, t.accent);
-                    let label = Rect::new(
-                        icon.right() + 9.,
-                        row.y,
-                        r.w - 2. * INSET - SIGN - 9.,
-                        row.h,
-                    );
-                    let w = p.note_end(label, "T", t.dim(false));
-                    p.title(Rect { w, ..label }, "Set up a team", t.text());
-                }
                 if offered {
                     let line = Rect::new(r.x, r.bottom() - BAR, r.w, BAR);
                     self.draw_skill(line, p);
@@ -123,8 +97,9 @@ impl View {
         if self.hover == Some(hit) {
             p.hovered(row);
         }
+        let line = p.leading_icon(line, Icon::Acid, t.dim(true));
         let left = p.note_end(line, "S", t.dim(false));
-        p.body(Rect { w: left, ..line }, "Install agent skill", t.text());
+        p.body(Rect { w: left, ..line }, "Install Acid skill", t.text());
     }
 
     /// The pages by name, with the folder beside them.
@@ -132,61 +107,52 @@ impl View {
         let t = p.theme;
         let pages: Vec<_> = self.agents.pages().collect();
         let label = |page: &Page| match page {
-            Page::Open => "Open agent",
+            Page::Open => "Agents",
             Page::Setup => "New team",
             Page::Map(_) => "Team map",
         };
-        let pad = INSET - 6.;
-        let widths = pages.iter().map(|page| {
-            let text = p.measure(label(page), TEXT, W::NORMAL).ceil() + 1.;
-            text + 2. * pad
-        });
-        let widths: Vec<_> = widths.collect();
-        let scale = ((r.w - 12.) / widths.iter().sum::<f32>()).min(1.);
-        let mut x = r.x + 6.;
-        let mut slots = vec![];
-        for width in widths {
-            slots.push(Rect::new(x, r.y + 7., width * scale, r.h - 14.));
-            x += width * scale + 2.;
+        let items: Vec<_> = pages
+            .iter()
+            .map(|page| (label(page), Target::Agent(Hit::Page(*page))))
+            .collect();
+        let current = pages
+            .iter()
+            .position(|&page| page == self.agents.page)
+            .unwrap_or(0);
+        let width = p.values_width(&items).min(r.w - 52.);
+        let tabs = Rect::new(r.x + 6., r.y + 6., width, r.h - 12.);
+        self.values(p, tabs, &items, current, Key::Segment(100), r);
+        let width = p.measure("Skills & MCP", TEXT, W::NORMAL).ceil() + 42.;
+        let long = r.right() - tabs.right() >= width + 14.;
+        let width = if long { width } else { 30. };
+        let slot = Rect::new(r.right() - width - 6., tabs.y, width, tabs.h);
+        let hit = Target::Agent(Hit::Inventory);
+        self.hit(hit, slot);
+        let hot = self.hover == Some(hit);
+        if hot {
+            p.hovered(slot);
         }
-        let at = pages.iter().position(|page| *page == self.agents.page);
-        // Relative, since the whole panel moves and grows as well.
-        let chosen = slots[at.unwrap_or(0)].offset(-r.x, -r.y);
-        let thumb = self.motion.rect(Key::Segment(100), chosen, chosen, 130.);
-        p.selected(thumb.offset(r.x, r.y).rounded());
-        for (page, slot) in pages.iter().zip(slots) {
-            let hit = Target::Agent(Hit::Page(*page));
-            self.hit(hit, slot);
-            let lit = self.agents.page == *page || self.hover == Some(hit);
-            let color = if lit { t.text() } else { t.dim(false) };
-            p.centered(slot, label(page), TEXT, W::NORMAL, color);
-        }
-        let width = p.measure("Skills & MCP", TEXT, W::NORMAL).ceil() + 36.;
-        if r.right() - x > width + 5. {
-            let slot = Rect::new(x + 4., r.y + 7., width, r.h - 14.);
-            let hit = Target::Agent(Hit::Inventory);
-            self.hit(hit, slot);
-            if self.hover == Some(hit) {
-                p.hovered(slot);
-            }
-            p.icon(
+        let color = if hot { t.text() } else { t.dim(true) };
+        if long {
+            let label = p.leading_icon(
+                Rect::new(slot.x + 8., slot.y, slot.w - 16., slot.h),
                 Icon::Book,
-                Rect::new(slot.x + 6., slot.y, 16., slot.h),
-                15.,
+                color,
+            );
+            p.body(label, "Skills & MCP", color);
+        } else {
+            p.icon(Icon::Book, slot, 16., color);
+        }
+        let space = slot.x - tabs.right() - 26.;
+        if space > 56. {
+            let x = tabs.right() + 14.;
+            p.identifier(
+                Rect::new(x, r.y, space, r.h),
+                folder,
+                NOTE,
+                W::NORMAL,
                 t.dim(false),
             );
-            p.body(
-                Rect::new(slot.x + 27., slot.y, slot.w - 32., slot.h),
-                "Skills & MCP",
-                t.text(),
-            );
-            x = slot.right();
-        }
-        let space = r.right() - INSET - x - 16.;
-        if space > 60. {
-            let width = (p.measure(folder, NOTE, W::NORMAL).ceil() + 1.).min(space);
-            let slot = Rect::new(r.right() - INSET - width, r.y, width, r.h);
-            p.identifier(slot, folder, NOTE, W::NORMAL, t.dim(false));
         }
     }
 
@@ -194,16 +160,16 @@ impl View {
         let count = self.agents.available.len();
         let t = p.theme;
         if count == 0 {
-            let line = Rect::new(r.x + INSET - GUTTER, r.y, r.w - 2. * INSET, ROW);
-            p.body(line, "No agent CLI found on PATH", t.text());
-            let hint = "Install Codex, Claude Code or OpenCode to get started.";
+            let line = Rect::new(r.x + INSET - GUTTER, r.y, r.w - 2. * INSET, AGENT_ROW);
+            p.body(line, "No agent CLI found", t.text());
+            let hint = "Install a supported CLI, then reopen this menu.";
             p.note(line.offset(0., 22.), hint, t.dim(false));
             return;
         }
-        let rows = ((r.h / ROW).round() as usize).clamp(1, count);
+        let rows = ((r.h / AGENT_ROW) as usize).clamp(1, count);
         self.choice = self.choice.min(count - 1);
         let first = self.menu_scroll.reveal(self.choice, count, rows);
-        let line = |i: usize| Rect::new(r.x, r.y + i as f32 * ROW, r.w, ROW);
+        let line = |i: usize| Rect::new(r.x, r.y + i as f32 * AGENT_ROW, r.w, AGENT_ROW);
         let target = line(self.choice - first).offset(-r.x, -r.y);
         let focus = self.motion.rect(Key::Choice, target, target, 90.);
         p.selected(focus.offset(r.x, r.y));
@@ -220,10 +186,23 @@ impl View {
             draw_sign(p, sign, provider);
             let x = sign.right() + 9.;
             let text = Rect::new(x, frame.y, frame.right() - INSET + GUTTER - x, frame.h);
-            let left = p.note_end(text, provider.command(), t.dim(here));
-            p.body(Rect { w: left, ..text }, provider.label(), t.text());
+            if here {
+                p.icon(
+                    Icon::Return,
+                    Rect {
+                        x: text.right() - 16.,
+                        w: 16.,
+                        ..text
+                    },
+                    14.,
+                    t.dim(true),
+                );
+                p.title(text, provider.label(), t.text());
+            } else {
+                p.body(text, provider.label(), t.foreground);
+            }
         }
-        self.menu_scroll.draw_thumb(p, r, ROW);
+        self.menu_scroll.draw_thumb(p, r, AGENT_ROW);
     }
 
     /// Both lists of the builder keep their place while the team grows.

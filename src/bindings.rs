@@ -42,7 +42,7 @@
 //! - Views: `overview` (ctrl-shift-o), `go-to-terminal` (ctrl-shift-k), `float`
 //!   (ctrl-shift-space), `pop-out` (ctrl-alt-enter, which also returns the window), `dock`,
 //!   `fullscreen` (f11), `commands` (ctrl-shift-p, ctrl-?, f1), `preferences` (ctrl-,),
-//!   `keyboard-shortcuts`
+//!   `keyboard-shortcuts`, `welcome`
 //! - Text: `copy` (ctrl-shift-c), `copy-mode` (ctrl-shift-m), `paste` (ctrl-shift-v), `select-all` (ctrl-shift-a), `find-all` (ctrl-shift-h), `find`
 //!   (ctrl-shift-f), `increase-text-size` (ctrl-+, ctrl-=), `decrease-text-size` (ctrl--),
 //!   `reset-text-size` (ctrl-0), `reset-input`
@@ -124,6 +124,7 @@ const ACTIONS: &[(&str, Action)] = &[
     ("commands", Action::Commands),
     ("keyboard-shortcuts", Action::Shortcuts),
     ("preferences", Action::Preferences),
+    ("welcome", Action::Welcome),
     ("copy", Action::Copy),
     ("copy-mode", Action::CopyMode),
     ("previous-prompt", Action::PreviousPrompt),

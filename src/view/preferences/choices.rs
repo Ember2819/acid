@@ -314,9 +314,22 @@ impl View {
                         width -= 100.;
                         let strip = Rect::new(a.right() - 98., a.cy() - 8., 90., 16.).rounded();
                         p.panel(strip, 3., palette.background, Some(t.ink(0.16)));
-                        for (i, &color) in palette.ansi[1..=6].iter().enumerate() {
-                            let x = strip.x + 6. + i as f32 * 14.;
-                            p.round(Rect::new(x, strip.y + 5., 8., 6.), 1., color);
+                        p.round(
+                            Rect::new(strip.x + 5., strip.y + 4., 22., 8.),
+                            2.,
+                            palette.accent,
+                        );
+                        for (i, color) in [
+                            palette.foreground,
+                            palette.ansi[2],
+                            palette.ansi[4],
+                            palette.ansi[1],
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let x = strip.x + 35. + i as f32 * 14.;
+                            p.round(Rect::new(x, strip.y + 4., 8., 8.), 2., color);
                         }
                     }
                     let here = i == picker.index;

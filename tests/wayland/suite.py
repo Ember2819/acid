@@ -1127,6 +1127,92 @@ def agent_call(app, pane, index):
     return json.loads(app.wait_file(f"call-{pane}-{index}"))
 
 
+@contextmanager
+def first_run_home(desk):
+    """Keep both the completion marker and the skill copies private to this test."""
+    with tempfile.TemporaryDirectory(dir=desk.root) as root, offline_agents(desk):
+        home = Path(root)
+        shutil.copy(desk.dirs["home"] / ".bashrc", home / ".bashrc")
+        with patch.dict(desk.env, HOME=root, XDG_STATE_HOME=str(home / "state")):
+            yield (home / "state/multi-term/welcome-v1",
+                   home / ".agents/skills/acid/SKILL.md", home / ".claude/skills/acid/SKILL.md")
+
+
+@test
+def welcome_install(desk):
+    """Preview, back and finish. A second launch should accept shell input immediately."""
+    config = desk.dirs["config"] / "multi-term/config.toml"
+    with first_run_home(desk) as (marker, shared, claude):
+        app = desk.app(plain=True)
+        [shell] = app.launch()
+        app.press("Right", "Tab", "Return", "Left")
+        check(not any(path.exists() for path in (config, marker, shared, claude)), "Preview wrote files")
+        app.press("Return", "Return")
+        desk.until("welcome completion", marker.is_file)
+        equal(shared.read_text(), claude.read_text(), "Both skill copies")
+        check("name: acid" in shared.read_text(), "Missing skill content")
+        settings = tomllib.loads(config.read_text())
+        equal(settings["theme"], "tide", "Selected theme")
+        equal(settings["vertical_tabs"], True, "Selected tab position")
+        app.expect_shell(shell)
+        app.press("ctrl+shift+q", "Return")
+        equal(app.wait_exit(), 0, "End first session")
+        app = desk.app(plain=True)
+        [shell] = app.launch()
+        app.expect_shell(shell, where="after first-run completion")
+
+
+@test
+def welcome_skip_and_replay(desk):
+    """Skipping and clearing the optional skill should both leave agent folders alone."""
+    with first_run_home(desk) as (marker, shared, claude):
+        app = desk.app(plain=True)
+        [shell] = app.launch()
+        app.press("Right", "Escape")
+        desk.until("skip marker", marker.is_file)
+        config = desk.dirs["config"] / "multi-term/config.toml"
+        check(not config.exists(), "Skip saved preferences")
+        app.press("F1")
+        app.type("Welcome to Acid", enter=True)
+        app.press("Right", "Return", "space", "Return")
+        desk.until("preferences after replay", config.is_file)
+        check(not shared.exists() and not claude.exists(), "Declined skill was installed")
+        app.expect_shell(shell)
+
+
+@test
+def welcome_existing_session(desk):
+    """A plain launch during an upgrade preserves the running session and a foreign skill."""
+    with first_run_home(desk) as (marker, shared, claude):
+        shared.parent.mkdir(parents=True)
+        shared.write_text("my skill")
+        # A prior desktop owns main without ever entering first-run setup.
+        main = desk.app("--session", "main")
+        [active] = main.launch()
+        main.press("ctrl+shift+b")
+        desk.until("main detached", lambda: not main.windows())
+        app = desk.app(plain=True)
+        [shell] = app.launch()
+        app.press("Return", "Return")
+        time.sleep(0.35)
+        check(not marker.exists() and not claude.exists(), "Foreign skill did not stop installation")
+        equal(shared.read_text(), "my skill", "Foreign skill changed")
+        app.press("space", "Return")
+        desk.until("welcome completion after declining install", marker.is_file)
+        app.expect_shell(shell)
+        check(active.alive(), "First run closed a running terminal")
+        app.press("ctrl+shift+b")
+        desk.until("new window detached", lambda: not app.windows())
+        desk.run([desk.binary])
+        app.wait_main()
+        app.expect_shell(shell, where="after reactivating the upgraded desktop")
+        app.press("ctrl+shift+q", "Return")
+        equal(app.wait_exit(), 0, "Quit upgraded desktop")
+        desk.run([desk.binary])
+        main.wait_main()
+        main.expect_shell(active, where="after releasing the launcher")
+
+
 @test
 def agents_interactive(desk):
     """Start normal shells, launch interactive CLIs, and return to the same shell on exit."""
@@ -1443,6 +1529,30 @@ def another_computer(desk):
             "the server to release its name",
             lambda: app.name not in desk.run([desk.binary, "sessions"]).decode().splitlines(),
         )
+
+
+@test
+def activity_refresh(desk):
+    """A blocker moving to the top keeps the selected idle terminal selected."""
+    # Other cases leave recovery checkpoints, which sort above idle panes.
+    with patch.dict(desk.env, XDG_STATE_HOME=str(desk.root / "inbox-test-state")):
+        app = desk.app("--tabs", "3")
+    first, second, third = app.launch()
+    app.press("ctrl+shift+n")
+    time.sleep(0.5)
+    app.press("ctrl+i", "Down")
+    third.emit("\033]7501;state=blocked:kind=permission\007")
+    desk.until("the new request", lambda: any(
+        session["name"] == app.name and any(
+            item["status"] == "blocked" and item["id"] == third.pane for item in session["items"]
+        )
+        for session in json.loads(desk.run([desk.binary, "activity", "--json"]))["here"]["sessions"]
+    ))
+    time.sleep(2.2)  # At least one refresh of the local board.
+    app.press("Return")
+    app.wait_selected(second)
+    app.expect_shell(second)
+    check(first.alive(), "The old selection was closed")
 
 
 @test

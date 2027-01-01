@@ -100,7 +100,12 @@ impl Themes {
         let current = current.clone();
         let scan = cx.spawn(async move |_, cx| {
             let (system, extra) = smol::unblock(move || {
-                let system = Settings::default().palette().ok();
+                let system = Settings {
+                    theme: "system".into(),
+                    ..Default::default()
+                }
+                .palette()
+                .ok();
                 let dir = crate::settings::config_dir().join("themes");
                 (system, discover(&dir, &current, &stop))
             })

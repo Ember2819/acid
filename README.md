@@ -4,9 +4,9 @@
 
 A Linux terminal multiplexer for working with coding agents. Run a team in separate Git worktrees, see who needs an answer, and review each worker’s patch before applying it. Or use it as a keyboard-driven terminal with live previews, splits and detachable sessions.
 
-[User guide](docs/guide.md) · [Server setup](docs/server.md) · [9-second demo](docs/multi-term.mp4) · [Releases](https://github.com/Ember2819/acid/releases) · [Contribute](CONTRIBUTING.md)
+[User guide](docs/guide.md) · [Design principles](docs/design.md) · [Server setup](docs/server.md) · [9-second demo](docs/multi-term.mp4) · [Releases](https://github.com/Ember2819/acid/releases) · [Contribute](CONTRIBUTING.md)
 
-![Six live terminals in the overview on Hyprland](docs/overview.png)
+![Acid with a test runner, development server and Git changes in an example workspace](docs/workspace.png)
 
 ## Install the desktop
 
@@ -18,6 +18,8 @@ cd acid
 make install
 ~/.local/bin/acid
 ```
+
+On [first launch](docs/guide.md#first-run), pick a theme and tab position, then choose whether to install the Acid skill for local agents. You can revisit setup from **F1 → Welcome to Acid**.
 
 Try `acid --ephemeral -t 6 -o` to explore a fresh window. Use the arrow keys to choose a terminal, **Space** to enlarge it and **Enter** to open its tab. [Build options and uninstall](docs/guide.md#build-and-install).
 
@@ -41,7 +43,7 @@ Press **Ctrl+Shift+L**, **T**, then **Enter** to open a team. Type directly in t
 
 Codex and Claude Code workers can reuse a folder decision from the first instance of their CLI. In a trusted project, choose **Auto-approve** in **New team** or pass `--auto-approve` to [trust Codex worker folders](docs/guide.md#teams) at launch. Command and edit approvals stay with the CLI.
 
-![Native terminals with an active team, file claims and updates from offline sample agents](docs/project-workspace.png)
+![Acid’s activity inbox showing a permission request and a running task from offline sample agents](docs/activity-inbox.png)
 
 Open **Ctrl+Shift+L** in a project to start Codex, Claude Code, OpenCode, Copilot, Pi or Antigravity. Install and sign in to the CLIs you want on the machine running the session. A regular terminal session needs no provider account.
 

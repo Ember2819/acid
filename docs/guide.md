@@ -4,7 +4,16 @@
 
 ## First run
 
-Open **Acid** from the launcher or run `acid`. To explore without changing your main session, open six fresh shells in an independent window.
+Open **Acid** from the launcher or run `acid` without arguments. [Welcome to Acid](welcome.png) takes two steps.
+
+1. Preview a theme with **←** and **→**. Use **Tab** to move tabs between the top and left. Press **Enter** to continue.
+2. Check which local agents Acid found. The [Acid skill](#agent-skill-and-commands) is selected by default when agents are available and need it. **Space** toggles installation. Choose **Install & finish** or **Finish** to apply your choices.
+
+Choose **Skip** or press **Esc** to keep your previous settings and skip installation. Open **F1 → Welcome to Acid** to run setup again. Launches with arguments, including named sessions, commands and remote connections, bypass setup.
+
+If a running session already owns `main` during the first launch, Acid keeps those shells running and opens setup in a free session named `studio` or `studio-2` and so on. The launcher returns to this session while it runs on the same desktop. Open `acid -s main` to return to the original.
+
+To explore without changing your main session, open six fresh shells in an independent window.
 
 ```sh
 acid --ephemeral -t 6 -o
@@ -22,7 +31,7 @@ Keep your existing settings, shortcuts, layouts and machine pairings in place. A
 
 ## AI agents
 
-Press **Ctrl+Shift+L** or right-click **+**. In **Open agent**, choose Codex, Claude Code, OpenCode, Copilot, Pi or Antigravity (`agy`). Acid starts your usual shell in the project directory and runs the CLI command. Exiting the CLI returns you to the same shell. Installed tools use your existing sign-ins and their own permission settings.
+Press **Ctrl+Shift+L** or right-click **+**. In [**Agents**](agents.png), choose Codex, Claude Code, OpenCode, Copilot, Pi or Antigravity (`agy`). Acid starts your usual shell in the project directory and runs the CLI command. Exiting the CLI returns you to the same shell. Installed tools use your existing sign-ins and their own permission settings.
 
 Tabs, tiles and the map show what each agent is doing. An amber mark means that it needs your permission or an answer. This works for agents that support the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status): Claude Code, Codex, Copilot, Pi and Antigravity on their own, and OpenCode in a team.
 
@@ -97,7 +106,7 @@ The comparison includes commits, staged edits, working files and new non-ignored
 
 ### Activity across projects
 
-**Ctrl+Shift+N** opens the [activity inbox](activity-inbox.png). It checks named sessions on your display, local server sessions and your saved machines while open. Requests for permission or answers come first, followed by failures and worker reports. Type a project, machine, session, task or status to filter. **Enter** opens the selected terminal. Use **Tab** for **Machines**. Each session opens in its own window.
+**Ctrl+Shift+N** opens the [activity inbox](activity-inbox.png). It checks named sessions on your display, local server sessions and your saved machines while open. Requests for permission or answers come first, followed by failures and worker reports. Idle terminals stay hidden until you choose **Show idle** or press **Ctrl+I** with an empty search. Saved sessions are still available for recovery. Search includes idle terminals, too. Type a project, machine, session, task or status to filter. The footer identifies the selected pane. **Enter** opens it. Use **Tab** for **Machines**. Each session opens in its own window.
 
 ```sh
 acid activity
@@ -124,7 +133,7 @@ Use an absolute executable path and separate arguments. The host runs each rule 
 acid skill install
 ```
 
-The skill teaches agents outside a team to use your other terminals: run a dev server in a tab you can see, wait for its output, read a log, or hand work to another agent. It is written to `~/.claude/skills` and `~/.agents/skills`. Updates of Acid keep it current, and `acid skill remove` deletes it. You can also press **S** in **Open agent**.
+The skill teaches agents outside a team to use your other terminals: run a dev server in a tab you can see, wait for its output, read a log, or hand work to another agent. It is written to `~/.claude/skills` and `~/.agents/skills`. Updates of Acid keep it current, and `acid skill remove` deletes it. You can also press **S** in **Agents** on the host that runs the session. Onboarding installs locally. It respects an absolute `CLAUDE_CONFIG_DIR` and leaves unrelated skills named `acid` intact.
 
 The same commands work in your own scripts:
 
@@ -305,10 +314,12 @@ To supervise a session yourself, run `acid-server serve -s work -d /srv/project`
 
 ## Appearance and input
 
-**Ctrl+,** opens [Preferences](preferences.png). The System theme follows the current Omarchy palette when available. Choose **Graphite** for the look in the demo. You can also edit `~/.config/multi-term/config.toml` while the app runs.
+**Ctrl+,** opens [Preferences](preferences.png). **Acid** is the default, with lime accents on graphite. Try **Tide** for cool blues, **Dusk** for warm dark tones or **Linen** for a light background. **System** follows the current Omarchy palette when available. Choose **Graphite** for the look in the demo. You can also edit `~/.config/multi-term/config.toml` while the app runs.
+
+Hover over a long tab or session name to read the entire title as it scrolls back and forth. With **Motion → Off**, the full name appears in a tooltip. See the [design principles](design.md) for how the workspace uses focus, color and motion.
 
 ```toml
-theme = "graphite"
+theme = "acid"
 contrast = "auto"     # original, auto, high
 motion = "full"       # full, quick, off
 font_size = 15

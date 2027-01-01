@@ -35,12 +35,18 @@ fn tab_face(r: Rect) -> Rect {
     Rect::new(r.x + 3., r.y + 4., r.w - 6., r.h - 8.)
 }
 
+fn tab_color(t: crate::theme::Theme) -> u32 {
+    if crate::theme::dark(t.background) {
+        t.ink(0.105)
+    } else {
+        0xffffff
+    }
+}
+
 fn selected_tab(p: &mut Paint, slot: Rect) {
-    p.round(
-        tab_face(slot),
-        radius::ITEM,
-        crate::theme::mix(p.theme.base(), p.theme.foreground, 0.10),
-    );
+    let face = tab_face(slot);
+    p.shadow(face, 9., 4., 0.25);
+    p.panel(face, 9., tab_color(p.theme), Some(p.theme.ink(0.17)));
 }
 
 /// Keep layout and hit testing on the same moving rail. Previews paint after
@@ -172,7 +178,7 @@ impl Track {
         const NEW: f32 = 46.;
         const SHORT: f32 = 48.;
         const FULL: f32 = 123.;
-        let long = (title + 62.).clamp(88., 165.);
+        let long = (title + 80.).clamp(108., 165.);
         let session = if width < Self::NAME_AT { SHORT } else { long };
         let tools = if width < Self::TOOLS_AT { 44. } else { FULL };
         let space = width - session - tools - NEW;
@@ -323,7 +329,7 @@ impl View {
         let start = layout.session;
         let right = bar.right() - layout.tools;
         p.round(bar, 0., p.theme.base());
-        p.rule(bar.x, bar.bottom() - 1., bar.w);
+
         let y = bar.cy() - BUTTON * 0.5;
         let slot = |x: f32| Rect::new(x + 2., y, BUTTON, BUTTON);
         self.session(desk, p, Rect::new(6., y, start - 12., BUTTON), !compact);
@@ -409,6 +415,14 @@ impl View {
         if right - reserved - end >= 78. {
             let agents = Target::Action(Action::Agents);
             self.icon_button(p, slot(end + 37.), Icon::Agents, agents);
+        }
+        if !tiny && right - reserved - end >= 120. {
+            self.icon_button(
+                p,
+                slot(right - reserved - 33.),
+                Icon::Inbox,
+                Target::Action(Action::Inbox),
+            );
         }
         // Both highlight and tabs are animated in track coordinates. Translating
         // them by the same scroll offset keeps the highlight behind its label.
@@ -545,7 +559,7 @@ impl View {
 
     pub(super) fn draw_sidebar(&mut self, desk: &mut Workspace, p: &mut Paint, r: Rect) {
         p.round(r, 0., p.theme.base());
-        p.tint(Rect::new(r.right() - 1., r.y, 1., r.h), 0., parts::EDGE);
+
         let find = self.mode == Mode::Tabs && matches!(self.menu, Some(Menu::Find(_)));
         let line = |y: f32| Rect::new(r.x + 6., y + (draw::BAR - BUTTON) * 0.5, r.w - 12., BUTTON);
         if !find {
@@ -583,6 +597,7 @@ impl View {
             (Action::Overview, Icon::Grid),
             (Action::Commands, Icon::More),
             (Action::Agents, Icon::Agents),
+            (Action::Inbox, Icon::Inbox),
         ]
         .into_iter()
         .enumerate()
@@ -679,10 +694,37 @@ impl View {
             p.hovered(r);
         }
         self.hit(target, r);
-        let title = Rect::new(r.x + 10., r.y, r.w - 32., r.h);
-        let len = p.title(title, &desk.name, p.theme.text());
-        let slot = Rect::new(title.x + len + 4., r.y, 14., r.h);
-        p.icon(Icon::Down, slot, 12., p.theme.dim(false));
+        let t = p.theme;
+        let hot = self.hover == Some(target);
+        let line = Rect::new(r.x + 7., r.y, r.w - 14., r.h);
+        let mut title = p.leading_icon(
+            line,
+            Icon::Computer,
+            if hot { t.accent } else { t.dim(true) },
+        );
+        title.w -= 18.;
+        let width = p.measure(&desk.name, 13., W::MEDIUM).ceil().min(title.w);
+        let face = crate::theme::mix(t.base(), t.foreground, if hot { 0.055 } else { 0. });
+        let elapsed = self.title_elapsed(hot, desk);
+        let overflow = p.travelling_label(title, &desk.name, W::MEDIUM, t.text(), face, elapsed);
+        if overflow && hot && self.hover_ready && desk.reduced_motion {
+            self.tab_hint = Some((r, desk.name.clone()));
+        }
+        let arrow = Rect::new(title.x + width + 4., r.y, 14., r.h);
+        p.icon(Icon::Down, arrow, 14., t.dim(true));
+    }
+
+    fn title_elapsed(&self, hot: bool, desk: &Workspace) -> Option<f32> {
+        (hot && !desk.reduced_motion
+            && self.menu.is_none()
+            && self.drag.is_none()
+            && self.last_press.is_none())
+        .then(|| {
+            self.motion
+                .now
+                .saturating_duration_since(self.hover_since)
+                .as_secs_f32()
+        })
     }
 
     fn draw_tab(
@@ -700,7 +742,7 @@ impl View {
             .motion
             .value(Key::Hover(tab.id), over as u8 as f32, 114.);
         if !active && hover > 0.01 {
-            p.tint(tab_face(r), radius::ITEM, 0.055 * hover);
+            p.tint(tab_face(r), 9., 0.055 * hover);
         }
         let info = desk.tab_caption(tab.active);
         let ids = tab.tree.ids();
@@ -715,7 +757,7 @@ impl View {
         let inset = if r.w < 125. { 8. } else { 12. };
         let number = parts::address(&info.number);
         let team_tab = desk.member(tab.active);
-        let trailing = team_tab.is_some() && r.w >= 122.;
+        let trailing = r.w >= 122.;
         let width = p.number_width(number.len());
         let x = if trailing {
             r.right() - width - 9.
@@ -727,10 +769,15 @@ impl View {
         let numbers = desk.settings.tab_numbers && (team_tab.is_none() || trailing);
         if !trailing || (!over && !desk.detached.contains_key(&tab.active)) {
             if numbers {
-                if trailing {
-                    p.tint(index.center(width, 17.).rounded(), 4., 0.055);
-                }
-                p.number(index, &number, p.theme.dim(active));
+                p.number(
+                    index,
+                    &number,
+                    if active {
+                        p.theme.accent
+                    } else {
+                        p.theme.dim(false)
+                    },
+                );
                 if trailing {
                     end = index.x - 5.;
                 }
@@ -784,11 +831,10 @@ impl View {
             let color = agents::tint(provider, p.theme);
             let alpha = p.alpha;
             p.alpha *= if active || over { 1. } else { 0.75 };
-            let slot = Rect::new(title.x, r.y, 15., r.h);
-            p.icon(agents::sign(provider), slot, 15., color);
+            title = p.leading_icon(title, agents::sign(provider), color);
             p.alpha = alpha;
-            title.x += 22.;
-            title.w -= 22.;
+        } else if trailing && title.w > 80. {
+            title = p.leading_icon(title, Icon::Terminal, p.theme.dim(active));
         }
         let c = if active || over {
             p.theme.text()
@@ -796,8 +842,16 @@ impl View {
             p.theme.secondary(0.74)
         };
         let weight = if active { W::MEDIUM } else { W::NORMAL };
-        let shortened = p.tab_label(title, &info.title, weight, c);
-        if shortened && over && self.hover_ready {
+        let t = p.theme;
+        let face = if active {
+            tab_color(t)
+        } else {
+            crate::theme::mix(t.base(), t.foreground, 0.055 * hover)
+        };
+        let elapsed =
+            self.title_elapsed(over && self.hover != Some(Target::TabClose(tab.id)), desk);
+        let shortened = p.travelling_label(title, &info.title, weight, c, face, elapsed);
+        if shortened && over && self.hover_ready && desk.reduced_motion {
             self.tab_hint = Some((visible, info.title));
         }
     }

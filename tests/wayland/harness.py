@@ -7,7 +7,7 @@ Safety rules, in order of importance:
 * Acid's single-instance socket is *abstract*: a private runtime directory
   does not isolate it. Its name depends on the user, WAYLAND_DISPLAY and session
   name, so WAYLAND_DISPLAY is always an absolute path in our own directory (no
-  other session can have it) and every session name is random.
+  other session can have it). Only first-run tests use the default name.
 * The compositor's sockets must lie in our directory and be served by our own
   child before anything is sent to them.
 * Only descendants of this process are ever signalled. As a child subreaper it
@@ -439,10 +439,10 @@ MODIFIERS = ("ctrl", "shift", "alt")
 class App:
     """One Acid session with a name no other session has."""
 
-    def __init__(self, desktop, *args, command=None, attach_keyboard=True, trace=False, layout_session=None):
+    def __init__(self, desktop, *args, command=None, attach_keyboard=True, trace=False, layout_session=None, plain=False):
         self.desk = desktop
         tag = f"test-{secrets.token_hex(6)}"
-        self.name = layout_session or tag
+        self.name = "main" if plain else layout_session or tag
         self.dir = desktop.root / tag
         self.dir.mkdir(mode=0o700)
         self.log = f"{tag}.log"
@@ -450,7 +450,7 @@ class App:
         if trace:
             self.env["WAYLAND_DEBUG"] = "client"
         flag = "--layout" if layout_session else "--session"
-        self.args = [desktop.binary, flag, self.name, *args]
+        self.args = [desktop.binary] if plain else [desktop.binary, flag, self.name, *args]
         if attach_keyboard:
             desktop.attach_keyboard()
         self.process = desktop.spawn(self.args + (command or []), log=self.log, env=self.env)

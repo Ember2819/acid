@@ -37,9 +37,15 @@ impl Tree {
 pub(in crate::view) fn tint(provider: Provider, t: Theme) -> u32 {
     let color = match provider {
         Provider::Codex => t.ansi[6],
-        Provider::Claude => mix(t.ansi[1], t.ansi[3], 0.55),
+        Provider::Claude => {
+            if crate::theme::dark(t.background) {
+                0xee8966
+            } else {
+                0xb14e30
+            }
+        }
         Provider::OpenCode => t.ink(0.92),
-        Provider::Copilot => t.ansi[5],
+        Provider::Copilot => t.foreground,
         Provider::Pi => t.ansi[2],
         Provider::Antigravity => t.ansi[4],
     };

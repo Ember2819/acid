@@ -1445,7 +1445,7 @@ read -r _"#
         while !t.contains("READY") && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
         }
-        let expected = b"\x1b]11;rgb:1313/1616/1d1d\x07\x1b[1;1R\x1b[8;32;110t";
+        let expected = b"\x1b]11;rgb:1414/1616/1515\x07\x1b[1;1R\x1b[8;32;110t";
         let hex: String = expected.iter().map(|b| format!("{b:02x}")).collect();
         assert!(t.contains(&hex), "missing or reordered terminal replies");
         t.input(b"\r".to_vec());
@@ -1481,7 +1481,7 @@ printf '\033]11;#123456\007\033]11;?\007\033]111\007\033]11;?\007'
 dd bs=1 count=48 2>/dev/null | tr '\033\007' 'E!'
 stty sane; printf '\r\nREADY\r\n'; read -r _"#);
         wait("the two color replies", || t.contains("READY"));
-        assert!(t.contains("E]11;rgb:1212/3434/5656!E]11;rgb:1313/1616/1d1d!"));
+        assert!(t.contains("E]11;rgb:1212/3434/5656!E]11;rgb:1414/1616/1515!"));
         t.input(b"\r".to_vec());
     }
 
@@ -1554,7 +1554,7 @@ stty sane; read -r _"#);
         });
         wait("the program to read", || t.contains("E[0n"));
         assert!(t.contains("BOUNDED"));
-        assert!(t.contains("5]11;rgb:1313/1616/1d1d1typed"));
+        assert!(t.contains("5]11;rgb:1414/1616/15151typed"));
         t.input(b"\r".to_vec());
     }
 

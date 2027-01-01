@@ -3,9 +3,9 @@
 use gpui::{App, Decorations, Window};
 
 /// Rows, buttons, fields and previews.
-pub const ITEM: f32 = 4.;
+pub const ITEM: f32 = 6.;
 /// Everything that floats, with `ITEM` at a distance of `parts::GUTTER`.
-pub const SURFACE: f32 = 8.;
+pub const SURFACE: f32 = 10.;
 const WINDOW: f32 = 10.;
 
 /// Hyprland can report a maximized state even for a small floating child.

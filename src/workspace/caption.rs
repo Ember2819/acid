@@ -10,6 +10,22 @@ pub struct Caption {
     pub group: String,
 }
 
+/// A shell often sets its OSC title to user@host:directory. The general
+/// terminal label drops paths and long titles, but the tab can scroll the
+/// whole identifier. Leave command lines and ordinary paths to that fallback.
+fn host_title(title: &str) -> bool {
+    let address = title.split_once(':').map_or(title, |(name, _)| name);
+    let host = match address.split_once('@') {
+        Some((user, host)) if !user.is_empty() && !user.contains(['/', ' ']) => host,
+        None if address.contains('.') => address,
+        _ => return false,
+    };
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
 impl Workspace {
     /// The tab strip and rename field describe the whole group.
     pub fn tab_caption(&self, active: Id) -> Caption {
@@ -38,6 +54,8 @@ impl Workspace {
             node.title.as_str()
         } else if let Some(provider) = t.cli {
             provider.label()
+        } else if pane.is_none() && host_title(&t.title) {
+            &t.title
         } else {
             t.label()
         };
@@ -125,6 +143,24 @@ impl Caption {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_titles_keep_long_hostnames_and_remote_paths() {
+        assert!(host_title("sam@build-03.internal.example:~/projects/atlas"));
+        assert!(host_title("sam@build-03: ~"));
+        assert!(host_title(
+            "edge-01.cluster-01234567890123456789.internal.example"
+        ));
+        for title in [
+            "",
+            "vim src/main.rs",
+            "/home/me/project",
+            "git status @repo",
+            "@:~/src",
+        ] {
+            assert!(!host_title(title));
+        }
+    }
 
     #[test]
     fn names_follow_the_group_and_each_split_keeps_its_title() {
