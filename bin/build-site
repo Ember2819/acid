@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Build Acid's static site and verify links between the Markdown guides."""
+
+import json
+import re
+import shutil
+import struct
+from html import escape
+from pathlib import Path
+from string import Template
+from urllib.parse import urlsplit
+
+from markdown_it import MarkdownIt
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCS = ROOT / "docs"
+SITE = ROOT / "target/site"
+REPO = "https://github.com/Ember2819/acid"
+GROUPS = {
+    "Start here": {"guide": "Getting started", "macos": "macOS", "shortcuts": "Keyboard shortcuts"},
+    "Agents": {"agents": "Agent teams", "review": "Review changes", "batch": "Batch jobs"},
+    "Workspace": {
+        "sessions": "Sessions and recovery", "settings": "Settings", "server": "Server setup",
+        "cli": "Command line", "troubleshooting": "Troubleshooting",
+    },
+    "Project": {
+        "backend": "Architecture", "design": "Design principles",
+        "rex-comparison": "Acid and Rex", "releasing": "Releasing",
+    },
+}
+PAGES = {key: name for group in GROUPS.values() for key, name in group.items()}
+MD = MarkdownIt("commonmark", {"html": False}).enable("table")
+TEMPLATE = Template((ROOT / "bin/docs.html").read_text())
+
+
+def url(key):
+    return "index.html" if key == "guide" else f"{key}.html"
+
+
+def relative_link(key, href, anchors):
+    link = urlsplit(href)
+    if link.scheme or link.netloc:
+        return href
+    path = (DOCS / link.path).resolve()
+    if not path.is_relative_to(ROOT) or not path.exists():
+        raise ValueError(f"{key}.md links to missing path {href}")
+    if not path.is_relative_to(DOCS):
+        return f"{REPO}/blob/master/{path.relative_to(ROOT)}" + href[len(link.path):]
+    if not link.path or path.suffix == ".md":
+        dest = path.stem if link.path else key
+        if dest not in PAGES:
+            raise ValueError(f"{key}.md links to unknown guide {href}")
+        if link.fragment:
+            anchors.add((key, dest, link.fragment))
+        return (url(dest) if link.path else "") + href[len(link.path):]
+    if path.parent != DOCS or path.suffix != ".png":
+        raise ValueError(f"Unsupported asset in {key}.md: {href}")
+    shutil.copyfile(path, SITE / "docs" / path.name)
+    return href
+
+
+def render(key, search, anchors, ids):
+    source = (DOCS / f"{key}.md").read_text()
+    # GitHub's one-line navigation is redundant in the website layout.
+    source = re.sub(r"^\[Guide\]\(guide\.md\) · .*\n", "", source, flags=re.M)
+    tokens = MD.parse(source)
+    toc = []
+    for i, token in enumerate(tokens):
+        if token.type == "heading_open":
+            label = tokens[i + 1].content
+            slug = re.sub(r"[^\w -]", "", label.lower()).strip().replace(" ", "-")
+            if not slug or slug in ids:
+                raise ValueError(f"Invalid or duplicate heading in {key}.md: {label}")
+            ids.add(slug)
+            token.attrSet("id", slug)
+            if token.tag == "h1":
+                title = label
+            if token.tag == "h2":
+                toc.append(f'<a href="#{slug}">{escape(label)}</a>')
+            link = url(key) + ("" if token.tag == "h1" else f"#{slug}")
+            search.append({"title": title, "heading": label, "url": link, "text": ""})
+        elif token.type == "inline" and tokens[i - 1].type != "heading_open":
+            for part in token.children:
+                if part.type in ("image", "link_open"):
+                    attr = "src" if part.type == "image" else "href"
+                    href = relative_link(key, part.attrGet(attr), anchors)
+                    part.attrSet(attr, href)
+                    if part.type == "image":
+                        with (DOCS / href).open("rb") as image:
+                            width, height = struct.unpack(">II", image.read(24)[16:])
+                        part.attrSet("width", width)
+                        part.attrSet("height", height)
+                        part.attrSet("loading", "lazy")
+            search[-1]["text"] += "".join(p.content for p in token.children) + " "
+        elif token.type in ("code_block", "fence"):
+            search[-1]["text"] += token.content + " "
+    article = MD.renderer.render(tokens, MD.options, {})
+    article = article.replace("<table>", '<div class="table-scroll"><table>').replace("</table>", "</table></div>")
+    return title, article, "\n".join(toc)
+
+
+def navigation(key):
+    chapters, pager = [], []
+    for group, items in GROUPS.items():
+        chapters.append(f"<b>{group}</b>")
+        for page, label in items.items():
+            current = ' aria-current="page"' if page == key else ""
+            chapters.append(f'<a href="{url(page)}"{current}>{label}</a>')
+    pages = list(PAGES)
+    index = pages.index(key)
+    for pos, caption in ((index - 1, "← Previous"), (index + 1, "Next →")):
+        if 0 <= pos < len(pages):
+            dest = pages[pos]
+            rel = "next" if pos > index else "prev"
+            pager.append(f'<a href="{url(dest)}" rel="{rel}"><span>{caption}</span>{PAGES[dest]}</a>')
+    return "\n".join(chapters), "\n".join(pager)
+
+
+def build():
+    missing = {p.stem for p in DOCS.glob("*.md")} ^ PAGES.keys()
+    if missing:
+        raise ValueError(f"Sync GROUPS with docs/: {missing}")
+    if SITE.exists():
+        shutil.rmtree(SITE)
+    shutil.copytree(ROOT / "website", SITE)
+    out = SITE / "docs"
+    out.mkdir()
+    search, anchors, ids = [], set(), {}
+    for group, items in GROUPS.items():
+        for key in items:
+            ids[key] = set()
+            start = len(search)
+            title, article, toc = render(key, search, anchors, ids[key])
+            chapters, pager = navigation(key)
+            html = TEMPLATE.substitute(
+                title=escape(title), description=escape(search[start]["text"].strip()[:200]),
+                group=group, chapters=chapters, pager=pager, article=article, toc=toc,
+                source=f"{REPO}/blob/master/docs/{key}.md", repo=REPO,
+            )
+            (out / url(key)).write_text(html)
+    for key, dest, slug in sorted(anchors):
+        if slug not in ids[dest]:
+            raise ValueError(f"{key}.md links to missing heading {dest}.md#{slug}")
+    for entry in search:
+        entry["text"] = " ".join(entry["text"].split())
+    (out / "search-index.js").write_text("window.acidDocs=" + json.dumps(search, ensure_ascii=False) + "\n")
+    print(f"Built {len(PAGES)} guides with {len(search)} searchable sections in {SITE}")
+
+
+if __name__ == "__main__":
+    build()

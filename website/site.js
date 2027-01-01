@@ -1,16 +1,3 @@
-const root = document.documentElement
-const theme = document.querySelector('#theme')
-const pressed = (button, value) => button.setAttribute('aria-pressed', String(value))
-
-pressed(theme, root.dataset.theme === 'dark')
-theme.addEventListener('click', () => {
-  root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark'
-  pressed(theme, root.dataset.theme === 'dark')
-  try {
-    localStorage.setItem('acid-theme', root.dataset.theme)
-  } catch {}
-})
-
 // Move the hills more slowly than the foreground. Cap the travel so the
 // three illustrated layers always overlap, even after jumping to an anchor.
 const motion = matchMedia('(prefers-reduced-motion: no-preference)')

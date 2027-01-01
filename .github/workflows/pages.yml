@@ -5,6 +5,10 @@ on:
     branches: [master]
     paths:
       - website/**
+      - docs/**
+      - bin/build-site
+      - bin/docs.html
+      - bin/requirements-docs.txt
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -38,8 +42,13 @@ jobs:
           <noscript><meta http-equiv="refresh" content="0; url=../"></noscript>
           <a href="../">Go to Acid</a>
           HTML
+      - name: Build website and check documentation links
+        run: |
+          python3 -m venv "$RUNNER_TEMP/acid-docs"
+          "$RUNNER_TEMP/acid-docs/bin/pip" install -r bin/requirements-docs.txt
+          "$RUNNER_TEMP/acid-docs/bin/python" bin/build-site
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          path: website
+          path: target/site
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deployment

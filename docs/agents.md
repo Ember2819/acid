@@ -22,7 +22,9 @@ acid --team opencode --worker codex --worker claude -s review
 acid -s review
 ```
 
-**Folder trust.** The first Codex and the first Claude Code terminal in each team finish setup before the other terminals using that CLI start. Approve the folder there once. The workers can reuse the CLI’s saved decision. Each CLI still asks if it considers a directory new. In a mixed team, the first worker using a different CLI may need your attention.
+### Folder trust
+
+The first Codex and the first Claude Code terminal in each team finish setup before the other terminals using that CLI start. Approve the folder there once. The workers can reuse the CLI’s saved decision. Each CLI still asks if it considers a directory new. In a mixed team, the first worker using a different CLI may need your attention.
 
 For a trusted project, select **Auto-approve** in **New team** (or press **A**) to start Codex workers immediately. The manager still uses its own settings.
 
@@ -32,13 +34,15 @@ acid --team codex --workers 3 --auto-approve -s build
 
 This grants each Codex worker trust in its assigned folder or Git worktree, including workers added to that team later. Folder settings can run code at startup. Command and edit approvals, sandbox rules, sign-in and other providers are unchanged. Acid does not write to the CLI’s trust list. The option resets for new teams and after recovery. Reconnecting to a running session leaves existing prompts alone.
 
-Give the manager a task. It can brief its workers, they can ask each other questions, and their reports come back to it. By default a message waits until the recipient is idle. Acid holds it while you have an unsent draft or a permission prompt. If a worker stops without reporting back, its manager is told. Each message starts a turn that your provider may charge for. After 100 messages without a prompt from you, delivery pauses.
+### Send a task and follow replies
+
+Give the manager a task. It briefs the workers, who can ask each other questions and report back. By default a message waits until the recipient is idle. Acid holds it while you have an unsent draft or a permission prompt. If a worker stops without reporting back, its manager is told. Each message starts a turn that your provider may charge for. After 100 messages without a prompt from you, delivery pauses.
 
 Every tab runs the provider’s interactive CLI. Click a tab or a member in the [team panel](project-workspace.png) to type directly into that terminal. The panel button in the toolbar gives the full width back to the terminal. Narrow windows and split panes keep the panel hidden.
 
 Press **Ctrl+Shift+L** in a team to open the [team map](team-map.png). Select a worker to read its messages, or the manager to see all exchanges. **Enter** opens the selected terminal. **F** switches between messages and the shared feed. **Page Up** and **Page Down** scroll. **Ctrl+C** interrupts the selected agent. **Add a worker** expands the team to four workers and posts a quiet update. In a wide window the **+** beside the project name opens the worker picker.
 
-### Tasks
+## Tasks
 
 Click **Tasks** in the team panel, press **T** in the team map or use **F1 → Team tasks and project notes**. Ask for an outcome, such as “Fix the empty search state, add a regression test and have another worker review the patch.”
 
@@ -50,7 +54,7 @@ Enter `/remember Run pnpm test before handoff` to share a project convention acr
 
 Use **P** in **New team** to save a named preset or load a roster. Check the CLI, worktree and editing options before launching. Presets omit folder trust. The builder saves them in `teams.json` in the Acid config directory.
 
-### Team updates and file claims
+## Team updates and file claims
 
 A direct message can start another model turn. Use the shared feed for context that needs no reply. A teammate can use `team_post`, `team_feed`, `team_claim` and `team_release` through the bundled MCP server. Their shell equivalents are
 
@@ -71,36 +75,7 @@ Supported tool integrations use command-line options and environment variables f
 
 ## Isolate and review worker changes
 
-In a project with at least one Git commit, open **New team** and choose **Git worktrees** (or press **W**). The manager stays in the original checkout. Each worker gets a new branch and folder at the current commit. Your uncommitted edits stay in the original checkout. This works for both live terminals and the task runner. **Shared folder** remains the default.
-
-```sh
-acid --team codex --worker claude --worker codex --worktrees -s review
-```
-
-Press **Ctrl+Shift+Z** or select **Review** in the team map. A **!** marks a path another worker also changed. Review both patches before applying either. A dependent worker’s changes can include its prerequisites.
-
-![Side-by-side review of a search function in an example project](worker-review.png)
-
-| Action | Shortcut |
-| --- | --- |
-| Switch worker · Reload | **Tab** · **R** |
-| Previous or next file · Move through code | **[** or **]** · Arrow keys |
-| Switch between split and unified diff | **D** |
-| Include or exclude the file · Toggle a hunk | **F** · **Space** |
-| Comment on a line and send it to the worker | **C**, then **Enter** |
-| Apply selected changes to the original checkout | **Ctrl+Enter**, then confirm |
-
-Changes start selected. New, deleted and mode-changing files stay together. Acid checks the worker’s patch again before applying it and leaves the result unstaged. A comment includes the path and line and can start a paid turn.
-
-**Local worktrees** also offer these actions.
-
-- **T · Run tests** checks out the starting commit plus your selection in a temporary folder. Confirm the detected Cargo, npm, Go, pytest or Make command. It runs under your account with a five-minute timeout. Only test trusted code. The copy excludes Git metadata and ignored dependencies. Acid does no dependency installation.
-- **B · Commit** takes a title and creates an `acid/review-…` branch from the worker’s starting commit. Both live checkouts and indexes stay in place.
-- **P · Draft PR** asks separately before pushing that branch to `origin` and using the signed-in GitHub CLI to open a draft. A failed PR request can leave the branch on GitHub.
-
-The comparison includes commits, staged changes, working files and new non-ignored files. Use Git directly for binary files, submodules, non-UTF-8 content and diffs over 2 MiB. Worktrees share Git metadata and the same OS account.
-
-Worker directories and branches normally survive closing. Use `git worktree list` to find them. **F1 → Toggle cleanup of merged worktrees on worker close** enables cleanup for the current local session. Acid checks the registered path and branch, requires the worker’s tip to be merged into the source checkout and keeps trees containing edits, untracked or ignored files.
+Choose **Git worktrees** in **New team** to give each worker a separate branch. Press **Ctrl+Shift+Z** to compare changes, comment on a line or apply selected hunks. Follow the [patch review guide](review.md) to test a selection or create a draft pull request.
 
 Use [dispatch](cli.md#dispatch-and-replies) to send different assignments in one call. [Desktop commands](cli.md#desktop-controls) can open the team map or move focus.
 

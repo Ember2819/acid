@@ -550,3 +550,9 @@ dialog::backdrop { background: #060906bc; backdrop-filter: blur(8px); }
   :root { scroll-behavior: auto; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+@media (max-width: 500px) {
+  .masthead a[href="#shortcuts"] { display: none; }
+  footer { font-size: 13px; }
+  footer .brand { font-size: 0; gap: 0; }
+}

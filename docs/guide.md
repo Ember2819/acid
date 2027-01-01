@@ -1,14 +1,47 @@
-# Acid guide
+# Getting started
 
-[Guide](guide.md) · [Teams](agents.md) · [CLI](cli.md) · [Servers](server.md) · [Settings](settings.md)
+Run your coding agents together in one terminal. Start with a shell, give a team a task, then come back to the same project later.
+
+## Install Acid
+
+**Mac** · [Download Acid for Apple silicon](https://github.com/Ember2819/acid/releases/latest/download/Acid-macOS-arm64.zip) on macOS 14 or later. Unzip the download and drag **Acid.app** to **Applications**. The build is ad hoc signed and unnotarized. Follow the [Mac guide](macos.md#install) for first launch and to add `acid` to your shell.
+
+**Linux** · On x86-64 with glibc 2.39 or newer, Vulkan and either Wayland or X11, run the installer and start Acid.
+
+```sh
+curl -fsSL https://github.com/Ember2819/acid/releases/latest/download/install-desktop.sh | sh
+~/.local/bin/acid
+```
+
+The examples below assume `~/.local/bin` is on your `PATH`. For other setups, see [building from source](#build-and-install) or [setting up a remote server](server.md).
 
 ## First run
 
-Launch **Acid** without arguments to open [Welcome](welcome.png). Choose a theme with the arrow keys and press **Tab** to move the tabs to the left. Press **Enter** to [check agent availability](setup.png). The optional Acid skill lets them send messages and use your other terminals.
+1. Open Acid without arguments. Choose a [theme](settings.md) with the arrow keys. Press **Tab** if you prefer tabs on the left.
+2. Press **Enter** to [check your agents](setup.png). Install and sign in to each CLI separately. The optional Acid skill teaches agents how to exchange messages and work with terminals.
+3. Open a shell and use **Ctrl+Shift+L** to launch an agent in the current directory. Press **F1** whenever you need a command.
 
-**Esc** skips setup. **F1 → Welcome to Acid** opens it again. Starting a command, a named session or a remote connection skips setup. If `main` is already running, Acid opens setup separately to preserve the existing shells.
+**Esc** skips setup. Choose **F1 → Welcome to Acid** to run it again. A named session, command or remote connection skips setup. If `main` is running, Acid opens setup separately to preserve your shells.
 
-Run `acid doctor` to check CLI discovery, display, settings and skill status without starting an agent. Use `acid skill status` for the exact locations.
+![Acid showing a project with tests, a server and a Git diff](workspace.png)
+
+## Start your first team
+
+With Codex and Claude Code signed in, open a Git repository with at least one commit. Start a manager and two workers in a named session.
+
+```sh
+acid --team codex --worker claude --worker codex --worktrees --managed -s review
+```
+
+1. Open **Tasks** in the team panel, or press **Ctrl+Shift+L** and then **T**.
+2. Try “Find one slow operation and one missing test. Give each worker one investigation and ask for file paths.”
+3. Check the assignments. Choose **Approve plan** to start the workers. Planning and execution can both incur provider charges.
+
+This example runs read-only batch jobs. To let workers edit their own checkouts, start a new session with `--allow-edits` in place of `--managed`. Press **Ctrl+Shift+Z** to [review changes](review.md) before applying them.
+
+## Keep your workspace
+
+Press **Ctrl+Alt+P** and choose **Pin this session** to keep the layout and roster. To leave work running, detach with **Ctrl+Shift+B**. Reconnect to the example with `acid -s review`.
 
 ## Pick a workflow
 
@@ -21,39 +54,11 @@ Run `acid doctor` to check CLI discovery, display, settings and skill status wit
 | Set up a remote machine | [Server installation](server.md) |
 | Customize themes, shortcuts and shell integration | [Settings](settings.md) |
 | Run a plan with dependencies | [Batch jobs](batch.md) |
+| Diagnose an agent or connection | [Troubleshooting](troubleshooting.md) |
 
 ## Everyday controls
 
-Hover over a top tab to [preview the visible terminals](previews.png). Click a preview to switch to it. You can adjust the delay or turn previews off in Preferences.
-
-Hover over a tab and click **×**, middle-click it or choose **Close tab** from its right-click menu. Acid asks before closing a busy tab or a group of split panes. **Ctrl+Shift+W** ends just the focused terminal.
-
-Press **F1** to search commands and see the current shortcuts. Open **Keyboard shortcuts** there to change bindings.
-
-| Action | Default shortcut |
-| --- | --- |
-| [Projects](sessions.md#projects) · Reopen closed terminal | Ctrl+Alt+P · Ctrl+Alt+U |
-| Show all terminals | Ctrl+Shift+O |
-| Agent launcher · Team map | Ctrl+Shift+L |
-| [Tasks](agents.md#tasks) · Saved teams | T in the map · P in New team |
-| Skills and MCP servers | Ctrl+Alt+S |
-| Activity inbox · Machines | Ctrl+Shift+N · Tab |
-| Review worker changes | Ctrl+Shift+Z |
-| Token usage | Ctrl+Shift+U |
-| Jump to a terminal | Ctrl+Shift+K |
-| New tab · Rename tab | Ctrl+Shift+T · Ctrl+Shift+R |
-| Next tab · Previous tab | Ctrl+Tab · Ctrl+Shift+Tab |
-| Go to tabs 1–9 | Alt+1 through Alt+9 |
-| Switch between top tabs and sidebar | Ctrl+Shift+S |
-| Split right · Split down | Ctrl+Shift+D · Ctrl+Shift+E |
-| Zoom a split · Balance splits | Ctrl+Shift+Enter · Ctrl+Shift+I |
-| Find in one terminal · Search all terminals | Ctrl+Shift+F · Ctrl+Shift+H |
-| Copy · Paste · Keyboard copy mode | Ctrl+Shift+C · Ctrl+Shift+V · Ctrl+Shift+M |
-| Preferences | Ctrl+, |
-| Switch sessions · Detach | Ctrl+Shift+G · Ctrl+Shift+B |
-| End terminal · End session | Ctrl+Shift+W · Ctrl+Shift+Q |
-
-If a crashed editor leaves the shell in an unusual input mode, use **F1 → Reset terminal input**. If input pauses after a terminal exits unexpectedly, press **Esc** or click the intended terminal before continuing.
+Use **Ctrl+Shift+T** for a new tab, **Ctrl+Shift+D** to split right and **Ctrl+Shift+O** for an overview. See [all keyboard shortcuts](shortcuts.md).
 
 ## Build and install
 
@@ -61,7 +66,7 @@ On Apple silicon, follow the [macOS guide](macos.md) for the app download, Comma
 
 ### Linux
 
-For a packaged x86-64 desktop with glibc 2.39 or newer, follow the [quick start](../README.md#install). On Debian or Ubuntu, install `libxcb1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libfontconfig1` and a Vulkan driver. To install offline, extract the [desktop archive](https://github.com/Ember2819/acid/releases/latest) in an empty directory and run `sh install.sh`. The installer checks the executable before replacing an existing copy. Set `PREFIX` to an absolute directory to change the destination.
+On Debian or Ubuntu, install `libxcb1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libfontconfig1` and a Vulkan driver. To install offline, extract the [desktop archive](https://github.com/Ember2819/acid/releases/latest) in an empty directory and run `sh install.sh`. The installer checks the executable before replacing an existing copy. Set `PREFIX` to an absolute directory to change the destination.
 
 For a source build, install stable Rust, a C toolchain, Make and pkg-config. The [CI workflow](../.github/workflows/ci.yml) lists Ubuntu libraries. A graphical session needs Wayland or X11, XKB, fontconfig and Vulkan.
 

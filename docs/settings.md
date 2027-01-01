@@ -2,6 +2,8 @@
 
 [Guide](guide.md) · [Teams](agents.md) · [CLI](cli.md) · [Servers](server.md) · [Settings](settings.md)
 
+Set up the workspace, keyboard and shell for your daily workflow. You can change preferences while Acid is running.
+
 ## Appearance and input
 
 **Ctrl+,** opens [Preferences](preferences.png). **Acid** is the default, with lime accents on graphite. Try **Tide** for cool blues, **Dusk** for warm dark tones or **Linen** for a light background. **System** follows the current Omarchy palette when available. Choose **Graphite** for the look in the demo. You can also edit `~/.config/multi-term/config.toml` while the app runs.

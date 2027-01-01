@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>$title · Acid Docs</title>
+  <meta name="description" content="$description">
+  <link rel="icon" href="../assets/acid.svg?v=melt" type="image/svg+xml">
+  <script>
+    try {
+      if (localStorage.getItem('acid-theme') === 'dark') document.documentElement.dataset.theme = 'dark'
+    } catch {}
+  </script>
+  <link rel="stylesheet" href="../styles.css?v=4">
+  <link rel="stylesheet" href="../docs.css">
+  <script defer src="../theme.js"></script>
+  <script defer src="search-index.js"></script>
+  <script defer src="../docs.js"></script>
+</head>
+<body>
+  <a href="#article" class="skip">Skip to content</a>
+  <svg class="symbols" aria-hidden="true">
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M5 5h14v14"/></symbol>
+  </svg>
+  <header>
+    <div class="masthead">
+      <div class="identity">
+        <a class="brand" href="../index.html"><img src="../assets/acid.svg?v=melt" alt="" width="30" height="30">Acid</a>
+        <a href="index.html">Docs</a>
+      </div>
+      <nav aria-label="Main navigation">
+        <button id="find" hidden aria-haspopup="dialog" aria-label="Search docs">
+          <svg aria-hidden="true"><use href="#search"/></svg><span>Search docs</span><kbd>Ctrl K</kbd>
+        </button>
+        <a href="$repo">GitHub <svg aria-hidden="true"><use href="#external"/></svg></a>
+        <button id="theme" class="icon-button" aria-label="Dark mode" aria-pressed="false">
+          <svg aria-hidden="true"><use href="#moon"/></svg>
+          <svg aria-hidden="true"><use href="#sun"/></svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+  <main class="layout">
+    <details class="chapters" open>
+      <summary>Browse docs</summary>
+      <nav aria-label="Documentation">$chapters</nav>
+    </details>
+    <article id="article">
+      <div class="eyebrow">$group</div>
+      $article
+      <div class="article-end"><a href="$source">View source on GitHub ↗</a><a href="#article">Back to top ↑</a></div>
+      <nav class="pager" aria-label="Adjacent pages">$pager</nav>
+    </article>
+    <aside>
+      <b>On this page</b>
+      <nav aria-label="On this page">$toc</nav>
+    </aside>
+  </main>
+  <dialog aria-label="Search documentation">
+    <div class="query">
+      <svg aria-hidden="true"><use href="#search"/></svg>
+      <input type="text" role="searchbox" aria-label="Search docs" autocomplete="off" placeholder="Search docs…" autofocus>
+      <button class="icon-button" aria-label="Close search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div id="results"></div>
+    <div class="search-foot"><span role="status"></span><span>↑ ↓ Navigate &nbsp; ↵ Open &nbsp; Esc Close</span></div>
+  </dialog>
+</body>
+</html>

@@ -4,7 +4,7 @@
 
 A native terminal for coding agents on Linux and macOS. Approve a plan, run workers in separate Git worktrees and test the changes you want to keep.
 
-[Website](https://olenthompson.me/acid/) · [Guide](docs/guide.md) · [Agent teams](docs/agents.md) · [CLI](docs/cli.md) · [Servers](docs/server.md) · [Releases](https://github.com/Ember2819/acid/releases)
+[Website](https://olenthompson.me/acid/) · [Documentation](https://olenthompson.me/acid/docs/) · [Agent teams](docs/agents.md) · [CLI](docs/cli.md) · [Servers](docs/server.md) · [Releases](https://github.com/Ember2819/acid/releases)
 
 ![Acid workspace with tests, a development server and a Git diff](docs/workspace.png)
 
@@ -29,7 +29,7 @@ In a Git repository with at least one commit, try
 acid --team codex --worker claude --worker codex --worktrees --allow-edits -s review
 ```
 
-Open **Tasks**, describe a goal and approve the proposed plan. Press **Ctrl+Shift+Z** to [review the patch](docs/agents.md#isolate-and-review-worker-changes). This example lets workers edit their own checkouts. Use `--managed` in place of `--allow-edits` for read-only work.
+Open **Tasks**, describe a goal and approve the proposed plan. Press **Ctrl+Shift+Z** to [review the patch](docs/review.md). This example lets workers edit their own checkouts. Use `--managed` in place of `--allow-edits` for read-only work.
 
 Acid uses your installed CLIs and their existing sign-ins. [Supported agents](docs/agents.md) include Codex, Claude Code, OpenCode, Copilot, Pi, Antigravity, Grok Build and Factory Droid.
 

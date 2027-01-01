@@ -2,6 +2,8 @@
 
 [Guide](guide.md) · [Teams](agents.md) · [CLI](cli.md) · [Servers](server.md) · [Settings](settings.md)
 
+Pin a project to save its layout, detach to leave processes running or restore a checkpoint after an interruption.
+
 ## Projects
 
 Open **Ctrl+Alt+P** in a local named session. Choose **Pin this session** to keep the layout, agent roster and worktrees across quits. Type a full folder path or `~/project` to open another folder in a named session. Filter saved projects here or by name in **F1**. **Esc** closes the sidebar.

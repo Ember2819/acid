@@ -2,20 +2,20 @@
 
 The headless server keeps shells, projects and agents on the host. The desktop can discover it on your tailnet. Use matching versions on both ends. For a local session without the network service, use `acid --host local -s work`.
 
-For a local development build, use **Machines → Copy install command** from a desktop sharing matching [locally built server packages](releasing.md#build-locally). The latest GitHub release may use an older protocol.
+For a local development build, use **Machines → Copy install command** from a desktop sharing matching [locally built server packages](releasing.md#build-on-linux). The latest GitHub release may use an older protocol.
 
 ## Install from GitHub
 
-Use a Linux x86-64 or ARM64 host. For automatic sharing, sign in to Tailscale and run the installer as the ordinary account that should own the shells. On a machine with [GitHub CLI](https://cli.github.com/manual/gh_release_download) authenticated for this repository, run
+Use a Linux x86-64 or ARM64 host. For automatic sharing, sign in to Tailscale and run the installer as the ordinary account that should own the shells. To install the latest release, run
 
 ```sh
-gh release download -R Ember2819/acid -p install-server.sh -O - | sh
+curl -fsSL https://github.com/Ember2819/acid/releases/latest/download/install-server.sh | sh
 ```
 
 The installer chooses the CPU architecture, verifies the archive with SHA-256, and places `acid-server` in `~/.local/bin`. It creates an `acid` symlink only if that path is unused. It leaves your shell configuration alone. To inspect the script or install without changing the listener, run
 
 ```sh
-gh release download -R Ember2819/acid -p install-server.sh
+curl -fsSL https://github.com/Ember2819/acid/releases/latest/download/install-server.sh -o install-server.sh
 less install-server.sh
 sh install-server.sh --no-enable
 ```
